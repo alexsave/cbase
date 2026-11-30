@@ -31,6 +31,8 @@ CONF_DIR="${MAC_WATCHDOG_CONF_DIR:-/etc/cbase-mac}"
 HC_URL_FILE="$CONF_DIR/healthcheck-url"
 # The public name (mac_setup.sh's second argument), whose A record must follow the house's IPv4 address.
 DOMAIN_FILE="$CONF_DIR/domain"
+# The Wi-Fi address the router knows, when it is not the hardware one (see "the Wi-Fi address" below).
+WIFI_MAC_FILE="$CONF_DIR/wifi-mac"
 # Homebrew's label for `sudo brew services start tailscale` (Homebrew 5; mac_setup.sh's Verify checks it is loaded).
 TAILSCALE_JOB=system/sh.brew.tailscale
 PF_ANCHOR=com.apple/250.cbase-mac
@@ -218,15 +220,24 @@ if [ -s "$DOMAIN_FILE" ] && [ -n "$ipv4" ]; then
 fi
 
 # ---- the Wi-Fi address ----------------------------------------------------------
-# The router reserves the Mac's LAN address and points its port forwards at it by hardware address; a private
-# (randomized) Wi-Fi address makes the Mac a stranger to it. macOS 27's upgrade turned one on here.
+# The router reserves the Mac's LAN address and points its port forwards at it by Wi-Fi address, so that
+# address must not change: by default the hardware one, since a private (randomized) address makes the Mac a
+# stranger to the router (macOS 27's upgrade turned one on at the first house). Where the router was set up
+# for a fixed private address instead (nobody at the Mac to turn it off), $CONF_DIR/wifi-mac names it.
 
 wdev=$(wifi_device)
 if [ -n "$wdev" ]; then
-    hw_mac=$(networksetup -getmacaddress "$wdev" | awk '{ print $3 }')
     cur_mac=$(ifconfig "$wdev" | awk '$1 == "ether" { print $2 }')
-    if [ -n "$hw_mac" ] && [ -n "$cur_mac" ] && [ "$hw_mac" != "$cur_mac" ]; then
-        add_issue "Wi-Fi uses $cur_mac, not its hardware address $hw_mac: the router's port forwards miss it (System Settings > Wi-Fi > Details > Private Wi-Fi address: Off, OK, then Wi-Fi off and on)"
+    if [ -s "$WIFI_MAC_FILE" ]; then
+        want_mac=$(tr -d ' \n' < "$WIFI_MAC_FILE")
+        if [ -n "$cur_mac" ] && [ "$want_mac" != "$cur_mac" ]; then
+            add_issue "Wi-Fi uses $cur_mac, not $want_mac, the address the router knows ($WIFI_MAC_FILE): the router's port forwards miss it (point its reservation at $cur_mac and write that to $WIFI_MAC_FILE, or turn the private address off at the Mac)"
+        fi
+    else
+        hw_mac=$(networksetup -getmacaddress "$wdev" | awk '{ print $3 }')
+        if [ -n "$hw_mac" ] && [ -n "$cur_mac" ] && [ "$hw_mac" != "$cur_mac" ]; then
+            add_issue "Wi-Fi uses $cur_mac, not its hardware address $hw_mac: the router's port forwards miss it (System Settings > Wi-Fi > Details > Private Wi-Fi address: Off, OK, then Wi-Fi off and on)"
+        fi
     fi
 fi
 
