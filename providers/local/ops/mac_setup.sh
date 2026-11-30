@@ -198,6 +198,8 @@
     done
 
     step "Screen Sharing (for the rare prompt that only the GUI can answer)"
+    # This starts the listener, but macOS (since 12.1) turns every viewer away ("Screen Sharing is not permitted")
+    # until Screen Sharing is switched on in System Settings at the Mac itself: see "Next, by hand" below.
     launchctl enable system/com.apple.screensharing
     launchctl bootstrap system /System/Library/LaunchDaemons/com.apple.screensharing.plist 2>/dev/null
 
@@ -287,7 +289,7 @@
     check "passwordless sudo for routine fixes" "sudo -n -l -U $SUDO_USER | grep -q 'NOPASSWD: /sbin/shutdown -r now'"
     check "macOS firewall on" "/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate | grep -q enabled"
     check "the firewall lets Caddy in" "/usr/libexec/ApplicationFirewall/socketfilterfw --getappblocked \$(realpath /opt/homebrew/bin/caddy) | grep -q permitted"
-    check "Screen Sharing answers on Tailscale (pf turns the rest away)" "nc -z -G 2 \$($TAILSCALE ip -4) 5900"
+    check "Screen Sharing listens on Tailscale (pf turns the rest away; viewers also need the by-hand switch below)" "nc -z -G 2 \$($TAILSCALE ip -4) 5900"
     check "Low Power Mode on battery only" "pmset -g custom | awk '/Battery Power/ { b = 1 } /AC Power/ { b = 0 } b && /lowpowermode/ { print \$2 }' | grep -qx 1"
     check "Claude Remote Control loaded (just restarted, it can show spawn scheduled for 30 s)" "launchctl print gui/\$(id -u $SUDO_USER)/com.cbase.mac-claude | grep -qE 'state = (running|spawn scheduled)'"
     if [ -n "$DOMAIN" ]; then
@@ -306,6 +308,7 @@
     echo "Next, by hand:"
     echo "  - Tailscale admin console: Disable key expiry for $NAME (the login otherwise expires in 180 days)."
     echo "  - System Settings > Users & Groups > Automatically log in as: $SUDO_USER (after FileVault finishes decrypting)."
+    echo "  - System Settings > General > Sharing > Screen Sharing: on (macOS refuses viewers until it is switched on here, by hand)."
     echo "  - Once SSH password login shows OK above: xFi app, open TCP 22 (and 8080 for staging) over IPv6 to this Mac."
 
     exit

@@ -78,7 +78,9 @@ Every request, to the public name or to the bare address (scanners), goes on one
 - Over IPv6 it does not work: the Xfinity gateway's port forwarding covers IPv4 only, and its IPv6 firewall can be opened only for the whole network.
   Checked on 2026-11-26 from cbase-vm (native IPv6, all egress allowed) through SSM Run Command: port 22 on both of the Mac's global addresses was closed.
   The check-in still carries `ipv6=`, for a gateway that forwards IPv6.
-- Screen Sharing: `vnc://us-east-3` from Finder (Go, Connect to Server).
+- Screen Sharing: `vnc://us-east-3` from Finder (Go, Connect to Server), from a machine on the tailnet.
+  It works only once Screen Sharing is switched on in System Settings > General > Sharing at the Mac itself: `mac_setup.sh` starts the listener, but since macOS 12.1 a viewer is told "Screen Sharing is not permitted" until then (seen on 2026-11-29).
+  So switch it on before the Mac leaves your hands.
 
 ## Where things are
 
