@@ -29,7 +29,9 @@
 # keeps the end"; the size test made -ge 0 -> "a log under the cap is left alone"; the front door's "!" dropped ->
 # "a front door that does not answer checks in to /fail"; the address comparison made "=" -> "a private Wi-Fi
 # address checks in to /fail"; the unblockapp line deleted -> "a daemon the firewall blocks is allowed by its real
-# path"; realpath dropped (the link allowed, not the binary) -> the same.
+# path"; realpath dropped (the link allowed, not the binary) -> the same; the wifi-mac branch made to compare
+# with the hardware address -> "a private address named in wifi-mac checks in to the plain URL"; its "!=" made
+# "=" -> "an address other than the one in wifi-mac checks in to /fail".
 # The stub bodies are written to files and expand when the stub runs, so they are single-quoted.
 # shellcheck disable=SC2016
 set -u
@@ -177,6 +179,13 @@ check "with no public name the front door is not asked" "$(calls '--resolve')" "
 fresh; FAKE_MAC=de:cb:ad:ac:9b:b3; run
 check "a private Wi-Fi address checks in to /fail" "$(checkin_url)" "https://hc.example/abc/fail"
 check "the /fail line names both addresses" "$(checkin_data | grep -c 'Wi-Fi uses de:cb:ad:ac:9b:b3, not its hardware address 74:8f:3c:c0:cc:af')" "1"
+
+fresh; FAKE_MAC=de:cb:ad:ac:9b:b3; echo "de:cb:ad:ac:9b:b3" > "$tmp/conf/wifi-mac"; run
+check "a private address named in wifi-mac checks in to the plain URL" "$(checkin_url)" "https://hc.example/abc"
+
+fresh; FAKE_MAC=de:cb:ad:ac:9b:b4; echo "de:cb:ad:ac:9b:b3" > "$tmp/conf/wifi-mac"; run
+check "an address other than the one in wifi-mac checks in to /fail" "$(checkin_url)" "https://hc.example/abc/fail"
+check "the /fail line names the address the router knows" "$(checkin_data | grep -c 'Wi-Fi uses de:cb:ad:ac:9b:b4, not de:cb:ad:ac:9b:b3, the address the router knows')" "1"
 
 # ---- macOS firewall -----------------------------------------------------------
 real_caddy=$(cd "$tmp/cellar/caddy/2.12.0/bin" && pwd -P)/caddy
