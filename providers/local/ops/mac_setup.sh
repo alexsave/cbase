@@ -165,12 +165,10 @@
         rm -f "$SSHD_CONF"
     fi
     # sshd reports every login, accepted or refused, at the Info level, which macOS keeps only in memory and then
-    # drops, so the record of who knocked was gone. Keep sshd's Info messages on disk, where logd's own size limit
-    # caps them with the rest of the system log. Read them with:
-    #     log show --last 1d --info --predicate 'process BEGINSWITH "sshd"'
-    for p in sshd sshd-session sshd-auth; do
-        log config --process "$p" --mode "level:info,persist:info" || warn "log config refused $p"
-    done
+    # drops, so the record of who knocked was gone. A LaunchDaemon copies its messages to /var/log/cbase-mac-ssh.log
+    # as they happen (mac_sshlog.plist says why not log config); the watchdog caps the file.
+    install -m 644 -o root -g wheel "$HERE/mac_sshlog.plist" /Library/LaunchDaemons/com.cbase.mac-sshlog.plist
+    reload_job system com.cbase.mac-sshlog /Library/LaunchDaemons/com.cbase.mac-sshlog.plist
 
     step "Passwordless sudo for routine fixes (mac_sudoers: exact Apple commands only)"
     SUDOERS_NEW=$(mktemp)
@@ -242,7 +240,7 @@
 
     # The watchdog caps these (they outgrow newsyslog: their writers keep them open).
     printf '%s\n' "$USER_HOME/Library/Logs/cbase-mac-claude.log" "$USER_HOME/Library/Logs/cbase-mac-caddy.log" \
-        > "$CONF_DIR/capped-logs"
+        /var/log/cbase-mac-ssh.log > "$CONF_DIR/capped-logs"
 
     step "Dead-man's switch: the check-in URL"
     HC="$CONF_DIR/healthcheck-url"
@@ -283,8 +281,7 @@
     check "batt daemon answers" "$BATT status"
     check "SSH listening on 22" "nc -z -G 2 127.0.0.1 22"
     check "SSH password login is off (port 22 may face the internet)" "/usr/sbin/sshd -T | grep -qix 'passwordauthentication no'"
-    # A test login would pass before the setting too: log show also reads the recent messages still in memory.
-    check "sshd's login messages are kept on disk" "( for p in sshd sshd-session sshd-auth; do log config --process \$p --status | grep -q PERSIST_INFO || exit 1; done )"
+    check "a refused SSH login is written to /var/log/cbase-mac-ssh.log" "ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 cbase-verify@127.0.0.1 true; sleep 2; grep -q 'Invalid user cbase-verify' /var/log/cbase-mac-ssh.log"
     check "pf on, SSH rate limit loaded" "pfctl -a com.apple/250.cbase-mac -s rules | grep -q 'port = 22'"
     check "passwordless sudo for routine fixes" "sudo -n -l -U $SUDO_USER | grep -q 'NOPASSWD: /sbin/shutdown -r now'"
     check "macOS firewall on" "/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate | grep -q enabled"

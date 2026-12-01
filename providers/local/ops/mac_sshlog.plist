@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+    The Mac server's SSH login record (MAC_RUNBOOK.md), a LaunchDaemon: it copies sshd's own messages (every
+    login, accepted or refused) from the system log into /var/log/cbase-mac-ssh.log as they happen. sshd writes
+    them at the Info level, which macOS keeps only in memory and then drops, and per-process log config applies
+    only to a running process (by its ID), not to the sshd-session started for each connection. The predicate
+    leaves out Apple's library chatter in those processes (activities and com.apple subsystems). The watchdog caps
+    the file (capped-logs), since this writer keeps it open.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.cbase.mac-sshlog</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/log</string>
+        <string>stream</string>
+        <string>--info</string>
+        <string>--style</string>
+        <string>syslog</string>
+        <string>--predicate</string>
+        <string>eventType == logEvent AND process BEGINSWITH "sshd" AND NOT subsystem BEGINSWITH "com.apple"</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+    <key>StandardOutPath</key>
+    <string>/var/log/cbase-mac-ssh.log</string>
+    <key>StandardErrorPath</key>
+    <string>/var/log/cbase-mac-ssh.log</string>
+</dict>
+</plist>
