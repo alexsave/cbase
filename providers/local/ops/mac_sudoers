@@ -21,6 +21,3 @@ __USER__ ALL = (root) NOPASSWD: /usr/sbin/sshd -T
 
 # Forget the Wi-Fi address the router knows (/etc/cbase-mac/wifi-mac), once the Mac is back on its hardware one.
 __USER__ ALL = (root) NOPASSWD: /bin/rm -f /etc/cbase-mac/wifi-mac
-
-# Check that sshd's login messages are kept on disk.
-__USER__ ALL = (root) NOPASSWD: /usr/bin/log config --process sshd-session --status

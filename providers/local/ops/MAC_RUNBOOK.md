@@ -89,7 +89,7 @@ Every request, to the public name or to the bare address (scanners), goes on one
 | watchdog | `/usr/local/libexec/cbase-mac/mac_watchdog.sh`, run by `/Library/LaunchDaemons/com.cbase.mac-watchdog.plist` |
 | its log | `/var/log/cbase-mac.log`, rotated by `/etc/newsyslog.d/cbase-mac.conf` |
 | its state | `/var/db/cbase-mac/` (`offline_runs`, `last_watchdog_reboot`, `last_report`: the last status line) |
-| SSH logins, accepted and refused | the system log, kept on disk by `log config --process sshd-session` (and `sshd`, `sshd-auth`) and capped by its own size limit: `log show --last 1d --info --predicate 'process BEGINSWITH "sshd"' \| grep -E 'Accepted\|Invalid\|Failed\|closed'` |
+| SSH logins, accepted and refused | `/var/log/cbase-mac-ssh.log`, copied from the system log as they happen by `com.cbase.mac-sshlog` (from `mac_sshlog.plist`) and capped by the watchdog |
 | web requests | `~/Library/Logs/cbase-mac-caddy-access.log` |
 | pf rules | `/etc/cbase-mac/pf.conf` (from `mac_pf.conf`) in the anchor `com.apple/250.cbase-mac`: `sudo pfctl -a com.apple/250.cbase-mac -s rules`, blocked sources `sudo pfctl -a com.apple/250.cbase-mac -t cbase_ssh_abuse -T show` |
 | the check-in URL | `/etc/cbase-mac/healthcheck-url` (mode 0600) |
