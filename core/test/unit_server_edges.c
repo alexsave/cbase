@@ -53,6 +53,12 @@ static void h_big(cb_ctx *c, const cb_http_req *q, cb_http_res *s) {
     memset(big, 'z', sizeof big);
     cb_res_send(s, 200, "application/octet-stream", big, sizeof big);
 }
+// More than any socket buffers hold, so the server still owes bytes while a peer is not reading.
+static void h_huge(cb_ctx *c, const cb_http_req *q, cb_http_res *s) {
+    static char huge[48 << 20];
+    memset(huge, 'z', sizeof huge);
+    cb_res_send(s, 200, "application/octet-stream", huge, sizeof huge);
+}
 static atomic_int g_slow_done;
 static void h_slow(cb_ctx *c, const cb_http_req *q, cb_http_res *s) {
     usleep(250000);
@@ -94,6 +100,7 @@ static void start(void) {
     cb_router_add(g_ctx.router, "POST", "/echo", CB_ROUTE_POOL, h_echo);
     cb_router_add(g_ctx.router, "POST", "/slow", CB_ROUTE_POOL, h_slow);
     cb_router_add(g_ctx.router, "GET", "/big", CB_ROUTE_POOL, h_big);
+    cb_router_add(g_ctx.router, "GET", "/huge", CB_ROUTE_POOL, h_huge);
     cb_router_add(g_ctx.router, "GET", "/ws", CB_ROUTE_LOOP, h_ws);
     cb_router_add(g_ctx.router, "POST", "/len", CB_ROUTE_POOL, h_len);
     T_EQ_INT(cb_router_add_all(g_ctx.router, CAPPED, 3), CB_OK);
@@ -459,6 +466,46 @@ static void slow_reader_is_not_dropped(void) {
     close(fd);
 }
 
+// A loop held up past stall_ms (a handler that blocks it) does not make the sweep that follows close
+// a peer that was reading: the late sweep restarts the clocks, as it pings before it closes.
+static void late_sweep_does_not_close_a_reading_peer(void) {
+    const long open0 = atomic_load(&g_ctx.stats.http_conns);
+    int fd = tc_connect(g_port);
+    const char *rq = "GET /huge HTTP/1.1\r\nHost: x\r\n\r\n";
+    T_CHECK(write(fd, rq, strlen(rq)) == (ssize_t)strlen(rq));
+    const size_t body = 48u << 20;
+    size_t total = 0;
+    static char b[65536];
+    struct pollfd p = { fd, POLLIN, 0 };
+    T_CHECK(poll(&p, 1, 3000) == 1);
+    ssize_t n = recv(fd, b, sizeof b, 0);
+    T_CHECK(n > 0);
+    total += n > 0 ? (size_t)n : 0;
+    int staller = tc_ws_open(g_port, "/ws", NULL);
+    T_CHECK(staller >= 0);
+    const long sweeps0 = cb_server_sweeps(g_ctx.server);
+    frame(staller, true, CB_WS_OP_TEXT, "stall", 5);   // the loop is held 3.2 s: past stall_ms
+    // Not reading until the hold is over and a sweep has run after it (the late one): only then is the
+    // peer judged, with nothing sent in between to make it look alive.
+    int64_t w0 = cb_mono_ms();
+    while ((cb_server_sweeps(g_ctx.server) <= sweeps0 + 1 || cb_mono_ms() - w0 < 3400) && cb_mono_ms() - w0 < 10000) usleep(5000);
+    int64_t t0 = cb_mono_ms();
+    bool closed = false;
+    while (total < body && !closed && cb_mono_ms() - t0 < 30000) {
+        struct pollfd q = { fd, POLLIN, 0 };
+        if (poll(&q, 1, 200) <= 0) continue;
+        n = recv(fd, b, sizeof b, 0);
+        if (n <= 0) { closed = true; break; }
+        total += (size_t)n;
+    }
+    printf("late sweep: %zu of %zu bytes, closed %d\n", total, body, (int)closed);
+    T_CHECK(total >= body);
+    close(staller);
+    close(fd);
+    int64_t t1 = cb_mono_ms();
+    while (atomic_load(&g_ctx.stats.http_conns) > open0 && cb_mono_ms() - t1 < 2000) usleep(2000);
+}
+
 static void websocket_rules(void) {
     cb_buf m;
     cb_buf_init(&m);
@@ -672,6 +719,7 @@ int main(void) {
     T_RUN(ws_that_never_reads_its_close_is_dropped);
     T_RUN(http_client_that_never_reads_is_dropped);
     T_RUN(slow_reader_is_not_dropped);
+    T_RUN(late_sweep_does_not_close_a_reading_peer);
     T_RUN(no_connection_no_sweep);
     T_RUN(drain_closes_sockets);
     return T_DONE();
