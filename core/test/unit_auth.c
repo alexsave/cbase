@@ -525,6 +525,89 @@ static void audience_rule(void) {
     teardown();
 }
 
+// cb_auth_check_password (auth.h): signin's password check on its own, for a login page. It is the
+// code signin runs, so the lockout, the dummy bcrypt, the counting and the clearing are the same,
+// and it writes no last_sign_in_at and no session.
+static void check_password_alone(void) {
+    setup();
+    cb_session s;
+    g_fake_now = 1700000000000LL;
+    cb_auth_now = fake_now;
+    T_EQ_INT(cb_auth_signup(ctx.auth, "c@foolish.cards", "right-pass-1", "C", &s), CB_OK);
+    cb_user_row before, row, after;
+    T_EQ_INT(cb_auth_user_row(ctx.auth, s.user.id, &before), CB_OK);
+    const int sessions = auth_fakestore_session_rows(ctx.store);
+
+    // Success: the account's row, no session, last_sign_in_at untouched even though the clock moved.
+    g_fake_now += 60000;
+    memset(&row, 0, sizeof row);
+    T_EQ_INT(cb_auth_check_password(ctx.auth, "C@Foolish.Cards", "right-pass-1", &row), CB_OK);
+    T_EQ_STR(row.id, s.user.id);
+    T_EQ_STR(row.email, "c@foolish.cards");
+    T_EQ_STR(row.username, "C");
+    T_EQ_INT(auth_fakestore_session_rows(ctx.store), sessions);
+    T_EQ_INT(cb_auth_user_row(ctx.auth, s.user.id, &after), CB_OK);
+    T_EQ_INT(after.last_sign_in_at, before.last_sign_in_at);
+    // cb_auth_signin writes it (the difference between the two).
+    cb_session x;
+    T_EQ_INT(cb_auth_signin(ctx.auth, "c@foolish.cards", "right-pass-1", &x), CB_OK);
+    T_EQ_INT(cb_auth_user_row(ctx.auth, s.user.id, &after), CB_OK);
+    T_EQ_INT(after.last_sign_in_at, g_fake_now);
+    T_EQ_INT(auth_fakestore_session_rows(ctx.store), sessions + 1);
+
+    // A wrong password, and bad shapes: BAD_LOGIN, the row left alone, the failure counted.
+    memset(&row, 0, sizeof row);
+    int writes = auth_fakestore_fail_writes(ctx.store);
+    T_EQ_INT(cb_auth_check_password(ctx.auth, "c@foolish.cards", "wrong-pass-1", &row), CB_AUTH_E_BAD_LOGIN);
+    T_EQ_STR(row.id, "");
+    T_EQ_INT(auth_fakestore_fail_writes(ctx.store), writes + 1);
+    T_EQ_INT(cb_auth_check_password(ctx.auth, "not an email", "right-pass-1", &row), CB_AUTH_E_BAD_LOGIN);
+    T_EQ_INT(cb_auth_check_password(ctx.auth, "c@foolish.cards", NULL, &row), CB_AUTH_E_BAD_LOGIN);
+    T_EQ_INT(auth_fakestore_fail_writes(ctx.store), writes + 1);
+    // A success clears the count: five more failures are free again, the sixth locks.
+    T_EQ_INT(cb_auth_check_password(ctx.auth, "c@foolish.cards", "right-pass-1", &row), CB_OK);
+    for (int i = 0; i < CB_AUTH_FAIL_FREE; i++) {
+        g_fake_now += 1000;
+        T_EQ_INT(cb_auth_check_password(ctx.auth, "c@foolish.cards", "wrong-pass-1", &row), CB_AUTH_E_BAD_LOGIN);
+    }
+    g_fake_now += 1000;
+    T_EQ_INT(cb_auth_check_password(ctx.auth, "c@foolish.cards", "right-pass-1", &row), CB_OK);   // five failures: not locked
+    for (int i = 0; i < CB_AUTH_FAIL_FREE; i++) {
+        g_fake_now += 1000;
+        T_EQ_INT(cb_auth_check_password(ctx.auth, "c@foolish.cards", "wrong-pass-1", &row), CB_AUTH_E_BAD_LOGIN);
+    }
+    // The sixth failure locks: then the right password is refused with no bcrypt and no write.
+    g_fake_now += 1000;
+    T_EQ_INT(cb_auth_check_password(ctx.auth, "c@foolish.cards", "wrong-pass-1", &row), CB_AUTH_E_BAD_LOGIN);
+    writes = auth_fakestore_fail_writes(ctx.store);
+    g_fake_now += 1000;
+    memset(&row, 0, sizeof row);
+    int64_t m0 = cb_mono_ms();
+    T_EQ_INT(cb_auth_check_password(ctx.auth, "c@foolish.cards", "right-pass-1", &row), CB_AUTH_E_TOO_MANY);
+    T_EQ_INT(cb_auth_check_password(ctx.auth, "c@foolish.cards", "wrong-pass-1", &row), CB_AUTH_E_TOO_MANY);
+    T_CHECK(cb_mono_ms() - m0 < 10);
+    T_EQ_INT(auth_fakestore_fail_writes(ctx.store), writes);
+    T_EQ_STR(row.id, "");
+    T_EQ_INT(cb_auth_signin(ctx.auth, "c@foolish.cards", "right-pass-1", &x), CB_AUTH_E_TOO_MANY);   // the lock is signin's too
+    // 30 s later it opens, and a success clears the count.
+    g_fake_now += CB_AUTH_LOCK_BASE_MS;
+    T_EQ_INT(cb_auth_signin(ctx.auth, "c@foolish.cards", "right-pass-1", &x), CB_OK);   // the lock check_password set, read by signin
+    for (int i = 0; i < CB_AUTH_FAIL_FREE; i++)
+        T_EQ_INT(cb_auth_check_password(ctx.auth, "c@foolish.cards", "wrong-pass-1", &row), CB_AUTH_E_BAD_LOGIN);
+    T_EQ_INT(cb_auth_check_password(ctx.auth, "c@foolish.cards", "right-pass-1", &row), CB_OK);
+
+    // An unknown name costs a bcrypt (the dummy hash), is not counted and writes nothing.
+    writes = auth_fakestore_fail_writes(ctx.store);
+    m0 = cb_mono_ms();
+    T_EQ_INT(cb_auth_check_password(ctx.auth, "nobody@foolish.cards", "right-pass-1", &row), CB_AUTH_E_BAD_LOGIN);
+    T_CHECK(cb_mono_ms() - m0 >= 10);
+    for (int i = 0; i < 3 * CB_AUTH_FAIL_FREE; i++)
+        T_EQ_INT(cb_auth_check_password(ctx.auth, "nobody@foolish.cards", "x", &row), CB_AUTH_E_BAD_LOGIN);
+    T_EQ_INT(auth_fakestore_fail_writes(ctx.store), writes);
+    cb_auth_now = cb_now_ms;
+    teardown();
+}
+
 // ---- the live sessions held in memory (cb_auth_hold_sessions, cbase serve) -----------------
 
 // The fake store's operations with session_get counted, and a write slipped in right after it reads.
@@ -590,6 +673,7 @@ int main(void) {
     T_RUN(signup_then_signin);
     T_RUN(signup_refusals);
     T_RUN(signin_lockout);
+    T_RUN(check_password_alone);
     T_RUN(refresh_rotates_and_reuse_revokes);
     T_RUN(logout_password_delete);
     T_RUN(a_held_session_reads_nothing_and_ends_at_once);

@@ -115,6 +115,14 @@ void cb_auth_forget_sessions(cb_auth *a);
 
 int cb_auth_signup(cb_auth *a, const char *email, const char *password, const char *username, cb_session *out);
 int cb_auth_signin(cb_auth *a, const char *email, const char *password, cb_session *out);
+// The sign-in's password check alone, for a login page that begins no session (the OAuth
+// authorization page): the same code cb_auth_signin runs first, so the lockout (CB_AUTH_E_TOO_MANY
+// while locked, with no bcrypt and no write), the bcrypt spent on an unknown email, the counting of
+// each wrong password and the clearing on success are one rule. CB_OK and the account's row in *out,
+// or the codes cb_auth_signin answers (CB_AUTH_E_BAD_LOGIN, CB_AUTH_E_TOO_MANY, CB_E_STATE with no
+// store, a store's failure; *out is not written on a refusal). It does NOT write last_sign_in_at:
+// nothing has been consented to yet, and cb_auth_signin writes it only after this succeeds.
+int cb_auth_check_password(cb_auth *a, const char *email, const char *password, cb_user_row *out);
 // A session ends by itself this long after it began, refreshed or not
 // (store.h cb_session_row): an absolute lifetime, then a sign-in again.
 #define CB_AUTH_SESSION_MS (180LL * 24 * 3600 * 1000)
