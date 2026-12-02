@@ -2066,3 +2066,40 @@ Mutants run against the replay build (`build/asan/fuzz/oauth_authorize` over the
 - `iss` dropped from the redirect -> killed (the Location holds no issuer).
 - the Content-Security-Policy header dropped -> killed. Cache-Control dropped from the pages -> killed.
 - First runs of the two page and redirect mutants SURVIVED: the seeds named a client id of 20 characters, which is not a valid id, so every GET ended in the same 400 page and nothing reached the code under test. The ids were corrected (22 characters after `c_`) and seeds that go from a near-miss redirect on to a redirect error were added.
+
+## OAuth server step 6 (2026-12-02: the MCP todo example, its end-to-end smoke, the SDK conformance script)
+
+### The smoke (`example/mcp_todo/test/smoke_mcp_todo.c`, one test, assertions numbered A(n, ...))
+Each mutant was one exact-text edit of the file named, built into the example's `build/cbase` (the server the smoke starts), the smoke run, the file rewritten from its saved copy and its object deleted.
+The assertion numbers are the ones in the smoke's header comment.
+`example/mcp_todo/src/mcp_todo_app.c`:
+- the Origin check made always pass -> (16): the foreign Origin is 403 with and without a token, and on GET.
+- the protocol-version header check removed -> (8): MCP-Protocol-Version 1999-01-01 is 400.
+- `cb_oauth_require` removed (nothing protects the route) -> (1), (2), (7), (8), (9), (10), (11): no 401 for the missing token, and no session ever ends the access.
+- the client's protocol version not echoed -> (8). The 202 for a notification made 200 -> (8). GET /mcp made 200 -> (16).
+`example/mcp_todo/src/todo_store.c`:
+- the list query without the person's filter -> (8): the guest sees the owner's items and the owner the guest's.
+- the insert always stored for one user id -> (8) and (12): the owner's list loses its items, and the list after the restart does.
+`example/mcp_todo/src/mcp_json.h`: the method-not-found code -32601 made -32600 -> (8).
+`core/src/oauth/oauth_http.c`: the `error` attribute written even when no token was presented -> (1).
+`core/src/oauth/oauth_token.c`:
+- the revoke of the session on a replayed code replaced by a no-op -> (7): the first access token still works and its refresh token is not refused.
+- the second-use branch removed (a spent code taken again) -> (7) and (13): the replay is 200, and both racers win.
+- the PKCE compare removed, and the redirect_uri compare removed -> (7): the wrong verifier and the other redirect are each 400 invalid_grant.
+- the revoke call replaced by a no-op -> (10). Cache-Control: no-store dropped from the token answers -> (14).
+`core/src/oauth/oauth_authorize.c`: `iss` dropped from the redirect -> (6). `core/src/oauth/redirect.c`: every redirect URI registerable -> (3).
+`core/src/auth/auth.c`:
+- the audience-kind check (first-party token or OAuth token) dropped from `verify_as` -> (11).
+- the reuse branch off -> (9): the spent token past its 10 s grace is accepted. The grace never taken (`0 &&`) -> (9), (11), (12): the retry within the grace is refused.
+`core/src/rate_limits.c` (`cb_viewer_key`):
+- the forwarded header never read -> (15): B, the address-less request and the 11th attempt from a new address at one name.
+- the forwarded header read from any peer (`trusted_proxies.n > 0` and the list test removed) -> (15) on the run without CBASE_TRUSTED_PROXIES: the limit is not reached by one client sending 30 different forwarded addresses.
+- Two first forms of these were not mutants and are recorded so nobody tries them again: `CB_AUTH_REUSE_GRACE_MS` set to 1 (the retry came inside one millisecond on loopback, so the grace still held; 0 && the branch is the mutant), and `trusted_proxies.n > 0` alone removed (an empty list holds no peer, so the second test still refuses it).
+- Survivors: none. Not covered by this smoke, by design (they are `unit_oauth_flow`'s): a token for another resource, a missing scope (403 insufficient_scope), a confidential client, deny at the consent page.
+
+### The gates over the example (`make -C example/mcp_todo gates`)
+- a string literal with a JSON key in `mcp_todo_app.c` -> `unit_json_gate` names the file and line; `APP_JSON_FILES` removed from the Makefile -> the gate names `mcp_json.c` (its include of util/json.h, and every call).
+- `name_allow.txt` emptied -> `unit_name_gate`: sixteen lines of `todo_store.c` name the database library.
+
+### The SDK conformance script (`tools/oauth_conformance.sh`)
+Not part of `make check` and not a test: it needs the network. Its outcome is recorded in the commit that added it.
