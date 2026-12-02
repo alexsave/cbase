@@ -100,7 +100,9 @@ struct cb_app {
     // the token, and the app's admin_calls and admin_panels are never served.
     // AUTH_ROUTES: the account routes, POST /v1/auth/oidc, signup, signin, refresh, signout and
     // password (auth/auth_http.h). Accounts live in the platform's store, so a storeless app that
-    // declares them is refused at boot, with a sentence.
+    // declares them is refused at boot, with a sentence. POST /v1/auth/oidc is a CB_ROUTE_SLOW
+    // route (it waits on the identity provider), so declaring the account routes also starts the
+    // slow pool, which an app sizes with slow_workers and slow_queue below.
     // OAUTH_SERVER: the OAuth authorization server (docs/history/OAUTH_PLAN.md; the CBASE_OAUTH_*
     // settings, config.h): its accounts are the store's too, so a storeless app that declares it is
     // refused at boot, and so is any run outside CBASE_DEV=1 without CBASE_PUBLIC_URL, the issuer

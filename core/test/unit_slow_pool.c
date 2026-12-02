@@ -8,12 +8,18 @@
 // the listener is shut), and the test waits on what the server says (log lines, a status route),
 // never on a sleep. Every wait has a deadline far past a passing run, which a failing one meets.
 //
+// One more through the account routes: POST /v1/auth/oidc waits on the identity provider (its key
+// set, a code exchange), so it runs on the slow pool, and a pooled request (a sign-in) is answered
+// while the provider holds it (lib_fake_idp.h hold_keys).
+//
 // This program runs ITSELF as the server (lib_proc.h): each serve-* mode serves one small app.
 #include "t.h"
 #include "lib_client.h"
+#include "lib_fake_idp.h"
 #include "lib_proc.h"
 
 #include "cbase/app.h"
+#include "cbase/auth_wire.h"
 #include "cbase/provider.h"
 #include "ctx.h"
 #include "ingress_process.h"
@@ -23,6 +29,8 @@
 #include "util/err.h"
 #include "util/log.h"
 #include "util/pool.h"
+
+#include "le_bytes.h"
 
 #include <pthread.h>
 #include <signal.h>
@@ -115,6 +123,9 @@ static const cb_app SLOW_APP = { .name = "slow", .routes = LISTS, .n_route_lists
                                  .slow_workers = SLOW_N, .serve_close = sp_close };
 static const cb_app HOOK_APP = { .name = "slow-hook", .routes = LISTS, .n_route_lists = 1, .storeless = true,
                                  .slow_workers = SLOW_N, .slow_full = h_full, .serve_close = sp_close };
+
+// The platform's account routes over its store, as a product that signs people in declares them.
+static const cb_app AUTH_APP = { .name = "slow-auth", .auth_routes = true, .account_domain = "slow-auth.example" };
 
 // ---- the tests ----------------------------------------------------------------------------------
 
@@ -278,11 +289,99 @@ static void the_drain_waits_for_the_slow_handlers(void) {
     rmdir(dir);
 }
 
+#define AUTH_CLIENT "com.example.app"
+#define AUTH_NONCE "a-raw-nonce-of-thirty-two-bytes!"
+
+// A POST /v1/auth/oidc for an Apple identity token signed by the fake's key k0 (a key the server
+// has never fetched), with no code and no name: [CBW_V][CBW_OIDC] idp flags str16 token str8 nonce
+// str16 code str8 name (cbase/auth_wire.h).
+static size_t oidc_body(fake_idp *idp, uint8_t *b, size_t cap) {
+    const int64_t now = (int64_t)time(NULL);
+    fi_claims c = { .iss = idp->issuer, .sub = "held.sub", .aud = AUTH_CLIENT, .nonce_raw = AUTH_NONCE,
+                    .iat = now, .exp = now + 600 };
+    const char *tok = fi_mint(idp, 0, NULL, NULL, &c);
+    const size_t tn = tok ? strlen(tok) : 0, nn = strlen(AUTH_NONCE);
+    if (!tn || 4 + 2 + tn + 1 + nn + 2 + 1 > cap) return 0;
+    size_t at = 0;
+    b[at++] = CBW_V;
+    b[at++] = CBW_OIDC;
+    b[at++] = CBW_IDP_APPLE;
+    b[at++] = 0;
+    le_put_u16(b + at, (uint16_t)tn); at += 2;
+    memcpy(b + at, tok, tn); at += tn;
+    b[at++] = (uint8_t)nn;
+    memcpy(b + at, AUTH_NONCE, nn); at += nn;
+    le_put_u16(b + at, 0); at += 2;
+    b[at++] = 0;
+    return at;
+}
+
+typedef struct {
+    int       port;
+    pthread_t th;
+    int       status;
+    uint8_t   body[8192];
+    size_t    len;
+} oidc_call;
+
+static void *oidc_run(void *ud) {
+    oidc_call *m = ud;
+    tc_response r;
+    int fd = tc_connect(m->port);
+    m->status = fd >= 0 && tc_request(fd, "POST", "/v1/auth/oidc", NULL, m->body, m->len, 30000, &r) == 0 ? r.status : -1;
+    if (m->status > 0) tc_response_free(&r);
+    if (fd >= 0) close(fd);
+    return NULL;
+}
+
+// The identity provider holds a sign-in's key-set request (a key id the server has not cached):
+// a sign-in with a password, a request on the request pool (cbase's one worker), is answered
+// meanwhile, and the held sign-in with the provider completes once the provider answers.
+static void a_held_provider_does_not_hold_the_request_pool(void) {
+    fake_idp idp;
+    T_EQ_INT(fi_start(&idp), 0);
+    atomic_store(&idp.hold_keys, 1);
+    char issuer[160], ca[320];
+    snprintf(issuer, sizeof issuer, "CBASE_APPLE_ISSUER=%s", idp.issuer);
+    snprintf(ca, sizeof ca, "CBASE_CA_FILE=%s", idp.srv.ca_file);
+    char *env[] = { "CBASE_DEV=1", "CBASE_LISTEN=127.0.0.1:0", "CBASE_STORE=sqlite", "CBASE_DB=:memory:",
+                    "CBASE_APPLE_CLIENT_IDS=" AUTH_CLIENT, issuer, ca, NULL };
+    tp_child c;
+    int port = 0;
+    T_EQ_INT(serve(&c, "serve-auth", env, &port), 0);
+    oidc_call m = { .port = port };
+    m.len = oidc_body(&idp, m.body, sizeof m.body);
+    T_CHECK(m.len > 0);
+    T_EQ_INT(pthread_create(&m.th, NULL, oidc_run, &m), 0);
+    // The provider has the request, and has not answered it: the handler is on the wire.
+    for (time_t end = time(NULL) + 20; atomic_load(&idp.keys_held) == 0 && time(NULL) < end;) usleep(10000);
+    T_EQ_INT(atomic_load(&idp.keys_held), 1);
+    // A password sign-in, a request-pool route, is refused at once (400: no such account).
+    static const uint8_t signin[] = { CBW_V, CBW_SIGNIN, 3, 'a', 'd', 'a', 12, 'w', 'r', 'o', 'n', 'g', '-', 'p', 'a', 's', 's', '-', '1' };
+    tc_response r;
+    int fd = tc_connect(port);
+    T_CHECK(fd >= 0);
+    int rc = fd >= 0 ? tc_request(fd, "POST", "/v1/auth/signin", NULL, signin, sizeof signin, 3000, &r) : -1;
+    T_EQ_INT(rc, 0);   // a deadline far under the provider's timeout, met only by a request queued behind the held one
+    if (rc == 0) {
+        T_EQ_INT(r.status, 400);
+        tc_response_free(&r);
+    }
+    if (fd >= 0) close(fd);
+    // The provider answers: the held sign-in completes (400: no account has the identity, and no name came).
+    atomic_store(&idp.hold_keys, 0);
+    pthread_join(m.th, NULL);
+    T_EQ_INT(m.status, 400);
+    T_EQ_INT(tp_stop(&c, SIGTERM, 30000), 0);
+    fi_stop(&idp);
+}
+
 int main(int argc, char **argv) {
     g_self = argv[0];
     if (argc == 2 && strncmp(argv[1], "serve-", 6) == 0) {
         const cb_app *app = strcmp(argv[1], "serve-slow") == 0   ? &SLOW_APP
                             : strcmp(argv[1], "serve-hook") == 0 ? &HOOK_APP
+                            : strcmp(argv[1], "serve-auth") == 0 ? &AUTH_APP
                                                                  : NULL;
         if (!app) return 2;
         char *sargv[] = { argv[0], "serve", NULL };
@@ -292,6 +391,7 @@ int main(int argc, char **argv) {
     T_RUN(a_full_slow_pool_answers_503_at_once);
     T_RUN(a_full_slow_pool_answers_the_apps_refusal);
     T_RUN(the_drain_waits_for_the_slow_handlers);
+    T_RUN(a_held_provider_does_not_hold_the_request_pool);
     return T_DONE();
 }
 

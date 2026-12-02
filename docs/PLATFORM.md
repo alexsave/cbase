@@ -200,6 +200,8 @@ A product from before the platform routes became opt-in makes the fifth and sixt
    `cb_app` gained `bool auth_routes`: `POST /v1/auth/oidc`, `signup`, `signin`, `refresh`, `signout` and `password`.
    Left false, none is registered, so each is the app's own 404; a client that signs in needs `.auth_routes = true`.
    Accounts live in the platform's store, so a storeless app that declares them is refused at boot, with a sentence naming `cb_app.auth_routes`.
+   `POST /v1/auth/oidc` is a `CB_ROUTE_SLOW` route: it waits on the identity provider (the key set, Apple's code exchange) for up to 5 s, so it runs on the slow pool and never holds a request worker.
+   An app that declares the account routes therefore has a slow pool (`slow_workers`, `slow_queue`), and a sign-in with an identity provider that finds it full is answered 503 at once.
 7. **`cb_http_query_get` is gone (v0.1.5); `cb_http_query_find` is the one query lookup** (`core/src/net/http.h`), and the compiler names every call left.
    It returns the value's length, `CB_E_NOT_FOUND` for an absent key, `CB_E_FULL` for a value longer than `cap - 1` and `CB_E_INVALID` for a query that does not read, so a handler can answer "no key" and "a bad value" apart.
    Each old call has a one-line replacement that keeps its meaning: `if (cb_http_query_get(r, k, v, n))` becomes `if (cb_http_query_find(r, k, v, n) >= 0)`, and its `!` form becomes `< 0`.
@@ -227,7 +229,7 @@ Zero or NULL in the field leaves cbase's default, so an app that sets nothing is
 - `req_workers`: serve's request pool, the threads every `CB_ROUTE_POOL` handler runs on, 1 to 256 (cbase's default 1; `CBASE_REQ_WORKERS`).
   An app whose handlers hold their thread on a remote call sets as many as it wants waiting at once: amgi's Gemini calls hold one for up to about 30 s, so it ships `.req_workers = 12`.
 - `slow_workers`: serve's slow pool, the threads every `CB_ROUTE_SLOW` handler runs on, apart from the request pool, 1 to 256 (cbase's default 4; `CBASE_SLOW_WORKERS`).
-  Serve starts it only when some route is slow.
+  Serve starts it only when some route is slow: an app's own, or cbase's `POST /v1/auth/oidc` (`auth_routes`).
   A route marked `CB_ROUTE_SLOW` (a handler that holds its thread on a remote call for seconds or minutes) never holds a request worker, so the fast routes (a status poll, a file) are never queued behind it.
   amgi's Gemini calls are slow routes, so it ships `.slow_workers = 12`, and its fast routes keep cbase's one request worker.
   Under a one-shot platform (Lambda) every handler runs in place and the flag changes nothing.

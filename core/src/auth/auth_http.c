@@ -270,7 +270,11 @@ out:
 }
 
 static const cb_route AUTH_ROUTES[] = {
-    { "POST", "/v1/auth/oidc", CB_ROUTE_POOL, h_oidc, 0, 0 },
+    // SLOW: the handler holds its thread on the identity provider, a key-set fetch when the token's
+    // key id is not cached and (Sign in with Apple with a developer key) the code exchange, each up
+    // to CB_OIDC_TIMEOUT_MS. On the request pool (one worker by default) one stalled provider would
+    // queue every pooled request behind it, so it runs on the slow pool (net/router.h CB_ROUTE_SLOW).
+    { "POST", "/v1/auth/oidc", CB_ROUTE_SLOW, h_oidc, 0, 0 },
     { "POST", "/v1/auth/signup", CB_ROUTE_POOL, h_signup, 0, 0 },
     { "POST", "/v1/auth/signin", CB_ROUTE_POOL, h_signin, 0, 0 },
     { "POST", "/v1/auth/refresh", CB_ROUTE_POOL, h_refresh, 0, 0 },
