@@ -188,7 +188,9 @@ bool dw_ibatch(dw_req *r, const char *table, const cb_ikey *keys, const int *whi
 // BatchWriteItem deleting keys[0..n) (n at most 25).
 bool dw_ibatch_delete(dw_req *r, const char *table, const cb_ikey *keys, int n);
 // The indexes (into keys[0..count)) of the keys a BatchGetItem answer left
-// unprocessed, into out: how many.
+// unprocessed, into out (room for count): how many. Each index is written once,
+// in the order the answer first lists it, however often the answer repeats a key;
+// a key that was not asked is skipped.
 int dw_ibatch_unprocessed(const char *body, size_t n, const char *table, const cb_ikey *keys, int count, int *out);
 // A DynamoDB item ({"name":{"S":..},..}) as a cb_item (added to it). false on
 // a value of another type, or one that does not decode.
