@@ -18,6 +18,7 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include <unistd.h>
 
 static int64_t now_of(const fake_idp *f) { return f->clock_ms ? *f->clock_ms / 1000 : (int64_t)time(NULL); }
 
@@ -139,6 +140,11 @@ static tls_action handle(const cb_buf *req, cb_buf *resp, void *ud) {
     body = body ? body + 4 : "";
     if (strncmp(r, "GET /auth/keys ", 15) == 0) {
         f->key_fetches++;
+        if (atomic_load(&f->hold_keys)) {
+            atomic_fetch_add(&f->keys_held, 1);
+            for (int i = 0; i < 2000 && atomic_load(&f->hold_keys); i++) usleep(10000);
+            atomic_fetch_sub(&f->keys_held, 1);
+        }
         if (f->keys_status) { answer(resp, f->keys_status, "{}"); return TLS_KEEP; }
         cb_buf b;
         cb_buf_init(&b);

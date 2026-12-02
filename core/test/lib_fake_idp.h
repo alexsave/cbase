@@ -3,6 +3,7 @@
 // It is a TLS server on localhost (lib_tls.h, its certificate trusted through cb_https_set_ca_file)
 // that answers what Sign in with Apple answers:
 //   GET  /auth/keys     the key set: every RSA key the test published (fi_publish), as a JWKS
+//                       (held unanswered while hold_keys is set)
 //   POST /auth/token    an authorization code: "code-<sub>" is good for subject <sub> and answers
 //                       {access_token, token_type, expires_in, refresh_token "rt-<sub>-<n>", id_token}
 //                       (the id_token minted for <sub> and the client the form names);
@@ -23,6 +24,7 @@
 #include "lib_tls.h"
 
 #include <openssl/evp.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -46,6 +48,11 @@ typedef struct {
     char      last_form[4096];        // the last POST body
     int       revoke_status;          // 0: 200; else answer every revocation with it
     int       keys_status;            // 0: 200; else answer /auth/keys with it
+    // A hold on /auth/keys, for a test of what a caller does while the IdP does not answer: while
+    // hold_keys is nonzero, a key-set request is accepted and left unanswered (at most 20 s, so a
+    // failing run ends), and keys_held counts the requests waiting. Set hold_keys before the request,
+    // wait for keys_held (the IdP's own count) to see it arrive, then clear hold_keys to answer it.
+    atomic_int hold_keys, keys_held;
     const int64_t *clock_ms;          // the clock it checks secrets and mints by (NULL: the wall's)
 } fake_idp;
 
