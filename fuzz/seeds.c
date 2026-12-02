@@ -353,6 +353,61 @@ static void seeds_jwt(void) {
     tok[0] = 0;
     int n = cb_jwt_mint("fuzz-secret-fuzz-secret-fuzz-secret!", &c, tok + 1, sizeof tok - 1);
     put("jwt", "minted", tok, (size_t)n + 1);
+    // Version 2 (the OAuth token): the minted text, then payloads the target MAC's (odd selector) with the
+    // tail wrong in each way, then the claims shape (0x80, fields cut at 0xFF).
+    snprintf(c.aud, sizeof c.aud, "https://mcp.example/mcp");
+    snprintf(c.scope, sizeof c.scope, "read write");
+    n = cb_jwt_mint("fuzz-secret-fuzz-secret-fuzz-secret!", &c, tok + 1, sizeof tok - 1);
+    put("jwt", "v2-minted", tok, (size_t)n + 1);
+    {
+        uint8_t pl[160];
+        size_t o = 0;
+        pl[o++] = 1;   // the selector: a payload to MAC
+        pl[o++] = 2;   // version
+        for (int i = 0; i < 32; i++) pl[o++] = (uint8_t)(0xA0 + (i < 16 ? 0 : 1) + (i % 16 == 15 ? 1 : 0));   // sub, session id
+        const uint64_t iat = 1790000000, exp = 1790003600;
+        for (int i = 0; i < 8; i++) pl[o++] = (uint8_t)(iat >> (56 - 8 * i));
+        for (int i = 0; i < 8; i++) pl[o++] = (uint8_t)(exp >> (56 - 8 * i));
+        pl[o++] = 8; memcpy(pl + o, "ann@x.io", 8); o += 8;
+        pl[o++] = 3; memcpy(pl + o, "ANN", 3); o += 3;
+        const size_t tail = o;
+        pl[o++] = 23; memcpy(pl + o, "https://mcp.example/mcp", 23); o += 23;
+        pl[o++] = 10; memcpy(pl + o, "read write", 10); o += 10;
+        put("jwt", "v2-valid", pl, o);
+        pl[o] = 0;
+        put("jwt", "v2-scope-trailing-byte", pl, o + 1);
+        uint8_t keep = pl[tail];
+        pl[tail] = 200;   // aud_len runs past the end
+        put("jwt", "v2-aud-overrun", pl, o);
+        pl[tail] = keep;
+        pl[tail + 1 + 23] = 11;   // scope_len one more than is there
+        put("jwt", "v2-scope-overrun", pl, o);
+        pl[tail + 1 + 23] = 10;
+        pl[tail] = 0; pl[tail + 1] = 0;   // an empty audience in a version 2 token
+        put("jwt", "v2-empty-aud", pl, tail + 2);
+        pl[tail] = 0; pl[tail + 1] = 4; memcpy(pl + tail + 2, "read", 4);   // and a scope behind it
+        put("jwt", "v2-empty-aud-scope", pl, tail + 6);
+        pl[tail] = keep;
+        pl[tail + 1 + 23] = 10;
+        memcpy(pl + tail + 1, "https://mcp.example/mcp", 23);
+        pl[tail + 1] = 0x01;   // a control byte in the audience
+        put("jwt", "v2-aud-control", pl, o);
+        pl[tail + 1] = 0x7f;
+        put("jwt", "v2-aud-del", pl, o);
+        pl[tail + 1] = 'h';
+        pl[tail + 1 + 23 + 1 + 5] = ' ';   // "read  write": a double space in the scope
+        put("jwt", "v2-scope-double-space", pl, o);
+        pl[tail + 1 + 23 + 1 + 5] = 'w';
+        pl[1] = 3;   // version 3
+        put("jwt", "v3", pl, o);
+        pl[1] = 1;   // a version 1 payload with the v2 tail behind it
+        put("jwt", "v1-with-tail", pl, o);
+    }
+    put("jwt", "claims-v2", "\x80" "ann@x.io\xff" "ANN\xff" "https://mcp.example/mcp\xff" "read write", 1 + 8 + 1 + 3 + 1 + 23 + 1 + 10);
+    put("jwt", "claims-v1", "\x80" "ann@x.io\xff" "ANN\xff\xff", 1 + 8 + 1 + 3 + 1 + 1);
+    put("jwt", "claims-scope-no-aud", "\x80" "ann@x.io\xff" "ANN\xff\xff" "read", 1 + 8 + 1 + 3 + 1 + 1 + 4);
+    put("jwt", "claims-del-in-aud", "\x80" "a@x.io\xff" "A\xff" "https://r\x7f.example", 1 + 6 + 1 + 1 + 1 + 14);
+    put("jwt", "claims-bad-scope", "\x80" "a@x.io\xff" "A\xff" "https://r.example\xff" "read  write", 1 + 6 + 1 + 1 + 1 + 17 + 1 + 11);
     puts_("json", "admin-query", "\x00{\"statement\":\"SELECT 1\",\"confirm\":\"yes \\u00e9\"}");
     puts_("json", "admin-id", "\x00{\"id\":\"" U1 "\"}");
 }
