@@ -1,0 +1,1 @@
+{"redirect_uris":["https://a.example/cb"],"token_endpoint_auth_method":"private_key_jwt"}
