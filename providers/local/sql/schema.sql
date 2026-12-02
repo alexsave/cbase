@@ -96,3 +96,51 @@ CREATE TABLE IF NOT EXISTS once_claims (
     expires_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS once_claims_expiry ON once_claims(expires_at);
+
+-- THE OAUTH SERVER'S ROWS (core/src/store/store.h cb_oauth_*_row; schema 11). Nothing here is deleted with an
+-- account: each table's rows go by their own expires_at, at the next write into the table past it (the
+-- sweep runs first in every put), as DynamoDB's TTL takes them. A reader treats a row past its time as gone.
+-- A registered client, by its id ("c_" and 22 characters, drawn by the caller). secret_hash: lowercase hex
+-- SHA-256, '' for a public client. redirect_uris: the registered URIs, one to a line (none holds a newline).
+CREATE TABLE IF NOT EXISTS oauth_clients (
+    client_id        TEXT PRIMARY KEY,
+    secret_hash      TEXT NOT NULL,
+    name             TEXT NOT NULL,
+    redirect_uris    TEXT NOT NULL,
+    application_type INTEGER NOT NULL,
+    auth_method      INTEGER NOT NULL,
+    refresh_token    INTEGER NOT NULL,
+    scope            TEXT NOT NULL,
+    created_at       INTEGER NOT NULL,
+    expires_at       INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS oauth_clients_expiry ON oauth_clients(expires_at);
+
+-- An authorization code by the SHA-256 of the code (32 bytes). valid_until: usable only before it;
+-- expires_at: kept until then so a replay can be seen. session_id: NULL until the exchange binds it.
+CREATE TABLE IF NOT EXISTS oauth_codes (
+    code_hash    BLOB PRIMARY KEY,
+    client_id    TEXT NOT NULL,
+    redirect_uri TEXT NOT NULL,
+    challenge    TEXT NOT NULL,
+    resource     TEXT NOT NULL,
+    scope        TEXT NOT NULL,
+    user_id      BLOB NOT NULL,
+    session_id   BLOB,
+    created_at   INTEGER NOT NULL,
+    valid_until  INTEGER NOT NULL,
+    used         INTEGER NOT NULL,
+    expires_at   INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS oauth_codes_expiry ON oauth_codes(expires_at);
+
+-- What an OAuth session was issued for, by its session id; expires_at is the session's end.
+CREATE TABLE IF NOT EXISTS oauth_grants (
+    session_id BLOB PRIMARY KEY,
+    client_id  TEXT NOT NULL,
+    resource   TEXT NOT NULL,
+    scope      TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS oauth_grants_expiry ON oauth_grants(expires_at);

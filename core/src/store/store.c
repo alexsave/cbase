@@ -143,3 +143,55 @@ bool cb_store_collection_pk(const cb_store_app *a, const char *c, const char *pr
         }
     return false;
 }
+
+// ---- the OAuth rows' validity (store_priv.h) ---------------------------------------------------
+
+// A NUL-terminated text inside its array of cap bytes.
+static bool text_in(const char *s, size_t cap) { return memchr(s, 0, cap) != NULL; }
+
+bool cb_store_hash_ok(const char *hex) {
+    if (!hex || strlen(hex) != 64) return false;
+    for (int i = 0; i < 64; i++)
+        if (!((hex[i] >= '0' && hex[i] <= '9') || (hex[i] >= 'a' && hex[i] <= 'f'))) return false;
+    return true;
+}
+
+bool cb_store_client_id_ok(const char *id) {
+    size_t n = id ? strnlen(id, CB_OAUTH_CLIENT_ID_MAX) : 0;
+    if (n == 0 || n >= CB_OAUTH_CLIENT_ID_MAX) return false;
+    for (size_t i = 0; i < n; i++) {
+        char c = id[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'))
+            return false;
+    }
+    return true;
+}
+
+static bool uuid_ok(const char *s) { return text_in(s, sizeof(cb_uuid)) && cb_uuid_valid(s, strlen(s)); }
+
+bool cb_oauth_client_ok(const cb_oauth_client_row *r) {
+    if (!r || !cb_store_client_id_ok(r->client_id)) return false;
+    if (!text_in(r->secret_hash, sizeof r->secret_hash) || (r->secret_hash[0] && !cb_store_hash_ok(r->secret_hash))) return false;
+    if (!text_in(r->name, sizeof r->name) || !text_in(r->scope, sizeof r->scope)) return false;
+    if (r->n_redirects < 0 || r->n_redirects > CB_OAUTH_REDIRECTS_MAX) return false;
+    for (int i = 0; i < r->n_redirects; i++)
+        if (!text_in(r->redirect_uris[i], CB_OAUTH_URI_MAX) || !r->redirect_uris[i][0] || strchr(r->redirect_uris[i], '\n'))
+            return false;
+    if (r->application_type < 0 || r->application_type > 1 || r->auth_method < 0 || r->auth_method > 2) return false;
+    return r->expires_at > 0;
+}
+
+bool cb_oauth_code_ok(const cb_oauth_code_row *r) {
+    if (!r || !cb_store_hash_ok(r->code_hash) || !cb_store_client_id_ok(r->client_id)) return false;
+    if (!text_in(r->redirect_uri, sizeof r->redirect_uri) || !text_in(r->challenge, sizeof r->challenge) ||
+        !text_in(r->resource, sizeof r->resource) || !text_in(r->scope, sizeof r->scope))
+        return false;
+    if (!uuid_ok(r->user_id) || (r->session_id[0] && !uuid_ok(r->session_id))) return false;
+    return r->expires_at > 0;
+}
+
+bool cb_oauth_grant_ok(const cb_oauth_grant_row *r) {
+    if (!r || !uuid_ok(r->session_id) || !cb_store_client_id_ok(r->client_id)) return false;
+    if (!text_in(r->resource, sizeof r->resource) || !text_in(r->scope, sizeof r->scope)) return false;
+    return r->expires_at > 0;
+}

@@ -111,6 +111,62 @@ typedef struct {
 } cb_identity_row;
 typedef bool (*cb_identity_fn)(const cb_identity_row *r, void *ud);
 
+// THE OAUTH SERVER'S ROWS (docs/history/OAUTH_PLAN.md section 4). Ids are text like the other rows' (a
+// client's id and a code's hash are what a request carries), a hash is the lowercase hex SHA-256, and the
+// store never makes a random value: the caller draws a client id from cb_random_bytes. Nothing in the
+// three rows is a secret in the clear: a client's secret and a code are stored only as their hashes, and
+// the PKCE challenge is itself a hash, so the admin console may browse them as they stand.
+// Nothing here is deleted with an account (user_delete does not cascade): a code lives a minute (and its
+// retention ten more), a grant ends with its session, a client belongs to no account; each expires by its
+// own expires_at (DynamoDB's TTL; SQLite deletes it at the next write into its table past it).
+#define CB_OAUTH_REDIRECTS_MAX 5     // a client's registered redirect URIs
+#define CB_OAUTH_CLIENT_ID_MAX 48    // "c_" and 22 base64url characters, with room
+#define CB_OAUTH_URI_MAX       256
+
+// A registered client (a dynamic registration, RFC 7591).
+typedef struct {
+    char    client_id[CB_OAUTH_CLIENT_ID_MAX];    // "c_" + base64url of 16 random bytes, drawn by the caller
+    char    secret_hash[65];                      // lowercase hex SHA-256 of the secret; "" for a public client
+    char    name[101];
+    char    redirect_uris[CB_OAUTH_REDIRECTS_MAX][CB_OAUTH_URI_MAX];
+    int     n_redirects;
+    int     application_type;                     // 0 web, 1 native
+    int     auth_method;                          // 0 none, 1 client_secret_post, 2 client_secret_basic
+    bool    refresh_token;                        // may be issued refresh tokens
+    char    scope[257];
+    int64_t created_at;                           // ms
+    // ms: how long an unused client is kept (the table's TTL). oauth_client_get answers CB_E_NOT_FOUND
+    // past it; oauth_client_touch moves it on while the client is in use.
+    int64_t expires_at;
+} cb_oauth_client_row;
+
+// An authorization code, by the SHA-256 of the code. Usable once and only before valid_until; kept after
+// that (used or not) until expires_at so a replay can be seen, then gone.
+typedef struct {
+    char    code_hash[65];
+    char    client_id[CB_OAUTH_CLIENT_ID_MAX];
+    char    redirect_uri[CB_OAUTH_URI_MAX];
+    char    challenge[44];                        // the PKCE S256 challenge
+    char    resource[CB_OAUTH_URI_MAX];
+    char    scope[256];
+    cb_uuid user_id;
+    cb_uuid session_id;                           // "" until oauth_code_bind (the session the exchange made)
+    int64_t created_at;
+    int64_t valid_until;                          // ms: the code is usable only before this
+    bool    used;                                 // set by oauth_code_take
+    int64_t expires_at;                           // ms retention: valid_until + 10 minutes
+} cb_oauth_code_row;
+
+// What an OAuth session was issued for, by its session id: read at every refresh and token check.
+typedef struct {
+    cb_uuid session_id;
+    char    client_id[CB_OAUTH_CLIENT_ID_MAX];
+    char    resource[CB_OAUTH_URI_MAX];
+    char    scope[256];
+    int64_t created_at;                           // ms: when it was issued (SQLite's sweep clock)
+    int64_t expires_at;                           // ms: the session's end
+} cb_oauth_grant_row;
+
 typedef bool (*cb_name_fn)(const char *name, void *ud);   // an id, a collection name
 typedef bool (*cb_user_fn)(const cb_user_row *r, void *ud);
 // The admin console's raw browse: one row as name/value text pairs.
@@ -204,6 +260,25 @@ typedef struct cb_store_ops {
     // claim of it stands (until its expires_at; after it the key may be claimed again, and the row
     // may go).
     int (*once_claim)(cb_store *s, const char *key, int64_t expires_at, int64_t now_ms);
+
+    // The OAuth server's rows (cb_oauth_*_row). Each put refuses a row with a malformed key, a
+    // non-positive expires_at or a field past its size with CB_E_INVALID, and writes nothing.
+    // client: put replaces; get is CB_E_NOT_FOUND when absent or past expires_at (now_ms); touch moves
+    // expires_at (CB_E_NOT_FOUND when the client is gone).
+    int (*oauth_client_put)(cb_store *s, const cb_oauth_client_row *r);
+    int (*oauth_client_get)(cb_store *s, const char *client_id, int64_t now_ms, cb_oauth_client_row *out);
+    int (*oauth_client_touch)(cb_store *s, const char *client_id, int64_t expires_at);
+    // code: put is fresh (CB_E_CONFLICT when the hash is stored). take is ATOMIC: it marks the row
+    // used in the write that reads it and returns the row as it was before, so of any number of takes
+    // at once exactly one sees used = false; a later take sees used = true (the caller checks used and
+    // valid_until). CB_E_NOT_FOUND for an unknown hash or one past expires_at (now_ms), which no take
+    // marks. bind sets session_id (CB_E_NOT_FOUND when the row is gone).
+    int (*oauth_code_put)(cb_store *s, const cb_oauth_code_row *r);
+    int (*oauth_code_take)(cb_store *s, const char *code_hash, int64_t now_ms, cb_oauth_code_row *out);
+    int (*oauth_code_bind)(cb_store *s, const char *code_hash, const char *session_id);
+    // grant: put replaces; get is CB_E_NOT_FOUND when absent or past expires_at (now_ms).
+    int (*oauth_grant_put)(cb_store *s, const cb_oauth_grant_row *r);
+    int (*oauth_grant_get)(cb_store *s, const char *session_id, int64_t now_ms, cb_oauth_grant_row *out);
 
     // migration (a product's importer): the user as given, insert
     // or replace, with no side effects: unlike user_create, no product items.
@@ -450,7 +525,8 @@ void cb_store_throttle_note(bool gave_up);
 // The SQLite schema version this binary applies (store_sqlite.c), and the
 // embedded schema text (build/gen/schema_sql.c, from providers/local/sql/schema.sql).
 // 10: the product's own upgrade step from 9 (cb_store_app sql_upgrade).
-#define CB_SCHEMA_VERSION 10
+// 11: the OAuth server's tables (oauth_clients, oauth_codes, oauth_grants).
+#define CB_SCHEMA_VERSION 11
 extern const char cbase_schema_sql[];
 extern const unsigned long cbase_schema_sql_len;
 
