@@ -244,6 +244,23 @@ one constant X-Forwarded-For (what the Caddyfile makes of one client)   201 201 
 The first two rows are what a proxy that passes client headers through allows, and the last is the Caddyfile's.
 `header_up -Forwarded` deletes a client's `Forwarded` header, which Caddy would otherwise pass through and serve would read first, and `header_up X-Forwarded-For {remote_host}` sets the header to the connecting address, replacing any value the client sent.
 
+On the Mac server (`providers/local/ops/MAC_RUNBOOK.md`), Caddy is already installed and running on ports 80 and 443 as `com.cbase.mac-caddy`, with the certificate, the access log and the firewall rule set up by `mac_setup.sh`.
+Do not write a second Caddyfile there.
+Add the OAuth server as one more block of `/etc/cbase-mac/Caddyfile` (the source is `providers/local/ops/mac_Caddyfile`), under its own name, with the two `header_up` lines above:
+
+```
+mcp.{$CBASE_MAC_DOMAIN} {
+    import access_log
+    reverse_proxy 127.0.0.1:8642 {
+        header_up -Forwarded
+        header_up X-Forwarded-For {remote_host}
+    }
+}
+```
+
+Set `CBASE_PUBLIC_URL` to that name written out (`https://mcp.<the domain given to mac_setup.sh>`), and give the name a DNS record that points at the house, as the domain itself has.
+The block is in the Mac server's Caddyfile as a comment, and it is not live until someone turns it on.
+
 A relay on another host (a tunnel or a load balancer) connects to serve from its own address.
 List that address, or the small private range it comes from, in `CBASE_TRUSTED_PROXIES` (a comma list of addresses and CIDRs, for example `10.0.0.5` or `10.0.0.0/28`), and bind serve to the interface it reaches (`CBASE_LISTEN=10.0.0.7:8642`) instead of loopback.
 The relay must write one of the two headers with the connecting client's address only, replacing the client's.
