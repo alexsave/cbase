@@ -2123,3 +2123,14 @@ Each mutant was one edit, built and run as `build/test/unit_config` or `build/te
 - the touch after a code exchange removed -> line 908 (the first refresh, after the consent's retention ended, is invalid_client).
 - the touch after a refresh removed -> line 911 (the second refresh, after the exchange's retention ended, is invalid_client).
 - Survivors: none.
+
+## OAuth: a failing store is answered (the coverage gate's three functions)
+
+Test: `a_failing_store_is_answered` in `core/test/unit_oauth_flow.c`.
+It swaps the store's code operations for ones that return a chosen failure, then drives the consent POST and the token exchange.
+
+| Mutant | Result |
+| --- | --- |
+| `send_server_page` answers a busy store with 500 instead of 503 | killed at the consent POST status check |
+| `cb_oauth_server_failed` answers a busy store with 500 instead of 503 | killed at the token exchange status check |
+| `send_server_page` drops the `Retry-After` header on a busy store | killed at the `Retry-After` check |

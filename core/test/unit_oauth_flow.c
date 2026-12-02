@@ -918,6 +918,57 @@ static void a_used_client_is_kept(void) {
     teardown();
 }
 
+// A store that fails answers the client with a page or an error it can act on: busy and unavailable are 503, the rest 500.
+static int g_code_rc;
+static int fail_code_put(cb_store *s, const cb_oauth_code_row *r) { (void)s; (void)r; return g_code_rc; }
+static int fail_code_take(cb_store *s, const char *hash, int64_t now, cb_oauth_code_row *out) {
+    (void)s; (void)hash; (void)now; (void)out;
+    return g_code_rc;
+}
+
+static void a_failing_store_is_answered(void) {
+    setup();
+    flow fl;
+    fresh(&fl, "none", REDIRECT);
+    authz_args a = args_for(fl.client_id);
+    T_EQ_INT(authorize(&a), 200);
+    take_page(&fl);
+    T_EQ_INT(do_login(&fl, "alice", PASSWORD), 200);
+    take_page(&fl);
+    const cb_store_ops *real = g_ctx.store->ops;
+    cb_store_ops broken = *real;
+    broken.oauth_code_put = fail_code_put;
+    broken.oauth_code_take = fail_code_take;
+    g_ctx.store->ops = &broken;
+    // The consent page: the code cannot be saved.
+    g_code_rc = CB_E_BUSY;
+    T_EQ_INT(do_consent(&fl, "allow"), 503);
+    T_CHECK(strstr(g_a.headers, "Retry-After") != NULL);
+    T_CHECK(answered_with_no_location());
+    g_code_rc = CB_E_STATE;
+    T_EQ_INT(do_consent(&fl, "allow"), 503);
+    g_code_rc = CB_E_DB;
+    T_EQ_INT(do_consent(&fl, "allow"), 500);
+    T_CHECK(body_has("Something went wrong"));
+    T_CHECK(answered_with_no_location());
+    // The token endpoint: the code cannot be read.
+    g_ctx.store->ops = real;
+    flow ok = fl;
+    T_CHECK(get_code(&ok, &a, "alice"));
+    g_ctx.store->ops = &broken;
+    char v[128];
+    g_code_rc = CB_E_BUSY;
+    T_EQ_INT(exchange(&ok, VERIFIER, REDIRECT, NULL), 503);
+    T_EQ_STR(member("error", v, sizeof v), "temporarily_unavailable");
+    g_code_rc = CB_E_NOTIMPL;
+    T_EQ_INT(exchange(&ok, VERIFIER, REDIRECT, NULL), 503);
+    g_code_rc = CB_E_DB;
+    T_EQ_INT(exchange(&ok, VERIFIER, REDIRECT, NULL), 500);
+    T_EQ_STR(member("error", v, sizeof v), "server_error");
+    g_ctx.store->ops = real;
+    teardown();
+}
+
 // A client registered with no refresh_token grant cannot use it.
 static void refresh_needs_the_grant(void) {
     setup();
@@ -1376,6 +1427,7 @@ int main(void) {
     T_RUN(plain_never_works);
     T_RUN(refresh_rotation_and_mismatches);
     T_RUN(refresh_needs_the_grant);
+    T_RUN(a_failing_store_is_answered);
     T_RUN(a_used_client_is_kept);
     T_RUN(scopes_are_checked_by_the_route);
     T_RUN(csrf_is_required_and_bound);
