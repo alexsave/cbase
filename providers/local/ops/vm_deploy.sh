@@ -16,7 +16,10 @@
 # What it does, in order:
 #   1. credentials and region (aws sts; region from AWS_REGION or aws configure);
 #   2. uploads BIN to s3://<CodeBucket>/vm/cbase-serve-<version> with a .sha256,
-#      and pins the SSM agent rpm (minimal AL2023 has none) the same way;
+#      and pins the SSM agent rpm (minimal AL2023 has none) the same way, once its
+#      signature checks out against AWS's key pinned in amazon-ssm-agent.gpg
+#      (vm_boot_lib.sh agent_rpm_verify; rpmkeys: brew install rpm); a bad or
+#      missing signature stops the deploy before anything is pinned;
 #   3. makes the VM's own secrets once, as SSM SecureStrings under
 #      /cbase-vm/env/ (CBASE_JWT_SECRET, CBASE_ADMIN_TOKEN, CBASE_ORIGIN_SECRET);
 #      never regenerated, never printed;
@@ -54,7 +57,7 @@ repo="$(deploy_repo "$cb")"
 die() { echo "vm_deploy.sh: $*" >&2; exit 1; }
 case "${1:-}" in
   --restart|--verify) exec "$ops/vm_release.sh" "$1" ;;
-  -h|--help) sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit ;;
+  -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; exit ;;
   -*) die "unknown argument $1" ;;
 esac
 # shellcheck source=ops/s3_prune_lib.sh
@@ -67,7 +70,7 @@ if [ -z "$public_url" ] || [ -z "$origin_domain" ]; then
 fi
 # shellcheck source=providers/local/ops/vm_boot_lib.sh
 . "$ops/vm_boot_lib.sh"   # sha256, boot_assemble, boot_key, stub_build
-for tool in aws openssl base64 curl; do command -v "$tool" >/dev/null || die "$tool is not installed"; done
+for tool in aws openssl base64 curl rpmkeys; do command -v "$tool" >/dev/null || die "$tool is not installed"; done
 
 account="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)" || die "no AWS credentials (aws login)"
 region="${AWS_REGION:-${AWS_DEFAULT_REGION:-$(aws configure get region 2>/dev/null || true)}}"
@@ -115,6 +118,9 @@ echo "serve release: $serve_release"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 curl -sSf -o "$tmp/agent.rpm" "https://s3.dualstack.$region.amazonaws.com/amazon-ssm-$region/latest/linux_arm64/amazon-ssm-agent.rpm"
+# The sha256 below is what the instance checks at boot (vm_boot.sh), so it may only pin an rpm AWS signed.
+agent_rpm_verify "$tmp/agent.rpm" "$ops/amazon-ssm-agent.gpg" || die "the SSM agent rpm's signature does not check out; nothing pinned"
+echo "agent rpm: signed by AWS's SSM agent key (amazon-ssm-agent.gpg)"
 agent_sum="$(sha256 "$tmp/agent.rpm" | cut -c1-16)"
 agent_release="$(upload "$tmp/agent.rpm" "vm/amazon-ssm-agent-arm64-$agent_sum.rpm")"
 echo "agent release: $agent_release"

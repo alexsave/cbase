@@ -53,6 +53,9 @@ The instance role reads `vm/*` and `/cbase-vm/*`, which covers both.
 It gets the role's credentials from IMDSv2 at `[fd00:ec2::254]` and signs its own requests with `curl --aws-sigv4`.
 It reads every `/cbase-vm/` parameter with one `GetParametersByPath` call to `ssm.<region>.api.aws`.
 It installs the SSM agent from the rpm pinned in `release/agent` (the minimal AMI ships none), with `UseDualStackEndpoint` on and IMDS in IPv6 mode.
+`vm_deploy.sh` pins an agent rpm only once its OpenPGP signature checks out against AWS's SSM agent key, pinned in `amazon-ssm-agent.gpg` with its fingerprint and source page (`vm_boot_lib.sh` `agent_rpm_verify`, with `rpmkeys`: `brew install rpm` on the deploying Mac).
+A bad or missing signature stops the deploy before anything is pinned; the boot then checks the pinned sha256.
+That key expires on 2027-11-25, and AWS publishes the next one on its "Verifying the signature of SSM Agent" page before then: replace the key block, update its recorded fingerprint, and run `make ops-test` (`test/vm_agent_sig_test.sh`).
 It downloads the binary from `release/serve` over the S3 dual-stack endpoint and checks its sha256 before moving it into place.
 It writes `/etc/cbase/cbase.env` (root, 0600), the unit, and restarts `cbase`.
 The service runs as the system user `cbase` with its data in `/var/lib/cbase`, and listens on `:::8080` (dual-stack socket).
