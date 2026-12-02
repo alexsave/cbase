@@ -688,7 +688,7 @@ cb_oauth_reg_err cb_js_oauth_register(const char *body, size_t n, cb_oauth_regis
     out->refresh_token = true;
     cb_json_type gt = cb_json_find(body, n, "grant_types", NULL);
     if (gt != CB_JSON_MISSING) {
-        len = gt == CB_JSON_ARR ? cb_json_array_len(body, n, "grant_types") : -1;
+        len = cb_json_array_len(body, n, "grant_types");   // -1 when it is no array
         bool code = false, refresh = false;
         if (len < 1 || len > 4) REFUSE(CB_OAUTH_REG_INVALID_CLIENT_METADATA, "grant_types must be an array of authorization_code and refresh_token");
         for (int i = 0; i < len; i++) {
@@ -706,7 +706,7 @@ cb_oauth_reg_err cb_js_oauth_register(const char *body, size_t n, cb_oauth_regis
     cb_json_type rt = cb_json_find(body, n, "response_types", NULL);
     if (rt != CB_JSON_MISSING) {
         char c[8];
-        if (rt != CB_JSON_ARR || cb_json_array_len(body, n, "response_types") != 1 || oauth_reg_str(body, n, "response_types.0", c, sizeof c, false) != 1 ||
+        if (cb_json_array_len(body, n, "response_types") != 1 || oauth_reg_str(body, n, "response_types.0", c, sizeof c, false) != 1 ||
             strcmp(c, "code") != 0)
             REFUSE(CB_OAUTH_REG_INVALID_CLIENT_METADATA, "response_types must be [\"code\"]");
     }
