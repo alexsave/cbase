@@ -23,7 +23,7 @@ bool cb_store_user_matches(const cb_user_row *u, const char *needle);
 // write, so a row one refuses the other refuses alike (CB_E_INVALID, nothing written): every text
 // field inside its array, a client id of [A-Za-z0-9_-] alone, a hash 64 lowercase hex characters, ids
 // canonical UUIDs (a code's session_id may be ""), a positive expires_at, counts and kinds in range, and
-// no newline in a redirect URI (SQLite keeps the URIs one to a line).
+// no newline in a redirect URI (the URIs may be kept one to a line).
 bool cb_store_hash_ok(const char *hex);
 bool cb_store_client_id_ok(const char *id);
 bool cb_oauth_client_ok(const cb_oauth_client_row *r);
