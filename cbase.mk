@@ -290,8 +290,8 @@ CB_GEN += build/gen/cbase_links.c
 
 # lib/'s codecs the platform speaks on its edges (base64 for tokens, JWTs and broadcasts; hex for
 # ids, digests and cursors; SHA-256; the stream's MQTT codec) and the running statistics and process
-# readers the metrics registry is built on (stats/hist, proc). Each has its own test there, which
-# this build runs (LIB_TESTS below).
+# readers the metrics registry is built on (stats/hist, proc). Each has its own test there, and this
+# build runs every lib/ test (tools/lib_tests.mk).
 CB_LIB_SRC := $(CB)lib/b64/b64.c $(CB)lib/hex/hex.c $(CB)lib/sha256.c $(CB)lib/mqtt/mqtt.c \
               $(CB)lib/stats/hist.c $(CB)lib/proc.c
 # THE PRODUCT'S TIME ZONES (APP_TZ_ZONES, lib/tz): the zone table written from the committed tsv and
@@ -481,9 +481,9 @@ UNIT_RUNS = $(addprefix $(1)/,$(UNITS)) $(1)/unit_bench
 SMOKE_RUNS = $(foreach s,$(SMOKES),'$(1)/test/$(s) $(strip $(call smoke_args,$(s),$(1)))')
 SMOKE_PROGS = $(call CB_BINS,$(1)) $(addprefix $(1)/test/,$(SMOKES)) $(if $(CB_AWS),$(1)/test/fake_aws)
 
-# lib/'s tests of what the platform links (tools/lib_tests.mk), in the platform's own flags and its
-# sanitized variant.
-LIB_TESTS := b64_test hex_test hist_test proc_test stream_frame_test tz_test ics_test
+# Every lib/ test (tools/lib_tests.mk), in the platform's own flags and its sanitized variant.
+# sha256_openssl_test checks lib/sha256.c against the OpenSSL this build links.
+LIB_TEST_LIBS_sha256_openssl_test = $(OPENSSL_LDFLAGS) -lcrypto
 include $(CB)tools/lib_tests.mk
 $(call LIB_TESTS_IN,,build/obj/cbase,CC,CB_CFLAGS)
 $(call LIB_TESTS_IN,asan_,build/obj/asan,CC,ASAN_CB_CFLAGS)
