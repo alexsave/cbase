@@ -738,6 +738,11 @@ static void oauth_begin_issues_a_version_2_token(void) {
     memset(big, 'c', sizeof big - 1);
     big[sizeof big - 1] = 0;
     T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, big, RES, "mcp", &x), CB_E_INVALID);
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, big, "mcp", &x), CB_E_INVALID);   // 299 bytes: no row holds it
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, big, &x), CB_E_INVALID);
+    int sessions = auth_fakestore_session_rows(ctx.store);
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, big, "mcp", &x), CB_E_INVALID);
+    T_EQ_INT(auth_fakestore_session_rows(ctx.store), sessions);   // refused before any session is written
     cb_auth_now = cb_now_ms;
     teardown();
 }
@@ -849,6 +854,17 @@ static void the_two_kinds_of_refresh_token_never_cross(void) {
     T_EQ_INT(auth_fakestore_takes(ctx.store), takes);
     T_EQ_INT(cb_auth_refresh(ctx.auth, fp.refresh_token, &x), CB_OK);   // the first-party token was not spent
     T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s.refresh_token, CLIENT, NULL, NULL, &x), CB_OK);
+    // A token of the right length without the exact prefix is read from no row either.
+    char odd[47];
+    memcpy(odd, "O1.", 3);
+    memset(odd + 3, 'A', 43);
+    odd[46] = 0;
+    takes = auth_fakestore_takes(ctx.store);
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, odd, CLIENT, NULL, NULL, &x), CB_AUTH_E_BAD_REFRESH);
+    memcpy(odd, "o2.", 3);
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, odd, CLIENT, NULL, NULL, &x), CB_AUTH_E_BAD_REFRESH);
+    T_EQ_INT(cb_auth_refresh(ctx.auth, odd, &x), CB_AUTH_E_BAD_REFRESH);
+    T_EQ_INT(auth_fakestore_takes(ctx.store), takes);
     // The prefix stripped off is a first-party-shaped token whose hash is no row's.
     T_EQ_INT(cb_auth_refresh(ctx.auth, x.refresh_token + 3, &fp), CB_AUTH_E_BAD_REFRESH);
     // An "o1." token of a session that has no grant is nothing: see the missing-grant case.
