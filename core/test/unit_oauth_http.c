@@ -654,7 +654,7 @@ static void mcp_route(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
         return;
     }
     if (!cb_oauth_require(ctx, req, res, scope, &who)) return;
-    char b[CB_USERNAME_MAX + 32];
+    char b[CB_USERNAME_MAX + 2 * 256 + 32];
     snprintf(b, sizeof b, "hello %s [%s] [%s]", who.username, who.aud, who.scope);
     cb_res_text(res, 200, b);
 }
