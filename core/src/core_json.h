@@ -1,7 +1,8 @@
 // core_json.h - the JSON the core speaks: the admin console's API, and an
 // identity provider's (OpenID Connect: an ID token's header and claims, its
 // published keys, its token endpoint's answer, and the client secret the
-// platform signs for it). The one JSON file of the core; the
+// platform signs for it), and the OAuth 2.1 authorization server's (RFC 7591
+// registration, RFC 8414 and 9728 metadata, token and error bodies). The one JSON file of the core; the
 // other is the AWS provider's aws_json.c (DynamoDB, the Lambda envelope, the
 // IoT authorizer, the client's function URL event; and CloudFront's one XML
 // shape). Both sit on the one low-level writer and reader (util/json.h), and
@@ -175,5 +176,98 @@ bool cb_js_oidc_token_reply(const char *json, size_t n, char *refresh, size_t re
 // or CB_E_NOMEM.
 int cb_js_es256_header(cb_buf *out, const char *kid);
 int cb_js_client_secret_claims(cb_buf *out, const char *iss, int64_t iat, int64_t exp, const char *aud, const char *sub);
+
+// =====================================================================================
+// OAUTH 2.1 AUTHORIZATION SERVER (oauth/, docs/history/OAUTH_PLAN.md). The RFCs set these shapes:
+// RFC 9728 (the protected resource's metadata), RFC 8414 (the server's), RFC 7591 (registration),
+// RFC 6749 sections 5.1 and 5.2 (token and error bodies). The writers append one document to `out`
+// and answer CB_OK, or CB_E_NOMEM when it did not encode; every string is JSON-escaped, and a NULL
+// optional string is left out of the document (never written as null). `scopes` is a text of
+// scope tokens separated by single blanks, written as an array ("" or NULL: an empty array).
+
+// RFC 9728: {"resource","authorization_servers":[as],"scopes_supported":[..],
+// "bearer_methods_supported":["header"]}.
+int cb_js_oauth_resource_metadata(cb_buf *out, const char *resource, const char *authorization_server, const char *scopes);
+
+// RFC 8414. The server speaks one flow, so the rest of the document is fixed text: response_types
+// ["code"], grant_types ["authorization_code","refresh_token"], code_challenge_methods ["S256"],
+// token and revocation endpoint auth methods ["none","client_secret_post","client_secret_basic"],
+// authorization_response_iss_parameter_supported true (RFC 9207).
+typedef struct {
+    const char *issuer, *authorization_endpoint, *token_endpoint, *registration_endpoint, *revocation_endpoint;
+    const char *scopes;
+} cb_js_oauth_server;
+int cb_js_oauth_server_metadata(cb_buf *out, const cb_js_oauth_server *m);
+
+// RFC 6749 section 5.1: {"access_token","token_type":"Bearer","expires_in","refresh_token","scope"};
+// refresh_token and scope are left out when NULL.
+int cb_js_oauth_token(cb_buf *out, const char *access_token, int64_t expires_in_s, const char *refresh_token,
+                      const char *scope);
+
+// RFC 6749 section 5.2: {"error","error_description"}; the description is left out when NULL.
+int cb_js_oauth_error(cb_buf *out, const char *error, const char *description);
+
+// RFC 7591 section 3.2.1, a registered client's answer: {"client_id","client_id_issued_at",
+// ["client_secret","client_secret_expires_at":0,]["client_name",]"redirect_uris","grant_types",
+// "response_types":["code"],"token_endpoint_auth_method","application_type"["scope"]}. grant_types is
+// ["authorization_code","refresh_token"], or ["authorization_code"] when refresh_token is false.
+typedef struct {
+    const char        *client_id;
+    int64_t            issued_at_s;
+    const char        *client_secret;     // NULL for a public client
+    const char        *client_name;       // NULL: left out
+    const char *const *redirect_uris;
+    int                n_redirect_uris;
+    bool               refresh_token;
+    const char        *token_endpoint_auth_method;
+    const char        *application_type;
+    const char        *scope;             // NULL: left out
+} cb_js_oauth_client;
+int cb_js_oauth_registration(cb_buf *out, const cb_js_oauth_client *c);
+
+// RFC 7591 section 3.1, a registration request. The reader is strict in what it returns: every
+// member is checked, out holds only what passed, and a refusal says which RFC 7591 error to answer
+// with (section 3.2.2) and, in out->why, a sentence for error_description.
+#define CB_OAUTH_REGISTER_BODY_MAX  4096   // bytes of the request body
+#define CB_OAUTH_REDIRECT_URIS_MAX  5      // redirect_uris entries
+#define CB_OAUTH_REDIRECT_URI_MAX   255    // bytes of one
+#define CB_OAUTH_CLIENT_NAME_MAX    100    // bytes of client_name
+#define CB_OAUTH_SCOPE_MAX          256    // bytes of scope
+typedef enum {
+    CB_OAUTH_REG_OK = 0,
+    CB_OAUTH_REG_INVALID_REDIRECT_URI,     // redirect_uris is missing, not 1..5 strings, or a string is too long or has a control byte
+    CB_OAUTH_REG_INVALID_CLIENT_METADATA,  // anything else wrong with the document
+} cb_oauth_reg_err;
+typedef struct {
+    char        redirect_uris[CB_OAUTH_REDIRECT_URIS_MAX][CB_OAUTH_REDIRECT_URI_MAX + 1];
+    int         n_redirect_uris;
+    char        client_name[CB_OAUTH_CLIENT_NAME_MAX + 1];   // "" when absent
+    char        token_endpoint_auth_method[24];              // none, client_secret_post or client_secret_basic
+    char        application_type[8];                         // web or native
+    char        scope[CB_OAUTH_SCOPE_MAX + 1];               // "" when absent
+    bool        refresh_token;                               // grant_types is absent or lists refresh_token
+    const char *why;                                         // a static sentence on a refusal, else NULL
+} cb_oauth_register_req;
+// The name of an error for the error body: "invalid_redirect_uri" or "invalid_client_metadata".
+const char *cb_oauth_reg_err_name(cb_oauth_reg_err e);
+// Reads a registration request of n bytes. Taken: a JSON object of at most CB_OAUTH_REGISTER_BODY_MAX
+// bytes (nesting as util/json allows) with
+//   redirect_uris          required, an array of 1..5 non-empty strings of at most 255 bytes, no
+//                          control bytes (their shape as URIs is oauth/redirect.h's to judge);
+//   client_name            optional string of at most 100 bytes, well-formed UTF-8, no control bytes;
+//   token_endpoint_auth_method  optional, one of none, client_secret_post, client_secret_basic. Absent
+//                          is "none": RFC 7591 says client_secret_basic, but a client that names no
+//                          method and gets a secret would not know to use it, and every MCP client
+//                          is public, so absent is a public client (PKCE is the proof);
+//   grant_types            optional array of 1..4 strings from authorization_code and refresh_token,
+//                          authorization_code among them;
+//   response_types         optional, exactly ["code"];
+//   application_type       optional, web or native, default web;
+//   scope                  optional string of at most 256 bytes, no control bytes.
+// Members of any other name are ignored. Refused, as invalid_client_metadata unless stated: a body
+// that is empty, too long, not valid JSON or not an object; a member above that is of another type
+// (null too) or out of its rules; a known member given twice (also when one is spelled with an
+// escape); out is zeroed then, but for why.
+cb_oauth_reg_err cb_js_oauth_register(const char *body, size_t n, cb_oauth_register_req *out);
 
 #endif
