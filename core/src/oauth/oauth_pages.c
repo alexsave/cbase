@@ -21,17 +21,17 @@ void cb_page_escape(cb_buf *b, const char *s) {
 
 // ---- the shared parts -----------------------------------------------------------------------
 
-// One stylesheet for every page: the system font, a centered card, 48 px controls (16 px text, so a phone does not
-// zoom into a field), light and dark by the person's setting, and a card that fills a phone's width.
+// One stylesheet for every page: the system font, a centered panel, 48 px controls (16 px text, so a phone does not
+// zoom into a field), light and dark by the person's setting, and a panel that fills a phone's width.
 static const char STYLE[] =
-    ":root{color-scheme:light dark;--bg:#f3f4f7;--card:#fff;--text:#1a1d23;--muted:#555e6b;--line:#cfd4dc;"
+    ":root{color-scheme:light dark;--bg:#f3f4f7;--panel:#fff;--text:#1a1d23;--muted:#555e6b;--line:#cfd4dc;"
     "--accent:#2152d1;--on-accent:#fff;--error:#b3261e;--error-bg:#fdecea;--warn:#7a4a00;--warn-bg:#fff4d6;--warn-line:#e8c26a}"
-    "@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#1a1d24;--text:#eceff4;--muted:#a5aebb;--line:#363c47;"
+    "@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--panel:#1a1d24;--text:#eceff4;--muted:#a5aebb;--line:#363c47;"
     "--accent:#7ca3ff;--on-accent:#0b1226;--error:#ff9a91;--error-bg:#3a1b19;--warn:#ffd98a;--warn-bg:#3a2d10;--warn-line:#7a5a1a}}"
     "*{box-sizing:border-box}"
     "body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--bg);"
     "color:var(--text);font:16px/1.5 system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif}"
-    "main{width:100%;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:28px 24px}"
+    "main{width:100%;max-width:420px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:28px 24px}"
     "h1{margin:0 0 6px;font-size:1.5rem;line-height:1.25}"
     "p{margin:0 0 16px}.sub,.muted{color:var(--muted)}"
     "label{display:block;margin:0 0 6px;font-weight:600}"

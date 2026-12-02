@@ -210,11 +210,11 @@ static void grant_code(cb_ctx *ctx, cb_http_res *res, const cb_oauth_params *p, 
     if (rc == CB_E_NOT_FOUND) { refuse(res, 400, "invalid_grant", "the code is not valid"); return; }
     if (rc != CB_OK) { failed(res, rc); return; }
     if (c.used) {
-        // REPLAY: the code was spent already. Whoever holds the session it made is not to be trusted with it.
-        CB_WARN("oauth", "oauth code replay: client %s", c.client_id);
+        // SECOND USE: the code was spent already. Whoever holds the session it made is not to be trusted with it.
+        CB_WARN("oauth", "oauth code used twice: client %s", c.client_id);
         if (c.session_id[0]) {
             int rv = cb_auth_oauth_revoke_session(ctx->auth, c.session_id, c.user_id);
-            if (rv != CB_OK) CB_ERROR("oauth", "oauth code replay: client %s: the session was not revoked: %s", c.client_id, cb_strerror(rv));
+            if (rv != CB_OK) CB_ERROR("oauth", "oauth code used twice: client %s: the session was not revoked: %s", c.client_id, cb_strerror(rv));
         }
         refuse(res, 400, "invalid_grant", "the code is not valid");
         return;
