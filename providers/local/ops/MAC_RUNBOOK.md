@@ -17,7 +17,7 @@ The first one is `us-east-3`.
 ## State (2026-12-02)
 
 `us-east-3` is a MacBook Pro 13" M1 (2020, `MacBookPro17,1`) on macOS 26.2, on Wi-Fi.
-No command runs as root without the user's password.
+Every root command asks for the user's password.
 
 ## What mac_setup.sh does, and why
 
