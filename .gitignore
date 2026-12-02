@@ -24,3 +24,4 @@
 # Python bytecode (a mutants.py imported without PYTHONDONTWRITEBYTECODE).
 __pycache__/
 /example/minimal/build/
+/example/mcp_todo/build/

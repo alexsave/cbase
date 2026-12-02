@@ -1,0 +1,3 @@
+# name_allow.txt - the name gate's allowlist for this product (core/test/unit_name_gate.c says the format).
+# The todo table is SQL, so the one file that writes it names the database library; no other file of the product may.
+16 src/todo_store.c /sqlite/i
