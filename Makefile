@@ -110,6 +110,15 @@ storeless-smoke:
 	$(MAKE) -C example/storeless smoke
 check: storeless-smoke
 
+# THE MCP TODO EXAMPLE (example/mcp_todo): a product that takes the OAuth server's sign-in and serves an MCP route. Its
+# smoke boots the real `cbase serve` of that product and walks the whole trip an MCP client makes (discovery,
+# registration, login and consent, tokens, refresh, revocation, the tools, a restart, the trusted proxy), and its
+# gates run the source gates over its own files.
+.PHONY: mcp-todo-smoke
+mcp-todo-smoke:
+	$(MAKE) -C example/mcp_todo smoke gates
+check: mcp-todo-smoke
+
 # THE SERVE TEST (tools/serve_test.sh): `make -C example serve` as a person runs it, each case a
 # real make and server: the run directory, the env file (present, absent, bad, already named), the
 # listen default and its override, and a SIGTERM to make's child reaching the server.
