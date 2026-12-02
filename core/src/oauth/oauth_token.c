@@ -93,16 +93,21 @@ static int read_basic(const cb_http_req *req, basic_pair *b) {
     while (*h == ' ') h++;
     uint8_t raw[600];
     int n = b64_decode(h, strlen(h), raw, sizeof raw - 1);
-    if (n < 0) return -1;
-    raw[n] = 0;
-    char *colon = memchr(raw, ':', (size_t)n);
-    if (!colon) return -1;
-    if (cb_url_decode((const char *)raw, (size_t)(colon - (char *)raw), b->id, sizeof b->id, true) < 0) { OPENSSL_cleanse(raw, sizeof raw); return -1; }
-    int sn = cb_url_decode(colon + 1, (size_t)n - (size_t)(colon + 1 - (char *)raw), b->secret, sizeof b->secret, true);
+    int rc = -1;
+    if (n >= 0) {
+        raw[n] = 0;
+        char *colon = memchr(raw, ':', (size_t)n);
+        if (colon &&
+            cb_url_decode((const char *)raw, (size_t)(colon - (char *)raw), b->id, sizeof b->id, true) >= 0 &&
+            cb_url_decode(colon + 1, (size_t)n - (size_t)(colon + 1 - (char *)raw), b->secret, sizeof b->secret, true) >= 0) {
+            b->basic = true;
+            rc = 1;
+        }
+    }
+    // One exit: the decoded pair (raw, and a half-read id and secret in *b on a failure) is cleansed.
     OPENSSL_cleanse(raw, sizeof raw);
-    if (sn < 0) return -1;
-    b->basic = true;
-    return 1;
+    if (rc < 0) OPENSSL_cleanse(b, sizeof *b);
+    return rc;
 }
 
 static const char NO_CLIENT[65] = "0000000000000000000000000000000000000000000000000000000000000000";

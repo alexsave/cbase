@@ -21,6 +21,8 @@
 #include "util/uuid.h"
 #include "rng.h"
 
+#include <openssl/crypto.h>
+
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -228,9 +230,10 @@ static bool refresh_creds(dyn *d) {
         if (token[0]) setenv("AWS_SESSION_TOKEN", token, 1);
         else unsetenv("AWS_SESSION_TOKEN");
     }
-    memset(out, 0, sizeof out);
-    memset(secret, 0, sizeof secret);
-    memset(token, 0, sizeof token);
+    OPENSSL_cleanse(out, sizeof out);
+    OPENSSL_cleanse(key, sizeof key);
+    OPENSSL_cleanse(secret, sizeof secret);
+    OPENSSL_cleanse(token, sizeof token);
     return ok;
 }
 

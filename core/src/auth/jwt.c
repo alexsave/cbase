@@ -130,7 +130,14 @@ static _Thread_local vcache *t_vcache;
 static pthread_key_t  g_vcache_key;
 static pthread_once_t g_vcache_once = PTHREAD_ONCE_INIT;
 static bool           g_vcache_key_ok;
-static void vcache_at_exit(void *p) { free(p); }
+// The cache holds the HMAC secret and verified tokens: cleansed before it is freed, as the repo does for every
+// secret-holding buffer (a plain memset or free may be elided or leave the bytes in freed heap).
+static void vcache_destroy(vcache *v) {
+    if (!v) return;
+    OPENSSL_cleanse(v, sizeof *v);
+    free(v);
+}
+static void vcache_at_exit(void *p) { vcache_destroy(p); }
 static void vcache_key_make(void) { g_vcache_key_ok = pthread_key_create(&g_vcache_key, vcache_at_exit) == 0; }
 
 // The thread's cache for `secret` (emptied when the secret is another), or NULL.
@@ -143,7 +150,7 @@ static vcache *vcache_for(const char *secret, size_t sl) {
         t_vcache = v;
     }
     if (v->slen != sl || memcmp(v->secret, secret, sl) != 0) {
-        memset(v, 0, sizeof *v);
+        OPENSSL_cleanse(v, sizeof *v);
         v->slen = (uint32_t)sl;
         memcpy(v->secret, secret, sl);
     }
@@ -171,7 +178,7 @@ uint64_t cb_jwt_macs(void) { return t_macs; }
 void cb_jwt_vcache_drain(void) {
     if (!t_vcache) return;
     if (g_vcache_key_ok) pthread_setspecific(g_vcache_key, NULL);
-    free(t_vcache);
+    vcache_destroy(t_vcache);
     t_vcache = NULL;
 }
 
