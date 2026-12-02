@@ -4,6 +4,7 @@
 
 #include "b64/b64.h"
 #include "env_file.h"
+#include "net/trusted_proxy.h"
 #include "util/err.h"
 #include "util/log.h"
 #include "num_parse.h"
@@ -169,6 +170,51 @@ static int media_from_env(cb_config *c, char *err, size_t cap) {
     return CB_OK;
 }
 
+// CBASE_TRUSTED_PROXIES and CBASE_OAUTH_* (config.h).
+static bool printable_no_blank(const char *s) {
+    for (; *s; s++)
+        if ((unsigned char)*s <= ' ' || (unsigned char)*s >= 0x7f) return false;
+    return true;
+}
+
+static int proxies_and_oauth_from_env(cb_config *c, char *err, size_t cap) {
+    if (!copy(c->trusted_proxies_text, sizeof c->trusted_proxies_text, "CBASE_TRUSTED_PROXIES", env("CBASE_TRUSTED_PROXIES", ""), err, cap))
+        return CB_E_INVALID;
+    if (!cb_proxy_list_parse(c->trusted_proxies_text, &c->trusted_proxies, err, cap)) return CB_E_INVALID;
+    if (!copy(c->oauth_resource_path, sizeof c->oauth_resource_path, "CBASE_OAUTH_RESOURCE_PATH", env("CBASE_OAUTH_RESOURCE_PATH", "/mcp"), err, cap))
+        return CB_E_INVALID;
+    if (strlen(c->oauth_resource_path) > 128) {
+        snprintf(err, cap, "CBASE_OAUTH_RESOURCE_PATH is longer than 128 characters");
+        return CB_E_INVALID;
+    }
+    if (c->oauth_resource_path[0] != '/' || strpbrk(c->oauth_resource_path, "?#") || !printable_no_blank(c->oauth_resource_path)) {
+        snprintf(err, cap, "CBASE_OAUTH_RESOURCE_PATH=%s is not a path that starts with / (no query, fragment or blank)", c->oauth_resource_path);
+        return CB_E_INVALID;
+    }
+    if (!copy(c->oauth_redirect_allow, 1025, "CBASE_OAUTH_REDIRECT_ALLOW",
+              env("CBASE_OAUTH_REDIRECT_ALLOW", "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,"
+                                                "http://localhost,http://127.0.0.1"), err, cap))
+        return CB_E_INVALID;
+    if (!printable_no_blank(c->oauth_redirect_allow) || strpbrk(c->oauth_redirect_allow, "\"\\")) {
+        snprintf(err, cap, "CBASE_OAUTH_REDIRECT_ALLOW holds a blank or a quote: a comma list of URI prefixes, nothing else");
+        return CB_E_INVALID;
+    }
+    if (!copy(c->oauth_scopes, sizeof c->oauth_scopes, "CBASE_OAUTH_SCOPES", env("CBASE_OAUTH_SCOPES", "mcp"), err, cap)) return CB_E_INVALID;
+    for (const char *p = c->oauth_scopes; *p; p++)
+        if ((unsigned char)*p < ' ' || (unsigned char)*p >= 0x7f || *p == '"' || *p == '\\') {
+            snprintf(err, cap, "CBASE_OAUTH_SCOPES holds a control character or a quote: space-separated scope names");
+            return CB_E_INVALID;
+        }
+    long v;
+    if (!num("CBASE_OAUTH_ALLOW_SIGNUP", 0, 0, 1, &v, err, cap)) return CB_E_INVALID;
+    c->oauth_allow_signup = v == 1;
+    if (!num("CBASE_OAUTH_CODE_TTL_S", 60, 10, 600, &v, err, cap)) return CB_E_INVALID;
+    c->oauth_code_ttl_s = (int)v;
+    if (!num("CBASE_OAUTH_REGISTER_BURST", 20, 1, 10000, &v, err, cap)) return CB_E_INVALID;
+    c->oauth_register_burst = (int)v;
+    return CB_OK;
+}
+
 int cb_config_from_env(cb_config *c, char *err, size_t cap) {
     memset(c, 0, sizeof *c);
     const char *listen = env("CBASE_LISTEN", CB_LISTEN_DEFAULT);
@@ -227,6 +273,7 @@ int cb_config_from_env(cb_config *c, char *err, size_t cap) {
         return CB_E_INVALID;
     if (apple_from_env(c, err, cap) != CB_OK) return CB_E_INVALID;
     if (media_from_env(c, err, cap) != CB_OK) return CB_E_INVALID;
+    if (proxies_and_oauth_from_env(c, err, cap) != CB_OK) return CB_E_INVALID;
     {
         const char *dev = getenv("CBASE_DEV");
         if (dev && *dev && strcmp(dev, "1") != 0 && strcmp(dev, "0") != 0) {
@@ -352,6 +399,15 @@ void cb_config_each(const cb_config *c, cb_config_fn fn, void *ud) {
     fn("CBASE_MEDIA_BUCKET", c->media_bucket[0] ? c->media_bucket : "(unset: no uploads)", false, ud);
     fn("CBASE_MEDIA_REGION", c->media_region, false, ud);
     fn("CBASE_MEDIA_PREFIX", c->media_prefix, false, ud);
+    fn("CBASE_TRUSTED_PROXIES", c->trusted_proxies_text[0] ? c->trusted_proxies_text : "(unset: no forwarded header is believed)", false, ud);
+    fn("CBASE_OAUTH_RESOURCE_PATH", c->oauth_resource_path, false, ud);
+    fn("CBASE_OAUTH_REDIRECT_ALLOW", c->oauth_redirect_allow, false, ud);
+    fn("CBASE_OAUTH_SCOPES", c->oauth_scopes, false, ud);
+    fn("CBASE_OAUTH_ALLOW_SIGNUP", c->oauth_allow_signup ? "1" : "0", false, ud);
+    snprintf(b, sizeof b, "%d", c->oauth_code_ttl_s);
+    fn("CBASE_OAUTH_CODE_TTL_S", b, false, ud);
+    snprintf(b, sizeof b, "%d", c->oauth_register_burst);
+    fn("CBASE_OAUTH_REGISTER_BURST", b, false, ud);
     for (int i = 0; i < CB_CONFIG_LIMITS; i++) {
         if (c->limit_burst[i]) snprintf(b, sizeof b, "%d", c->limit_burst[i]);
         else snprintf(b, sizeof b, "(default)");

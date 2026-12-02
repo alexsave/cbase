@@ -64,6 +64,7 @@ static int storeless_check(const cb_ctx *ctx, char *err, size_t cap) {
     const cb_app *app = ctx->app;
     const char *what = app->store ? "declares store rows (cb_app.store)"
                      : app->auth_routes ? "serves the account routes (cb_app.auth_routes), and accounts live in the platform's store"
+                     : app->oauth_server ? "serves the OAuth authorization server (cb_app.oauth_server), and its accounts live in the platform's store"
                      : app->account_domain ? "names an account domain (cb_app.account_domain), and accounts live in the platform's store"
                      : app->delete_account ? "deletes accounts (cb_app.delete_account), and accounts live in the platform's store"
                      : NULL;
@@ -101,6 +102,11 @@ int cb_boot(cb_ctx *ctx, char *err, size_t cap) {
     }
     int rc = ctx->app && ctx->app->selftest ? ctx->app->selftest(err, cap) : CB_OK;
     if (rc != CB_OK) return rc;
+    if (ctx->app && ctx->app->oauth_server && !cfg->dev && !cfg->public_url_given) {
+        snprintf(err, cap, "the app %s serves the OAuth authorization server (cb_app.oauth_server), whose issuer is CBASE_PUBLIC_URL, "
+                 "and none was given (CBASE_DEV=1 allows the default)", ctx->app->name ? ctx->app->name : "");
+        return CB_E_INVALID;
+    }
     if ((rc = cb_router_cors_check(ctx->app, cfg, err, cap)) != CB_OK) return rc;
     if ((rc = cb_router_host_check(ctx->app, err, cap)) != CB_OK) return rc;
     if ((rc = cb_media_configure(cfg, err, cap)) != CB_OK) return rc;   // before anything is opened: a refusal leaves nothing to close
