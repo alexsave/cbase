@@ -1,14 +1,21 @@
 // jwt.c - access tokens (jwt.h): a fixed binary layout, HMAC-SHA256, base64url.
 //
-// payload  = version u8 (1) | sub 16 bytes | session_id 16 bytes | iat i64 BE |
+// payload  = version u8 | sub 16 bytes | session_id 16 bytes | iat i64 BE |
 //            exp i64 BE | email_len u8 | email | username_len u8 | username
+//            [ | aud_len u8 | aud | scope_len u8 | scope ]       (version 2 only)
+// Version 1 is the first-party token (foolish, amgi: it ends with the username).
+// Version 2 is the OAuth token: the v1 payload, then the audience (the resource the
+// token is for, never empty) and the scope (space separated, may be empty), under
+// the same MAC. A v1 token has an empty aud and scope in its claims, so "empty aud"
+// means first-party everywhere, and a v2 token with an empty aud does not verify.
+// aud is bytes 0x21..0x7e; scope is the same with single spaces between words.
 // token    = base64url(payload || HMAC-SHA256(secret, payload)), unpadded.
 // This file owns the layout; no client reads it (the session states its expiry,
 // netwire.h NW_SESSION), so there is no JSON and no header to negotiate.
 // Verification is strict: the text must be the canonical spelling of its bytes
 // (no second spelling of a valid token verifies), the MAC is checked in
-// constant time before anything else is read, the version must be 1, the
-// lengths must account for every byte, and exp allows CB_JWT_SKEW_S of clock
+// constant time before anything else is read, the version must be 1 or 2, the
+// lengths must account for every byte (a v1 payload has nothing after the username), and exp allows CB_JWT_SKEW_S of clock
 // skew. Tokens of the earlier GoTrue-JWT format do not verify: one re-sign-in.
 #include "jwt.h"
 
@@ -24,9 +31,15 @@
 #include <string.h>
 
 #define CB_JWT_SKEW_S 30
-#define JWT_VERSION   1
+#define JWT_V1        1
+#define JWT_V2        2
 #define MAC_LEN       32
 #define FIXED_LEN     (1 + 16 + 16 + 8 + 8 + 1 + 1)   // everything but the two strings and the MAC
+// The largest payload and token bytes: FIXED_LEN, email and username (255 each, a length byte),
+// the v2 tail (two length bytes, aud and scope up to 255 each), and the MAC. 1105 bytes: 1474
+// characters, under CB_JWT_MAX.
+#define RAW_MAX       (FIXED_LEN + 255 + 255 + 2 + CB_JWT_AUD_MAX + CB_JWT_SCOPE_MAX + MAC_LEN)
+_Static_assert(((RAW_MAX + 2) / 3) * 4 < CB_JWT_MAX, "the largest token fits CB_JWT_MAX");
 
 static bool mac_of(const char *secret, const uint8_t *msg, size_t n, uint8_t out[MAC_LEN]) {
     unsigned char mac[EVP_MAX_MD_SIZE];
@@ -40,13 +53,32 @@ static bool mac_of(const char *secret, const uint8_t *msg, size_t n, uint8_t out
 static void put_i64(uint8_t *p, int64_t v) { for (int i = 0; i < 8; i++) p[i] = (uint8_t)((uint64_t)v >> (56 - 8 * i)); }
 static int64_t get_i64(const uint8_t *p) { uint64_t v = 0; for (int i = 0; i < 8; i++) v = v << 8 | p[i]; return (int64_t)v; }
 
+// The one rule for an audience or a scope (mint and verify both ask it): bytes 0x21..0x7e, and,
+// when `spaces`, single spaces between words (none first, last or doubled). Empty is fine here;
+// whether it may be empty is the caller's.
+static bool text_ok(const uint8_t *p, size_t n, bool spaces) {
+    for (size_t i = 0; i < n; i++) {
+        if (p[i] == ' ') {
+            if (!spaces || i == 0 || i == n - 1 || p[i + 1] == ' ') return false;
+        } else if (p[i] < 0x21 || p[i] > 0x7e) {
+            return false;
+        }
+    }
+    return true;
+}
+
 int cb_jwt_mint(const char *secret, const cb_jwt_claims *c, char *out, size_t cap) {
     if (!secret || !secret[0]) return CB_E_INVALID;
     size_t el = strlen(c->email), ul = strlen(c->username);
     if (el > 255 || ul > 255) return CB_E_INVALID;
-    uint8_t raw[FIXED_LEN + 255 + 255 + MAC_LEN];
+    // The arrays must hold their NUL: a full one with none is over 255.
+    size_t al = strnlen(c->aud, sizeof c->aud), sl = strnlen(c->scope, sizeof c->scope);
+    if (al > CB_JWT_AUD_MAX || sl > CB_JWT_SCOPE_MAX) return CB_E_INVALID;
+    if (sl > 0 && al == 0) return CB_E_INVALID;
+    if (!text_ok((const uint8_t *)c->aud, al, false) || !text_ok((const uint8_t *)c->scope, sl, true)) return CB_E_INVALID;
+    uint8_t raw[RAW_MAX];
     size_t n = 0;
-    raw[n++] = JWT_VERSION;
+    raw[n++] = al > 0 ? JWT_V2 : JWT_V1;
     if (!cb_uuid_pack(c->sub, raw + n)) return CB_E_INVALID;
     n += 16;
     if (!cb_uuid_pack(c->session_id, raw + n)) return CB_E_INVALID;
@@ -55,6 +87,10 @@ int cb_jwt_mint(const char *secret, const cb_jwt_claims *c, char *out, size_t ca
     put_i64(raw + n, c->exp); n += 8;
     raw[n++] = (uint8_t)el; memcpy(raw + n, c->email, el); n += el;
     raw[n++] = (uint8_t)ul; memcpy(raw + n, c->username, ul); n += ul;
+    if (al > 0) {
+        raw[n++] = (uint8_t)al; memcpy(raw + n, c->aud, al); n += al;
+        raw[n++] = (uint8_t)sl; memcpy(raw + n, c->scope, sl); n += sl;
+    }
     if (!mac_of(secret, raw, n, raw + n)) return CB_E_STATE;
     n += MAC_LEN;
     size_t total = b64url_len(n);
@@ -74,11 +110,11 @@ int cb_jwt_mint(const char *secret, const cb_jwt_claims *c, char *out, size_t ca
 // VCACHE_WAYS (512 tokens), the oldest way replaced. 32 direct-mapped entries missed under load (every client
 // of a busy worker collided), which is when the HMAC costs most. On the heap, made by the first
 // verify on a thread and freed with it, so the threads that never verify carry none of it. A
-// token longer than VCACHE_TOKEN_MAX (a very long email) is verified every time, as is any token
+// token longer than VCACHE_TOKEN_MAX (a very long email, an audience and scope near their caps) is verified every time, as is any token
 // under a secret longer than VCACHE_SECRET_MAX.
 #define VCACHE_SETS 128
 #define VCACHE_WAYS 4
-#define VCACHE_TOKEN_MAX 256
+#define VCACHE_TOKEN_MAX 512   // a v1 token is ~150 characters, a v2 token with a URL audience ~300
 #define VCACHE_SECRET_MAX 128
 typedef struct {
     uint16_t tlen;                       // 0: empty
@@ -148,7 +184,8 @@ static int times_ok(const cb_jwt_claims *c, int64_t now_s) {
 // The claims of an authenticated payload (raw[0..n), the MAC already checked), every length
 // checked against the bytes.
 static int claims_of(const uint8_t *raw, size_t n, cb_jwt_claims *out) {
-    if (n < FIXED_LEN || raw[0] != JWT_VERSION) return CB_E_AUTH;
+    if (n < FIXED_LEN || (raw[0] != JWT_V1 && raw[0] != JWT_V2)) return CB_E_AUTH;
+    const bool v2 = raw[0] == JWT_V2;
     cb_jwt_claims c;
     memset(&c, 0, sizeof c);
     size_t o = 1;
@@ -160,8 +197,19 @@ static int claims_of(const uint8_t *raw, size_t n, cb_jwt_claims *out) {
     if (o + el + 1 > n || el > CB_EMAIL_MAX) return CB_E_AUTH;
     memcpy(c.email, raw + o, el); o += el;
     size_t ul = raw[o++];
-    if (o + ul != n || ul > CB_USERNAME_MAX) return CB_E_AUTH;
-    memcpy(c.username, raw + o, ul);
+    if (ul > CB_USERNAME_MAX || o + ul > n) return CB_E_AUTH;
+    memcpy(c.username, raw + o, ul); o += ul;
+    if (!v2) {
+        if (o != n) return CB_E_AUTH;   // a v1 payload ends with the username
+    } else {
+        size_t al = o < n ? raw[o++] : 0;
+        if (al == 0 || o + al + 1 > n) return CB_E_AUTH;   // a v2 token always has an audience
+        if (!text_ok(raw + o, al, false)) return CB_E_AUTH;
+        memcpy(c.aud, raw + o, al); o += al;
+        size_t sl = raw[o++];
+        if (o + sl != n || !text_ok(raw + o, sl, true)) return CB_E_AUTH;
+        memcpy(c.scope, raw + o, sl);
+    }
     *out = c;
     return CB_OK;
 }
@@ -175,7 +223,7 @@ int cb_jwt_verify(const char *secret, const char *token, int64_t now_s, cb_jwt_c
     vcache *v = tn <= VCACHE_TOKEN_MAX && sl <= VCACHE_SECRET_MAX ? vcache_for(secret, sl) : NULL;
     const uint32_t set = v ? vcache_set(token, tn) : 0;
     const bool hit = v && vcache_find(v, set, token, tn) >= 0;
-    uint8_t raw[FIXED_LEN + 255 + 255 + MAC_LEN + 8];
+    uint8_t raw[RAW_MAX + 8];
     int k = b64_decode(token, tn, raw, sizeof raw);
     if (k < FIXED_LEN + MAC_LEN) return CB_E_AUTH;
     size_t n = (size_t)k - MAC_LEN;
