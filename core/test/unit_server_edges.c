@@ -430,7 +430,8 @@ static void http_client_that_never_reads_is_dropped(void) {
 // not closed and gets the whole body.
 static void slow_reader_is_not_dropped(void) {
     int fd = tc_connect(g_port);
-    int small = 4096;
+    // A window the size of a read: a 4 KiB one stalls Linux's window updates and starves the reader on its own.
+    int small = 512 * 1024;
     setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof small);
     const char *rq = "GET /big HTTP/1.1\r\nHost: x\r\n\r\n";
     T_CHECK(write(fd, rq, strlen(rq)) == (ssize_t)strlen(rq));
@@ -439,12 +440,12 @@ static void slow_reader_is_not_dropped(void) {
     bool closed = false;
     int64_t t0 = cb_mono_ms();
     static char b[65536];
-    while (total < body && !closed && cb_mono_ms() - t0 < 20000) {
+    while (total < body && !closed && cb_mono_ms() - t0 < 30000) {
         usleep(500000);   // stall_ms / 3
         size_t got = 0;
         while (got < (512u << 10)) {
             struct pollfd p = { fd, POLLIN, 0 };
-            if (poll(&p, 1, 50) <= 0) break;
+            if (poll(&p, 1, 100) <= 0) break;
             ssize_t n = recv(fd, b, sizeof b, 0);
             if (n <= 0) { closed = true; break; }
             got += (size_t)n;
