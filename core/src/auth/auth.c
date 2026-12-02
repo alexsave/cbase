@@ -30,6 +30,7 @@
 #include "net/loop.h"
 
 #include "oidc.h"
+#include "oauth/oauth.h"
 #include "cbase/auth_wire.h"
 
 #include "bcrypt.h"
@@ -339,9 +340,28 @@ static void token_hash(const char *token, char out[65]) {
 
 // ---- sessions --------------------------------------------------------------------
 
+// The prefix of a refresh token the OAuth endpoint issued (auth.h): "o1." and the usual 43 characters,
+// hashed whole. A first-party refresh token is the 43 characters alone, so the two kinds differ in length
+// and in prefix, and each entry takes only its own (token_kind).
+#define OAUTH_REFRESH_PREFIX "o1."
+#define OAUTH_REFRESH_PREFIX_LEN 3
+
+// 1: a first-party refresh token's shape, 2: an OAuth one's, 0: neither. The one place the kinds are told apart.
+static int token_kind(const char *t) {
+    if (!t) return 0;
+    size_t n = strlen(t);
+    if (n == REFRESH_B64) return 1;
+    if (n == OAUTH_REFRESH_PREFIX_LEN + REFRESH_B64 && memcmp(t, OAUTH_REFRESH_PREFIX, OAUTH_REFRESH_PREFIX_LEN) == 0) return 2;
+    return 0;
+}
+
 // Mints an access token and a fresh refresh token for `u` in session `sess`,
 // storing the refresh token's hash, kept until the session's end. CB_OK and *out.
-static int issue(cb_auth *a, const cb_user_row *u, const cb_session_row *sess, cb_session *out) {
+// `grant` NULL: the first-party pair (a version 1 token, a plain refresh token). Else the OAuth pair for
+// that grant: a version 2 token with the grant's resource as its audience and `scope` (the grant's, or a
+// narrower one a refresh asked for) and a refresh token with the "o1." prefix.
+static int issue_as(cb_auth *a, const cb_user_row *u, const cb_session_row *sess, const cb_oauth_grant_row *grant,
+                    const char *scope, cb_session *out) {
     const char *session_id = sess->id;
     memset(out, 0, sizeof *out);
     int64_t now_s = cb_auth_now() / 1000;
@@ -351,6 +371,10 @@ static int issue(cb_auth *a, const cb_user_row *u, const cb_session_row *sess, c
     memcpy(c.email, u->email, sizeof c.email);
     memcpy(c.username, u->username, sizeof c.username);
     cb_strlcpy(c.session_id, session_id, sizeof c.session_id);
+    if (grant) {
+        cb_strlcpy(c.aud, grant->resource, sizeof c.aud);
+        cb_strlcpy(c.scope, scope, sizeof c.scope);
+    }
     c.iat = now_s;
     c.exp = now_s + a->ttl_s;
     int n = cb_jwt_mint(a->secret, &c, out->access_token, sizeof out->access_token);
@@ -358,7 +382,12 @@ static int issue(cb_auth *a, const cb_user_row *u, const cb_session_row *sess, c
 
     uint8_t raw[REFRESH_RAW];
     cb_random_bytes(raw, sizeof raw);
-    b64url_encode(raw, sizeof raw, out->refresh_token, sizeof out->refresh_token);
+    char *body = out->refresh_token;
+    if (grant) {
+        memcpy(body, OAUTH_REFRESH_PREFIX, OAUTH_REFRESH_PREFIX_LEN);
+        body += OAUTH_REFRESH_PREFIX_LEN;
+    }
+    b64url_encode(raw, sizeof raw, body, sizeof out->refresh_token - (size_t)(body - out->refresh_token));
     OPENSSL_cleanse(raw, sizeof raw);
     cb_refresh_row r;
     memset(&r, 0, sizeof r);
@@ -376,13 +405,19 @@ static int issue(cb_auth *a, const cb_user_row *u, const cb_session_row *sess, c
     memcpy(out->user.email, u->email, sizeof out->user.email);
     memcpy(out->user.username, u->username, sizeof out->user.username);
     cb_strlcpy(out->user.session_id, session_id, sizeof out->user.session_id);
+    memcpy(out->user.aud, c.aud, sizeof out->user.aud);
+    memcpy(out->user.scope, c.scope, sizeof out->user.scope);
     out->user_created_at = u->created_at;
     out->last_sign_in_at = u->last_sign_in_at;
     return CB_OK;
 }
 
-// A new session for `u`, stored, then its first pair.
-static int begin_session(cb_auth *a, const cb_user_row *u, cb_session *out) {
+static int issue(cb_auth *a, const cb_user_row *u, const cb_session_row *sess, cb_session *out) {
+    return issue_as(a, u, sess, NULL, NULL, out);
+}
+
+// A new session for `u`, stored (with the OAuth grant row when `grant` is given), then its first pair.
+static int begin_session_as(cb_auth *a, const cb_user_row *u, cb_oauth_grant_row *grant, cb_session *out) {
     cb_session_row sess;
     memset(&sess, 0, sizeof sess);
     cb_uuid_v4(sess.id);
@@ -391,7 +426,37 @@ static int begin_session(cb_auth *a, const cb_user_row *u, cb_session *out) {
     sess.expires_at = sess.created_at + CB_AUTH_SESSION_MS;
     sess.gen = u->session_gen;
     int rc = CB_STORE_CALL(a->store, session_put, &sess);
-    return rc == CB_OK ? issue(a, u, &sess, out) : rc;
+    if (rc != CB_OK) return rc;
+    if (grant) {
+        memcpy(grant->session_id, sess.id, sizeof grant->session_id);
+        grant->created_at = sess.created_at;
+        grant->expires_at = sess.expires_at;   // the grant ends with its session
+        if ((rc = CB_STORE_CALL(a->store, oauth_grant_put, grant)) != CB_OK) return rc;
+    }
+    return issue_as(a, u, &sess, grant, grant ? grant->scope : NULL, out);
+}
+
+static int begin_session(cb_auth *a, const cb_user_row *u, cb_session *out) { return begin_session_as(a, u, NULL, out); }
+
+int cb_auth_oauth_begin(cb_auth *a, const cb_user_row *u, const char *client_id, const char *resource, const char *scope,
+                        cb_session *out) {
+    if (!a->store) return CB_E_STATE;
+    if (!client_id || !client_id[0] || !resource || !resource[0] || !scope) return CB_E_INVALID;
+    cb_oauth_grant_row g;
+    memset(&g, 0, sizeof g);
+    if (strlen(client_id) >= sizeof g.client_id || strlen(resource) >= sizeof g.resource || strlen(scope) >= sizeof g.scope)
+        return CB_E_INVALID;
+    cb_strlcpy(g.client_id, client_id, sizeof g.client_id);
+    cb_strlcpy(g.resource, resource, sizeof g.resource);
+    cb_strlcpy(g.scope, scope, sizeof g.scope);
+    // The person signed in to a client: the account's last sign-in moves, as cb_auth_signin's does
+    // (cb_auth_check_password, the page's check, left it for here, where the person has consented).
+    cb_user_row row = *u;
+    int64_t now = cb_auth_now();
+    int rc = CB_STORE_CALL(a->store, user_touch_sign_in, row.id, now);
+    if (rc != CB_OK) return rc;
+    row.last_sign_in_at = now;
+    return begin_session_as(a, &row, &g, out);
 }
 
 int cb_auth_signup(cb_auth *a, const char *email, const char *password, const char *username, cb_session *out) {
@@ -503,9 +568,19 @@ static bool session_over(const cb_session_row *s, const cb_user_row *u) {
     return s->gen < u->session_gen && strcmp(s->id, u->kept_session) != 0;
 }
 
-int cb_auth_refresh(cb_auth *a, const char *refresh_token, cb_session *out) {
+// What an OAuth refresh asks of its grant (cb_auth_oauth_refresh); NULL for the first-party entry.
+typedef struct {
+    const char *client_id;
+    const char *resource;   // NULL: not asked
+    const char *scope;      // NULL: the grant's
+} oauth_ask;
+
+// THE ONE ROTATION (rotation, the grace, reuse detection, the session checks), for both kinds of refresh
+// token: `ask` NULL is cb_auth_refresh (a first-party token only), else cb_auth_oauth_refresh (an "o1."
+// token only, then its grant's checks). A token of the other kind is refused before any row is read.
+static int refresh_as(cb_auth *a, const char *refresh_token, const oauth_ask *ask, cb_session *out) {
     if (!a->store) return CB_E_STATE;
-    if (!refresh_token || strlen(refresh_token) != REFRESH_B64) return CB_AUTH_E_BAD_REFRESH;
+    if (token_kind(refresh_token) != (ask ? 2 : 1)) return CB_AUTH_E_BAD_REFRESH;
     char h[65];
     token_hash(refresh_token, h);
     cb_refresh_row r;
@@ -550,15 +625,85 @@ int cb_auth_refresh(cb_auth *a, const char *refresh_token, cb_session *out) {
         if (rc == CB_OK) ended(a, r.user_id, r.session_id, NULL);
         return rc == CB_OK ? CB_AUTH_E_REFRESH_USED : rc;
     }
-    return issue(a, &u, &sess, out);
+    if (!ask) return issue(a, &u, &sess, out);
+
+    // An OAuth session: what it was issued for (the grant row) decides what this refresh may be.
+    cb_oauth_grant_row g;
+    rc = CB_STORE_CALL(a->store, oauth_grant_get, r.session_id, now, &g);
+    if (rc == CB_E_NOT_FOUND) {
+        // An "o1." token whose session has no grant: it cannot say what it is for, so it is no token, and
+        // the session goes with it.
+        CB_WARN("auth", "session %s: an OAuth refresh token whose session has no grant; session revoked", r.session_id);
+        rc = CB_STORE_CALL(a->store, session_revoke, r.session_id, r.user_id, sess.expires_at);
+        if (rc == CB_OK) ended(a, r.user_id, r.session_id, NULL);
+        return rc == CB_OK ? CB_AUTH_E_BAD_REFRESH : rc;
+    }
+    if (rc != CB_OK) return rc;
+    if (strcmp(g.client_id, ask->client_id) != 0) {
+        // Another client's token: refused, the session left alone (the token itself is spent: a client id
+        // that does not match is a bad request, and the holder's next refresh within the grace still works).
+        CB_WARN("auth", "session %s: a refresh token presented by client %s, issued to another", r.session_id, ask->client_id);
+        return CB_AUTH_E_BAD_REFRESH;
+    }
+    if (ask->resource && strcmp(g.resource, ask->resource) != 0) return CB_AUTH_E_BAD_RESOURCE;
+    const char *scope = g.scope;
+    if (ask->scope) {
+        if (!cb_oauth_scope_has_all(g.scope, ask->scope)) return CB_AUTH_E_BAD_SCOPE;   // narrowing only
+        scope = ask->scope;
+    }
+    return issue_as(a, &u, &sess, &g, scope, out);
+}
+
+int cb_auth_refresh(cb_auth *a, const char *refresh_token, cb_session *out) { return refresh_as(a, refresh_token, NULL, out); }
+
+int cb_auth_oauth_refresh(cb_auth *a, const char *refresh_token, const char *client_id, const char *resource,
+                          const char *scope, cb_session *out) {
+    if (!client_id) return CB_AUTH_E_BAD_REFRESH;
+    oauth_ask ask = { .client_id = client_id, .resource = resource, .scope = scope };
+    return refresh_as(a, refresh_token, &ask, out);
+}
+
+// One session ended (a logout, an OAuth revocation): the write, then the table and its sockets.
+static int end_session(cb_auth *a, const char *session_id, const char *user_id) {
+    int rc = CB_STORE_CALL(a->store, session_revoke, session_id, user_id, cb_auth_now() + CB_AUTH_SESSION_MS);
+    if (rc == CB_OK) ended(a, user_id, session_id, NULL);
+    return rc;
+}
+
+int cb_auth_oauth_revoke_session(cb_auth *a, const char *session_id, const char *user_id) {
+    if (!a->store) return CB_E_STATE;
+    if (!session_id || !user_id) return CB_E_INVALID;
+    return end_session(a, session_id, user_id);
+}
+
+int cb_auth_oauth_revoke_token(cb_auth *a, const char *token) {
+    if (!a->store) return CB_E_STATE;
+    if (!token) return CB_OK;
+    if (token_kind(token) == 2) {
+        // A refresh token: its row names the session. Taking it marks it spent, which a revoked session makes
+        // no difference to. An unknown (or expired) one is no row: nothing to revoke.
+        char h[65];
+        token_hash(token, h);
+        cb_refresh_row r;
+        int rc = CB_STORE_CALL(a->store, refresh_take, h, cb_auth_now(), CB_AUTH_SPENT_TOKEN_MS, &r);
+        if (rc == CB_E_NOT_FOUND) return CB_OK;
+        if (rc != CB_OK) return rc;
+        return end_session(a, r.session_id, r.user_id);
+    }
+    // An access token (the OAuth verification only: a first-party token, a bad one, one of an ended session
+    // is none of ours to revoke).
+    cb_user u;
+    int rc = cb_auth_verify_oauth_token(a, token, &u);
+    if (rc == CB_E_AUTH) return CB_OK;
+    if (rc != CB_OK) return rc;
+    return end_session(a, u.session_id, u.id);
 }
 
 int cb_auth_logout(cb_auth *a, const cb_user *u, cb_logout_scope scope) {
     if (!a->store) return CB_E_STATE;
-    int rc;
-    if (scope == CB_LOGOUT_GLOBAL) rc = CB_STORE_CALL(a->store, user_end_sessions, u->id);
-    else rc = CB_STORE_CALL(a->store, session_revoke, u->session_id, u->id, cb_auth_now() + CB_AUTH_SESSION_MS);
-    if (rc == CB_OK) ended(a, u->id, scope == CB_LOGOUT_GLOBAL ? NULL : u->session_id, NULL);
+    if (scope != CB_LOGOUT_GLOBAL) return end_session(a, u->session_id, u->id);
+    int rc = CB_STORE_CALL(a->store, user_end_sessions, u->id);
+    if (rc == CB_OK) ended(a, u->id, NULL, NULL);
     return rc;
 }
 

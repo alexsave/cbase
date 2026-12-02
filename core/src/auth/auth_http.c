@@ -35,7 +35,7 @@ int cb_auth_name_email(const char *domain, const char *name, size_t n, char out[
 // A store or server failure: a request that would wait on the loop runs again on the pool, a
 // store throttled past its backoff is 503 BUSY (the client sends it again), and anything else
 // is the server's.
-static void failed(cb_http_res *res, int rc) {
+void cb_auth_http_failed(cb_http_res *res, int rc) {
     if (rc == CB_E_WOULD_BLOCK) res->to_pool = true;
     else if (rc == CB_E_NOT_FOUND) cb_refuse(res, 404, CBW_WHY_NOT_FOUND, 0);
     else if (rc == CB_E_BUSY) cb_refuse_busy(res);
@@ -72,7 +72,7 @@ static void auth_failed(cb_http_res *res, int rc) {
         cb_refuse(res, code == CBW_ACCOUNT_E_EXISTS || code == CBW_ACCOUNT_E_LINKED ? 409 : code == CBW_ACCOUNT_E_TOO_MANY ? 429 : 400,
                   CBW_WHY_ACCOUNT, code);
     else if (rc == CB_E_NOT_FOUND) cb_refuse(res, 401, CBW_WHY_AUTH, 0);   // the account behind the token is gone
-    else failed(res, rc);
+    else cb_auth_http_failed(res, rc);
 }
 
 static void send_session(cb_http_res *res, const cb_session *s) {
@@ -80,7 +80,7 @@ static void send_session(cb_http_res *res, const cb_session *s) {
     int n = cb_aw_session_encode(s->access_token, strlen(s->access_token), s->refresh_token, strlen(s->refresh_token),
                                  s->expires_at > 0 ? (uint64_t)s->expires_at * 1000 : 0, s->user.id, strlen(s->user.id),
                                  s->user.username, strlen(s->user.username), body, sizeof body);
-    if (n < 0) { failed(res, CB_E_NOMEM); return; }
+    if (n < 0) { cb_auth_http_failed(res, CB_E_NOMEM); return; }
     cb_res_header(res, "Cache-Control", "no-store");
     cb_res_send(res, 200, "application/octet-stream", body, (size_t)n);
 }
@@ -104,7 +104,7 @@ static bool caller(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res, cb_use
     memset(u, 0, sizeof *u);
     int rc = cb_auth_verify_bearer(ctx->auth, req, u);
     if (rc == CB_E_AUTH) { cb_refuse(res, 401, CBW_WHY_AUTH, 0); return false; }
-    if (rc != CB_OK) { failed(res, rc); return false; }   // the check could not run: the server's failure
+    if (rc != CB_OK) { cb_auth_http_failed(res, rc); return false; }   // the check could not run: the server's failure
     return true;
 }
 
@@ -153,7 +153,7 @@ static void h_credentials(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res,
     }
     if (cb_auth_name_email(account_domain(ctx), canon, (size_t)cn, email) < 0) {
         OPENSSL_cleanse(pw, sizeof pw);
-        failed(res, CB_E_STATE);
+        cb_auth_http_failed(res, CB_E_STATE);
         return;
     }
     // The limits before any work: an address's attempts, an account's guesses, and every sign-up
@@ -229,7 +229,7 @@ static void h_password(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
 static void h_oidc(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
     if (!ctx->auth) { cb_refuse(res, 503, CBW_WHY_INTERNAL, 0); return; }
     cb_aw_oidc *q = malloc(sizeof *q);
-    if (!q) { failed(res, CB_E_NOMEM); return; }
+    if (!q) { cb_auth_http_failed(res, CB_E_NOMEM); return; }
     cb_user u;
     char canon[CBW_NAME_MAX * 2 + 8] = "", email[CB_EMAIL_MAX + 1] = "", ip[96];
     bool link = false;
@@ -247,7 +247,7 @@ static void h_oidc(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
         int cn = cb_name_case(q->name, q->name_len, canon, sizeof canon);
         if (cn < 0 || cn > CBW_NAME_MAX) { auth_failed(res, CB_AUTH_E_BAD_USERNAME); goto out; }
         if (!account_domain(ctx)) { cb_refuse(res, 503, CBW_WHY_INTERNAL, 0); goto out; }
-        if (cb_auth_name_email(account_domain(ctx), canon, (size_t)cn, email) < 0) { failed(res, CB_E_STATE); goto out; }
+        if (cb_auth_name_email(account_domain(ctx), canon, (size_t)cn, email) < 0) { cb_auth_http_failed(res, CB_E_STATE); goto out; }
         if (!within(res, CB_LIMIT_SIGNUP_IP, ip) || !within(res, CB_LIMIT_SIGNUP_ALL, "*")) goto out;
     }
     cb_oidc_ask ask = { .idp = q->idp, .id_token = q->token, .id_token_len = q->token_len, .nonce = q->nonce,

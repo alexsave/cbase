@@ -669,6 +669,333 @@ static void a_held_session_reads_nothing_and_ends_at_once(void) {
     g_held = false;
 }
 
+// ---- OAuth sessions (auth.h cb_auth_oauth_*) --------------------------------------------------
+
+#define RES "https://api.example/mcp"
+#define CLIENT "c_AAAAAAAAAAAAAAAAAAAAAA"
+#define OTHER_CLIENT "c_BBBBBBBBBBBBBBBBBBBBBB"
+
+// A user's row to begin an OAuth session for: signed up first, then read back.
+static cb_user_row oauth_user(const char *email, const char *name, cb_session *first_party) {
+    T_EQ_INT(cb_auth_signup(ctx.auth, email, "secret-11", name, first_party), CB_OK);
+    cb_user_row row;
+    T_EQ_INT(cb_auth_user_row(ctx.auth, first_party->user.id, &row), CB_OK);
+    return row;
+}
+
+static void oauth_begin_issues_a_version_2_token(void) {
+    setup();
+    g_fake_now = 1700000000000LL;
+    cb_auth_now = fake_now;
+    cb_session fp, s;
+    cb_user_row row = oauth_user("ob@foolish.cards", "OB", &fp);
+    g_fake_now += 5000;
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "mcp read", &s), CB_OK);
+    T_EQ_INT(strlen(s.refresh_token), 46);
+    T_CHECK(strncmp(s.refresh_token, "o1.", 3) == 0);
+    T_EQ_STR(s.user.aud, RES);
+    T_EQ_STR(s.user.scope, "mcp read");
+    T_CHECK(strcmp(s.user.session_id, fp.user.session_id) != 0);   // a session of its own
+    cb_user u;
+    memset(&u, 0, sizeof u);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, s.access_token, &u), CB_OK);
+    T_EQ_STR(u.aud, RES);
+    T_EQ_STR(u.scope, "mcp read");
+    T_EQ_STR(u.session_id, s.user.session_id);
+    T_EQ_STR(u.id, fp.user.id);
+    T_EQ_INT(cb_auth_verify_token(ctx.auth, s.access_token, &u), CB_E_AUTH);   // never a first-party session
+    // The grant row, and the session's end (the 180-day cap).
+    cb_oauth_grant_row g;
+    T_EQ_INT(CB_STORE_CALL(ctx.store, oauth_grant_get, s.user.session_id, g_fake_now, &g), CB_OK);
+    T_EQ_STR(g.client_id, CLIENT);
+    T_EQ_STR(g.resource, RES);
+    T_EQ_STR(g.scope, "mcp read");
+    T_EQ_INT(g.created_at, g_fake_now);
+    T_EQ_INT(g.expires_at, g_fake_now + CB_AUTH_SESSION_MS);
+    cb_session_row sr;
+    T_EQ_INT(CB_STORE_CALL(ctx.store, session_get, s.user.session_id, g_fake_now, &sr), CB_OK);
+    T_EQ_INT(sr.expires_at, g.expires_at);
+    int64_t lo, hi;
+    auth_fakestore_token_expires(ctx.store, s.user.session_id, &lo, &hi);
+    T_EQ_INT(hi, g.expires_at);   // the refresh token lives as long as the session
+    // The account's last sign-in moved to now.
+    cb_user_row after;
+    T_EQ_INT(cb_auth_user_row(ctx.auth, fp.user.id, &after), CB_OK);
+    T_EQ_INT(after.last_sign_in_at, g_fake_now);
+    // An empty scope is a grant with no scopes, and its token still has the audience.
+    cb_session e;
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "", &e), CB_OK);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, e.access_token, &u), CB_OK);
+    T_EQ_STR(u.scope, "");
+    // Refused: no client, no resource, no scope text, a client past its row's size.
+    cb_session x;
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, "", RES, "mcp", &x), CB_E_INVALID);
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, NULL, RES, "mcp", &x), CB_E_INVALID);
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, "", "mcp", &x), CB_E_INVALID);
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, NULL, "mcp", &x), CB_E_INVALID);
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, NULL, &x), CB_E_INVALID);
+    char big[300];
+    memset(big, 'c', sizeof big - 1);
+    big[sizeof big - 1] = 0;
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, big, RES, "mcp", &x), CB_E_INVALID);
+    cb_auth_now = cb_now_ms;
+    teardown();
+}
+
+static void oauth_refresh_rotates_and_keeps_the_session_end(void) {
+    setup();
+    g_fake_now = 1700000000000LL;
+    cb_auth_now = fake_now;
+    cb_session fp, s0, s1, s2;
+    cb_user_row row = oauth_user("or@foolish.cards", "OR", &fp);
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "mcp read", &s0), CB_OK);
+    cb_session_row before;
+    T_EQ_INT(CB_STORE_CALL(ctx.store, session_get, s0.user.session_id, g_fake_now, &before), CB_OK);
+    g_fake_now += 3600 * 1000LL;
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, CLIENT, NULL, NULL, &s1), CB_OK);
+    T_CHECK(strcmp(s1.refresh_token, s0.refresh_token) != 0);
+    T_CHECK(strncmp(s1.refresh_token, "o1.", 3) == 0);
+    T_EQ_INT(strlen(s1.refresh_token), 46);
+    T_EQ_STR(s1.user.session_id, s0.user.session_id);
+    T_EQ_STR(s1.user.aud, RES);
+    T_EQ_STR(s1.user.scope, "mcp read");
+    cb_user u;
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, s1.access_token, &u), CB_OK);
+    T_EQ_STR(u.aud, RES);
+    T_EQ_STR(u.scope, "mcp read");
+    T_EQ_INT(cb_auth_verify_token(ctx.auth, s1.access_token, &u), CB_E_AUTH);
+    // The 180-day cap is carried: the session's end did not move, and neither did the grant's.
+    cb_session_row after;
+    T_EQ_INT(CB_STORE_CALL(ctx.store, session_get, s0.user.session_id, g_fake_now, &after), CB_OK);
+    T_EQ_INT(after.expires_at, before.expires_at);
+    cb_oauth_grant_row g;
+    T_EQ_INT(CB_STORE_CALL(ctx.store, oauth_grant_get, s0.user.session_id, g_fake_now, &g), CB_OK);
+    T_EQ_INT(g.expires_at, before.expires_at);
+    int64_t lo, hi;
+    auth_fakestore_token_expires(ctx.store, s0.user.session_id, &lo, &hi);
+    T_EQ_INT(hi, before.expires_at);
+    // The resource, when asked, is the grant's (spelled as stored, no other).
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s1.refresh_token, CLIENT, RES, NULL, &s2), CB_OK);
+    // A refresh may narrow the scope: the token has the narrower one ...
+    cb_session n1;
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s2.refresh_token, CLIENT, NULL, "read", &n1), CB_OK);
+    T_EQ_STR(n1.user.scope, "read");
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, n1.access_token, &u), CB_OK);
+    T_EQ_STR(u.scope, "read");
+    // ... and the grant stays what it was, so the next refresh with no ask has the grant's scope again.
+    cb_session n2, n3;
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, n1.refresh_token, CLIENT, NULL, NULL, &n2), CB_OK);
+    T_EQ_STR(n2.user.scope, "mcp read");
+    // The same scopes in another order, and a repeated one, are the same set.
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, n2.refresh_token, CLIENT, NULL, "read mcp read", &n3), CB_OK);
+    T_EQ_STR(n3.user.scope, "read mcp read");
+    cb_auth_now = cb_now_ms;
+    teardown();
+}
+
+static void oauth_refresh_refusals(void) {
+    setup();
+    g_fake_now = 1700000000000LL;
+    cb_auth_now = fake_now;
+    cb_session fp, s0, x;
+    cb_user_row row = oauth_user("of@foolish.cards", "OF", &fp);
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "mcp read", &s0), CB_OK);
+    cb_user u;
+    // Widening the scope: refused with its own code. The token is spent by the refusal (every refresh
+    // rotates first), the session is not touched, and the same token inside the grace asks again.
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, CLIENT, NULL, "mcp write", &x), CB_AUTH_E_BAD_SCOPE);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, s0.access_token, &u), CB_OK);
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, CLIENT, NULL, "mcp read write", &x), CB_AUTH_E_BAD_SCOPE);
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, CLIENT, NULL, "mc", &x), CB_AUTH_E_BAD_SCOPE);
+    // Another resource.
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, CLIENT, "https://api.example/other", NULL, &x), CB_AUTH_E_BAD_RESOURCE);
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, CLIENT, "https://API.example/mcp", NULL, &x), CB_AUTH_E_BAD_RESOURCE);
+    // Another client: bad refresh, and the session is NOT revoked.
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, OTHER_CLIENT, NULL, NULL, &x), CB_AUTH_E_BAD_REFRESH);
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, "", NULL, NULL, &x), CB_AUTH_E_BAD_REFRESH);
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, NULL, NULL, NULL, &x), CB_AUTH_E_BAD_REFRESH);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, s0.access_token, &u), CB_OK);
+    // The right client at last, still inside the grace of the first use.
+    cb_session ok;
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, CLIENT, NULL, NULL, &ok), CB_OK);
+    T_EQ_STR(ok.user.session_id, s0.user.session_id);
+    // Unknown and malformed tokens.
+    char fake[47];
+    memcpy(fake, "o1.", 3);
+    memset(fake + 3, 'A', 43);
+    fake[46] = 0;
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, fake, CLIENT, NULL, NULL, &x), CB_AUTH_E_BAD_REFRESH);
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, "o1.", CLIENT, NULL, NULL, &x), CB_AUTH_E_BAD_REFRESH);
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, "", CLIENT, NULL, NULL, &x), CB_AUTH_E_BAD_REFRESH);
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, NULL, CLIENT, NULL, NULL, &x), CB_AUTH_E_BAD_REFRESH);
+    fake[0] = 'O';
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, fake, CLIENT, NULL, NULL, &x), CB_AUTH_E_BAD_REFRESH);
+    cb_auth_now = cb_now_ms;
+    teardown();
+}
+
+static void the_two_kinds_of_refresh_token_never_cross(void) {
+    setup();
+    cb_session fp, s, x;
+    cb_user_row row = oauth_user("ok@foolish.cards", "OK", &fp);
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "mcp", &s), CB_OK);
+    // The first-party entry refuses an "o1." token before it reads any row.
+    int takes = auth_fakestore_takes(ctx.store);
+    T_EQ_INT(cb_auth_refresh(ctx.auth, s.refresh_token, &x), CB_AUTH_E_BAD_REFRESH);
+    T_EQ_INT(auth_fakestore_takes(ctx.store), takes);
+    // The token is still good at the OAuth entry (nothing was taken), and the first-party token is
+    // refused by the OAuth entry, also before any row is read.
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, fp.refresh_token, CLIENT, NULL, NULL, &x), CB_AUTH_E_BAD_REFRESH);
+    T_EQ_INT(auth_fakestore_takes(ctx.store), takes);
+    T_EQ_INT(cb_auth_refresh(ctx.auth, fp.refresh_token, &x), CB_OK);   // the first-party token was not spent
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s.refresh_token, CLIENT, NULL, NULL, &x), CB_OK);
+    // The prefix stripped off is a first-party-shaped token whose hash is no row's.
+    T_EQ_INT(cb_auth_refresh(ctx.auth, x.refresh_token + 3, &fp), CB_AUTH_E_BAD_REFRESH);
+    // An "o1." token of a session that has no grant is nothing: see the missing-grant case.
+    teardown();
+}
+
+static void oauth_reuse_past_the_grace_revokes_the_session(void) {
+    setup();
+    g_fake_now = 1700000000000LL;
+    cb_auth_now = fake_now;
+    cb_session fp, s0, s1, s2, x;
+    cb_user_row row = oauth_user("ou@foolish.cards", "OU", &fp);
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "mcp", &s0), CB_OK);
+    g_fake_now += 1000;
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, CLIENT, NULL, NULL, &s1), CB_OK);
+    // Inside the grace, a retry of the first token is answered with a sibling pair.
+    g_fake_now += CB_AUTH_REUSE_GRACE_MS;
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, CLIENT, NULL, NULL, &s2), CB_OK);
+    cb_user u;
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, s1.access_token, &u), CB_OK);
+    // One ms past it, the spent token is reuse: the session ends, its access tokens stop verifying at
+    // once, and its newest refresh token is refused.
+    g_fake_now += 1;
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, CLIENT, NULL, NULL, &x), CB_AUTH_E_REFRESH_USED);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, s1.access_token, &u), CB_E_AUTH);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, s2.access_token, &u), CB_E_AUTH);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, s0.access_token, &u), CB_E_AUTH);
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s2.refresh_token, CLIENT, NULL, NULL, &x), CB_AUTH_E_REFRESH_USED);
+    // The account's first-party session is its own: untouched.
+    T_EQ_INT(cb_auth_verify_token(ctx.auth, fp.access_token, &u), CB_OK);
+    // Reuse is judged before the client: a spent token from the wrong client is reuse all the same.
+    cb_session t0, t1;
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "mcp", &t0), CB_OK);
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, t0.refresh_token, CLIENT, NULL, NULL, &t1), CB_OK);
+    g_fake_now += CB_AUTH_REUSE_GRACE_MS + 1;
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, t0.refresh_token, OTHER_CLIENT, NULL, NULL, &x), CB_AUTH_E_REFRESH_USED);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, t1.access_token, &u), CB_E_AUTH);
+    cb_auth_now = cb_now_ms;
+    teardown();
+}
+
+static void oauth_refresh_without_a_grant_revokes(void) {
+    setup();
+    cb_session fp, s0, x;
+    cb_user_row row = oauth_user("og@foolish.cards", "OG", &fp);
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "mcp", &s0), CB_OK);
+    cb_user u;
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, s0.access_token, &u), CB_OK);
+    auth_fakestore_drop_grant(ctx.store, s0.user.session_id);
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, CLIENT, NULL, NULL, &x), CB_AUTH_E_BAD_REFRESH);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, s0.access_token, &u), CB_E_AUTH);   // the session went with it
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, CLIENT, NULL, NULL, &x), CB_AUTH_E_REFRESH_USED);
+    teardown();
+}
+
+static void oauth_sessions_end_as_every_session_does(void) {
+    setup();
+    g_fake_now = 1700000000000LL;
+    cb_auth_now = fake_now;
+    cb_session fp, other, s, x;
+    cb_user_row row = oauth_user("oe@foolish.cards", "OE", &fp);
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "mcp", &s), CB_OK);
+    cb_user u;
+    // A password change elsewhere ends every other session, the OAuth one among them.
+    T_EQ_INT(cb_auth_change_password(ctx.auth, &fp.user, "secret-11", "secret-22"), CB_OK);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, s.access_token, &u), CB_E_AUTH);
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s.refresh_token, CLIENT, NULL, NULL, &x), CB_AUTH_E_REFRESH_USED);
+    // A global sign-out too.
+    cb_user_row row2;
+    T_EQ_INT(cb_auth_user_row(ctx.auth, fp.user.id, &row2), CB_OK);
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row2, CLIENT, RES, "mcp", &s), CB_OK);
+    T_EQ_INT(cb_auth_signin(ctx.auth, "oe@foolish.cards", "secret-22", &other), CB_OK);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, s.access_token, &u), CB_OK);
+    T_EQ_INT(cb_auth_logout(ctx.auth, &other.user, CB_LOGOUT_GLOBAL), CB_OK);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, s.access_token, &u), CB_E_AUTH);
+    // The session's end: refreshed every day, the OAuth session still ends at 180 days.
+    cb_user_row row3;
+    T_EQ_INT(cb_auth_user_row(ctx.auth, fp.user.id, &row3), CB_OK);
+    cb_session a, b;
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row3, CLIENT, RES, "mcp", &a), CB_OK);
+    const int64_t began = g_fake_now;
+    while (g_fake_now + 24 * 3600 * 1000LL < began + CB_AUTH_SESSION_MS) {
+        g_fake_now += 24 * 3600 * 1000LL;
+        T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, a.refresh_token, CLIENT, NULL, NULL, &b), CB_OK);
+        a = b;
+    }
+    g_fake_now = began + CB_AUTH_SESSION_MS;
+    int rc = cb_auth_oauth_refresh(ctx.auth, a.refresh_token, CLIENT, NULL, NULL, &x);
+    T_CHECK(rc == CB_AUTH_E_BAD_REFRESH || rc == CB_AUTH_E_REFRESH_USED);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, a.access_token, &u), CB_E_AUTH);
+    cb_auth_now = cb_now_ms;
+    teardown();
+}
+
+static void oauth_revocation(void) {
+    g_held = true;
+    setup_maybe_held();
+    cb_session fp, a, b, c, x;
+    cb_user_row row = oauth_user("orv@foolish.cards", "ORV", &fp);
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "mcp", &a), CB_OK);
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "mcp", &b), CB_OK);
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "mcp", &c), CB_OK);
+    cb_user u;
+    // Held sessions (serve): the checks read nothing, and a revocation takes the session out at once.
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, a.access_token, &u), CB_OK);
+    int reads = g_session_reads;
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, a.access_token, &u), CB_OK);
+    T_EQ_INT(g_session_reads, reads);
+    T_EQ_INT(cb_auth_oauth_revoke_session(ctx.auth, a.user.session_id, fp.user.id), CB_OK);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, a.access_token, &u), CB_E_AUTH);
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, a.refresh_token, CLIENT, NULL, NULL, &x), CB_AUTH_E_REFRESH_USED);
+    // By an access token: its session ends; the others and the first-party one stand.
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, b.access_token, &u), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, b.access_token), CB_OK);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, b.access_token, &u), CB_E_AUTH);
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, b.refresh_token, CLIENT, NULL, NULL, &x), CB_AUTH_E_REFRESH_USED);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, c.access_token, &u), CB_OK);
+    T_EQ_INT(cb_auth_verify_token(ctx.auth, fp.access_token, &u), CB_OK);
+    // By a refresh token: its session ends, access token and all.
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, c.refresh_token), CB_OK);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, c.access_token, &u), CB_E_AUTH);
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, c.refresh_token, CLIENT, NULL, NULL, &x), CB_AUTH_E_REFRESH_USED);
+    // Anything else is a success that revokes nothing (RFC 7009): a first-party access token, a first-party
+    // refresh token, an unknown "o1." token, garbage, an access token already revoked, NULL and "".
+    cb_session d;
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "mcp", &d), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, fp.access_token), CB_OK);
+    T_EQ_INT(cb_auth_verify_token(ctx.auth, fp.access_token, &u), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, fp.refresh_token), CB_OK);
+    T_EQ_INT(cb_auth_refresh(ctx.auth, fp.refresh_token, &x), CB_OK);   // not spent, not revoked
+    char fake[47];
+    memcpy(fake, "o1.", 3);
+    memset(fake + 3, 'B', 43);
+    fake[46] = 0;
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, fake), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, "garbage"), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, b.access_token), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, NULL), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, ""), CB_OK);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, d.access_token, &u), CB_OK);   // d stood through all of it
+    // A revoked session's id and a user, as the revoke by id takes them: NULLs are refused.
+    T_EQ_INT(cb_auth_oauth_revoke_session(ctx.auth, NULL, fp.user.id), CB_E_INVALID);
+    T_EQ_INT(cb_auth_oauth_revoke_session(ctx.auth, d.user.session_id, NULL), CB_E_INVALID);
+    teardown();
+    g_held = false;
+}
+
 int main(void) {
     T_RUN(signup_then_signin);
     T_RUN(signup_refusals);
@@ -686,5 +1013,13 @@ int main(void) {
     T_RUN(a_session_from_before_sessions);
     T_RUN(verify_bearer_and_expiry);
     T_RUN(audience_rule);
+    T_RUN(oauth_begin_issues_a_version_2_token);
+    T_RUN(oauth_refresh_rotates_and_keeps_the_session_end);
+    T_RUN(oauth_refresh_refusals);
+    T_RUN(the_two_kinds_of_refresh_token_never_cross);
+    T_RUN(oauth_reuse_past_the_grace_revokes_the_session);
+    T_RUN(oauth_refresh_without_a_grant_revokes);
+    T_RUN(oauth_sessions_end_as_every_session_does);
+    T_RUN(oauth_revocation);
     return T_DONE();
 }

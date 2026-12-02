@@ -53,6 +53,8 @@ typedef struct {
 #define CB_AUTH_E_NEEDS_NAME    (-112)  // oidc: no account has the identity, and no name came to make one
 #define CB_AUTH_E_LINKED        (-113)  // oidc link: the identity is another account's
 #define CB_AUTH_E_NO_PROVIDER   (-114)  // oidc: the provider is not configured
+#define CB_AUTH_E_BAD_SCOPE     (-115)  // oauth refresh: a scope the session's grant does not hold (invalid_scope)
+#define CB_AUTH_E_BAD_RESOURCE  (-116)  // oauth refresh: a resource other than the session's grant's (invalid_target)
 
 // Passwords (sign-up and a change; sign-in takes any password, so an account
 // made under an older rule still signs in): at least CB_AUTH_PASSWORD_MIN
@@ -132,9 +134,41 @@ int cb_auth_check_password(cb_auth *a, const char *email, const char *password, 
 // A consumed token presented again within this window of its first use is a
 // retry, answered with a new pair (GoTrue's REFRESH_TOKEN_REUSE_INTERVAL, 10 s).
 #define CB_AUTH_REUSE_GRACE_MS 10000
+// The first-party refresh (POST /v1/auth/refresh): a first-party refresh token only. A token the OAuth
+// endpoint issued (the "o1." prefix, below) is CB_AUTH_E_BAD_REFRESH at once, before any row is read.
 int cb_auth_refresh(cb_auth *a, const char *refresh_token, cb_session *out);
 // The clock auth reads (cb_now_ms); a test seam.
 extern int64_t (*cb_auth_now)(void);
+// SESSIONS OF THE OAUTH SERVER (oauth/oauth.h, docs/history/OAUTH_PLAN.md section 5): the same sessions
+// (the 180-day cap, session_gen, rotation, the grace, reuse detection, revocation: one code path), with an
+// audience and a scope. Each OAuth session has a grant row (store.h cb_oauth_grant_row: client, resource,
+// scope, ending with the session), and its access tokens are version 2 (jwt.h) with the resource as aud, which
+// only the OAuth verify entries take. Its refresh tokens are "o1." and the usual 43 base64url characters
+// (hashed whole), which only cb_auth_oauth_refresh takes.
+//
+// A new session for `u` for `client_id`, `resource` and `scope` (blank-separated, may be empty): the session,
+// its grant row and the first pair; the account's last sign-in moves. CB_OK and *out (out->user.aud and .scope
+// say what the token carries), CB_E_INVALID for an empty client or resource or one past its row's size, or the
+// store's failure.
+int cb_auth_oauth_begin(cb_auth *a, const cb_user_row *u, const char *client_id, const char *resource, const char *scope,
+                        cb_session *out);
+// Rotates an "o1." refresh token (as cb_auth_refresh does, the same code), then holds the session's grant to
+// the ask. Refused CB_AUTH_E_BAD_REFRESH: a token without the prefix (a first-party one, read from no row), an
+// unknown or unusable one, a client other than the grant's (the session is not revoked), and a session with
+// no grant row (the session is revoked); CB_AUTH_E_REFRESH_USED as cb_auth_refresh answers; CB_AUTH_E_BAD_RESOURCE
+// when `resource` (NULL: not asked) is not the grant's; CB_AUTH_E_BAD_SCOPE when `scope` (NULL: the grant's) holds
+// a token the grant's does not (a refresh may narrow, never widen). The session's end does not move. A refusal
+// after the rotation (the client, the resource, the scope) has spent the token, as every refresh does.
+int cb_auth_oauth_refresh(cb_auth *a, const char *refresh_token, const char *client_id, const char *resource,
+                          const char *scope, cb_session *out);
+// One session ended, as a local logout does it (the write, the held sessions, the sockets). CB_OK, or the
+// store's failure.
+int cb_auth_oauth_revoke_session(cb_auth *a, const char *session_id, const char *user_id);
+// RFC 7009: the session of the token ended. An "o1." refresh token names its session by its row; an access
+// token (an OAuth one that verifies) by its claims. Any other token, an unknown one, an expired one: CB_OK, and
+// nothing is revoked, so a caller answers 200 for any. The store's failure otherwise.
+int cb_auth_oauth_revoke_token(cb_auth *a, const char *token);
+
 // Logout (NW_SIGNOUT's scope): LOCAL ends this session, GLOBAL every session
 // of the user, each in one write that every refresh reads consistently. The
 // session's access tokens stop verifying at once and its open sockets are closed.
