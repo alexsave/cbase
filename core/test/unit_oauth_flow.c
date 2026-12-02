@@ -1188,7 +1188,7 @@ static void client_authentication(void) {
     fresh(&fl, "client_secret_basic", REDIRECT);
     T_CHECK(fl.secret[0] != 0);
     authz_args a = args_for(fl.client_id);
-    char v[128], basic[256], raw[200];
+    char v[128], basic[272], raw[200];
     snprintf(raw, sizeof raw, "%s:%s", fl.client_id, fl.secret);
     char b64[260];
     b64_encode((const unsigned char *)raw, strlen(raw), b64, sizeof b64);
@@ -1318,7 +1318,7 @@ static void logs_hold_no_secrets(void) {
     uint64_t seq = cb_log_last_seq();
     authz_args a = args_for(fl.client_id);
     T_CHECK(get_code(&fl, &a, "alice"));
-    char basic[256], raw[200], b64[260];
+    char basic[272], raw[200], b64[260];
     snprintf(raw, sizeof raw, "%s:%s", fl.client_id, fl.secret);
     b64_encode((const unsigned char *)raw, strlen(raw), b64, sizeof b64);
     snprintf(basic, sizeof basic, "Basic %s", b64);
