@@ -241,6 +241,8 @@ Outside it, an app that keeps the platform's store needs `CBASE_JWT_SECRET` (at 
 A storeless app (`.storeless = true`) has no accounts, so nothing signs or checks a token, and it needs neither: it runs outside dev mode with no setting at all (`core/src/config.h`, `cb_config_check_serve`; `core/test/smoke_boot.c` boots one so).
 One that is set is still checked: a secret shorter than 32 characters, or a public URL naming `0.0.0.0`, refuses the start.
 `CBASE_ADMIN_TOKEN` (at least 32 characters) opens the console at `/admin`.
+The OAuth server's settings are `CBASE_OAUTH_RESOURCE_PATH` (default `/mcp`), `CBASE_OAUTH_REDIRECT_ALLOW`, `CBASE_OAUTH_SCOPES` (default `mcp`), `CBASE_OAUTH_ALLOW_SIGNUP` (default 0), `CBASE_OAUTH_CODE_TTL_S` (default 60) and `CBASE_OAUTH_REGISTER_BURST` (default 20); each is described in [docs/OAUTH.md](docs/OAUTH.md) section 4.
+`CBASE_TRUSTED_PROXIES` (default empty) is a comma list of the addresses and CIDRs of the reverse proxies in front of `cbase serve`: a request from one of them has its `Forwarded` or `X-Forwarded-For` header read for the client's address, which every rate limit keys on, and a header from any other peer is ignored.
 
 ## Using it in a product
 
@@ -451,6 +453,30 @@ if (cbc_query_add(path, sizeof path, &len, "name", name, name_len) == 0)   // CB
 ```
 
 A raw value would break on its first `&`, `=`, `+` or `#`, which the browser's `fetch` does not encode.
+
+### OAuth server
+
+An app that sets `.oauth_server = true` in its `cb_app` is an OAuth 2.1 authorization server: discovery documents, dynamic client registration, a login and consent page, `/token` and `/revoke`, so an MCP client such as a Claude custom connector can sign a person in.
+Its own route takes one call at the top:
+
+```c
+static void h_whoami(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
+    cb_user who;
+    if (!cb_oauth_require(ctx, req, res, "mcp", &who)) return;   // it wrote the 401 or 403 itself
+    cb_res_text(res, 200, who.username);
+}
+
+static const cb_app APP = {
+    .name = "whoami",
+    .routes = ROUTE_LISTS,            // one route, GET /mcp, handled by h_whoami
+    .n_route_lists = 1,
+    .oauth_server = true,
+    .account_domain = "whoami.local",
+};
+```
+
+The people are the platform's accounts.
+[docs/OAUTH.md](docs/OAUTH.md) is the whole description (the flow, each endpoint, the threat model), [example/mcp_todo/](example/mcp_todo/) is a complete app with a smoke test, and RUNBOOK.md has the steps to run one behind HTTPS and add it to Claude.
 
 - TypeScript: coming soon.
 - Swift: coming soon.
@@ -807,6 +833,9 @@ Each line names the tool, test or record that holds the rule; the tools run in `
 - **Fuzzing.** The parsers and codecs have libFuzzer targets (`core/fuzz`, `providers/*/fuzz`, `client/fuzz`), run in CI, with the corpus replayed under ASan and UBSan (`make fuzz-replay`).
 - **A la carte, proved.** A local-only binary carries no symbol of the aws provider (`tools/symbol_gate.sh`), the local-only example builds and passes its checks in a tree without `providers/aws/` or `ops/` and with the network denied (`tools/offline_build_test.sh`), and the HTTP/2 module links alone (`make h2-alacarte`).
 - **Sides stay apart.** Core names no provider or product and a product names no provider (`core/test/unit_name_gate.c`), and nothing in the repository reaches outside it (`tools/repo_gate_test.sh`).
+- **One audience rule.** A first-party route takes only an access token with an empty audience and an OAuth route only one with this server's audience, and the two kinds of refresh token find no row in each other's entry (`audience_rule` and `the_two_kinds_of_refresh_token_never_cross` in `core/test/unit_auth.c`, `require_refuses_what_is_not_a_token_for_this_resource` in `core/test/unit_oauth_http.c`, and the example's smoke, `example/mcp_todo/test/smoke_mcp_todo.c`, run by `make check`).
+- **No forwarded header is believed from a stranger.** The client's address comes from `Forwarded` or `X-Forwarded-For` only when the socket's peer is listed in `CBASE_TRUSTED_PROXIES` (`core/test/unit_trusted_proxy.c`, `core/fuzz/fz_forwarded.c` and the smoke).
+- **Every OAuth answer is `no-store`.** The routes of the OAuth server, its pages and `cb_oauth_require`'s refusals say `Cache-Control: no-store` (`core/test/unit_oauth_flow.c` and `core/test/unit_oauth_http.c` check each answer's headers, and the smoke checks every one it meets, assertion 14).
 - **Coverage floors.** `make coverage` fails below `tools/cov_floor.txt` or with a function no test calls.
 
 ## Docs
@@ -815,6 +844,7 @@ Each line names the tool, test or record that holds the rule; the tools run in `
 - [docs/PLATFORM.md](docs/PLATFORM.md): the app API (routes, CORS, storeless apps, child processes, store, realtime, the upgrade guide), and how cbase came to be.
 - [docs/H2.md](docs/H2.md): the HTTP/2 and gRPC client, its threading, retry rule and limits.
 - [docs/AUTH_APPLE.md](docs/AUTH_APPLE.md): Sign in with Apple, on the server and in the clients.
+- [docs/OAUTH.md](docs/OAUTH.md): the OAuth authorization server, the flow, each endpoint, the settings, the threat model and its tests.
 - [docs/COVERAGE.md](docs/COVERAGE.md): what the coverage gate measures.
 - [docs/mutation_checks.md](docs/mutation_checks.md): the mutation check behind each test.
 - [DESIGN.md](DESIGN.md): the platform design record, each module's as-built design and the reasons for it.
