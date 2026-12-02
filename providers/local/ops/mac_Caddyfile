@@ -5,6 +5,16 @@
 # The services join by name as they are built, each as one more block that imports the access log:
 #     tv.{$CBASE_MAC_DOMAIN}  { import access_log; reverse_proxy 127.0.0.1:8096 }   (Jellyfin)
 #     api.{$CBASE_MAC_DOMAIN} { import access_log; reverse_proxy 127.0.0.1:8080 }   (cbase serve)
+#
+# A cbase serve that runs the OAuth server (RUNBOOK.md section 6) takes this block, which also sets the client's
+# address for serve (CBASE_TRUSTED_PROXIES=127.0.0.1) and replaces any forwarding header the client sent:
+#     mcp.{$CBASE_MAC_DOMAIN} {
+#         import access_log
+#         reverse_proxy 127.0.0.1:8642 {
+#             header_up -Forwarded
+#             header_up X-Forwarded-For {remote_host}
+#         }
+#     }
 
 # One line per request, in its own file. Caddy caps it itself: past 5 MiB it starts a new file and keeps the
 # last 2 old ones, gzipped. (The watchdog caps cbase-mac-caddy.log, Caddy's own messages, which launchd writes.)
