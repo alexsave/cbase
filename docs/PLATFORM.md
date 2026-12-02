@@ -17,7 +17,7 @@ Abridged from `core/include/cbase/app.h`, where every field is documented:
 struct cb_app {
     const char *name;                                   // "example": the log tag
     const cb_route_list *const *routes; int n_route_lists;
-    bool health_route, ready_route, admin_routes, auth_routes;   // the platform's routes it wants (2.9)
+    bool health_route, ready_route, admin_routes, auth_routes, oauth_server;   // the platform's routes it wants (2.9)
     int  (*selftest)(char *err, size_t cap);            // run once at boot, before anything is served
     int  (*config)(struct cb_config *cfg, char *err, size_t cap);  // the app's own settings
     const cb_job *jobs;               int n_jobs;       // started by name with a key
@@ -47,6 +47,12 @@ extern const cb_app *const cb_main_app;
 
 A table `{method, pattern, flags, handler}` (`cb_route`, `core/src/net/router.h`), registered after the platform routes the app declares (2.9, items 5 and 6) and the provider's own (the local hub's `/ws`).
 The platform refuses an app route that shadows one already registered (router `CB_E_CONFLICT`).
+The platform's own routes are the app's to declare (2.9, items 5 and 6), and `oauth_server` is one more: `.oauth_server = true` registers the OAuth 2.1 authorization server's routes (`GET /.well-known/oauth-protected-resource`, the same with the resource path, `GET /.well-known/oauth-authorization-server`, `POST /register`, `GET` and `POST /authorize`, `POST /token`, `POST /revoke`), and an app route of its own then calls `cb_oauth_require` (`core/src/oauth/oauth.h`) to take only a token this server issued.
+Left false, none of them is registered, so each is the app's own 404.
+Its accounts live in the platform's store, so a storeless app that declares it is refused at boot, and outside dev mode it needs `CBASE_PUBLIC_URL`, the issuer.
+It does not need `auth_routes`.
+[OAUTH.md](OAUTH.md) is the whole description.
+
 Handlers run on the request pool under serve (`CB_ROUTE_POOL`, the default), on the loop thread for a route that must not wait (`CB_ROUTE_LOOP`), and once per invocation under Lambda.
 
 A pattern is exact (`/health`), a prefix (`/v1/items/*`), or has path parameters (`/decks/:id/notes/:nid`), which the handler reads decoded with `cb_route_param(req, "id", out, cap)`.
