@@ -116,6 +116,11 @@ static void hpack_decode_fails_whole(void) {
         failed_runs++;
         if (rc != CB_E_NOMEM) fprintf(stderr, "     allocation %ld failed: rc %d, fields:\n%s", k, rc, f.text);
         T_EQ_INT(rc, CB_E_NOMEM);
+        // Failing whole also means no wrong field went out before the error: what was emitted is
+        // a prefix of the right fields (an indexed name whose copy failed once emitted ": value").
+        if (strncmp(f.text, c4_fields, strlen(f.text)) != 0)
+            fprintf(stderr, "     allocation %ld failed: a wrong field was emitted:\n%s", k, f.text);
+        T_CHECK(strncmp(f.text, c4_fields, strlen(f.text)) == 0);
     }
     T_CHECK(runs < SWEEP_MAX);
     if (OOM_AVAILABLE) T_CHECK(failed_runs >= 3);   // the table, an entry and a Huffman string at least
