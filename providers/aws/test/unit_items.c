@@ -142,6 +142,52 @@ static void records_and_reads(void) {
     cb_item_free(&back);
 }
 
+// A list attribute holds strings up to CB_ITEM_LIST_STR_MAX - 1 bytes (an OAuth
+// client's redirect URIs are CB_OAUTH_URI_MAX): a write the layer takes reads
+// back, through DynamoDB's item JSON and through SQLite's record, and a longer
+// string is refused at write time, for both stores alike.
+static void list_strings_read_back(void) {
+    char s255[CB_ITEM_LIST_STR_MAX], s200[201], s256[CB_ITEM_LIST_STR_MAX + 1];
+    memset(s255, 'a', CB_ITEM_LIST_STR_MAX - 1);
+    s255[CB_ITEM_LIST_STR_MAX - 1] = 0;
+    memset(s200, 'b', 200);
+    s200[200] = 0;
+    memset(s256, 'c', CB_ITEM_LIST_STR_MAX);
+    s256[CB_ITEM_LIST_STR_MAX] = 0;
+    // Write side: 255 and 200 bytes pass, 256 does not.
+    const char *ok_list[2] = { s255, s200 };
+    const char *bad_list[2] = { s200, s256 };
+    cb_av ok_av = CB_AVSL("l", ok_list, 2), bad_av = CB_AVSL("l", bad_list, 2);
+    cb_iwrite w = { .op = CB_IW_PUT, .key = { "P#1", "S" }, .attrs = &ok_av, .n_attrs = 1 };
+    T_EQ_INT(cb_iwrite_check(&w, 1, false), CB_OK);
+    w.attrs = &bad_av;
+    T_EQ_INT(cb_iwrite_check(&w, 1, false), CB_E_INVALID);
+    // DynamoDB's item JSON.
+    char json[2 * CB_ITEM_LIST_STR_MAX + 64];
+    snprintf(json, sizeof json, "{\"l\":{\"L\":[{\"S\":\"%s\"},{\"S\":\"%s\"}]}}", s255, s200);
+    cb_item it;
+    cb_item_init(&it);
+    T_CHECK(dw_item_read(cb_span_of(json, strlen(json)), &it));
+    cb_av got;
+    T_CHECK(cb_item_get(&it, "l", &got) && got.kind == CB_AV_SL && got.n_list == 2);
+    if (got.n_list == 2) {
+        T_EQ_STR(got.list[0], s255);
+        T_EQ_STR(got.list[1], s200);
+    }
+    // SQLite's record.
+    cb_item back;
+    cb_item_init(&back);
+    cb_buf rec;
+    cb_buf_init(&rec);
+    T_CHECK(cb_item_record_encode(&it, &rec));
+    T_CHECK(cb_item_record_decode(rec.p, rec.len, &back));
+    T_CHECK(cb_item_get(&back, "l", &got) && got.n_list == 2);
+    if (got.n_list == 2) T_EQ_STR(got.list[0], s255);
+    cb_buf_free(&rec);
+    cb_item_free(&back);
+    cb_item_free(&it);
+}
+
 // THE KEY-CAPTURE PROOF'S CLASSES ARE POSITIONAL (data safety: the proof
 // holds the production keys). An id may be all digits of any length, all
 // letters, or a word the layout also uses; the shape of a request must not
@@ -261,6 +307,7 @@ int main(void) {
     T_RUN(dynamo_txn_and_query);
     T_RUN(the_capture_records_every_request);
     T_RUN(records_and_reads);
+    T_RUN(list_strings_read_back);
     T_RUN(values_compare_by_kind_and_value);
     T_RUN(shapes_ignore_what_an_id_looks_like);
     char cmd[300];

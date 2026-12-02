@@ -77,6 +77,11 @@ typedef struct {
 // ---- an item as read ----------------------------------------------------------------
 
 #define CB_ITEM_LIST_MAX 16   // strings one list attribute holds
+// Bytes one list string takes, its NUL included (so at most CB_ITEM_LIST_STR_MAX - 1 of text): the
+// size both backends' decoders (the record, the item's wire form) give each string, which the write check
+// holds every list string to, so a write that is taken always reads back. At least CB_OAUTH_URI_MAX
+// (rows_auth.c asserts it): an OAuth client's redirect URIs are list strings.
+#define CB_ITEM_LIST_STR_MAX 256
 
 typedef struct {
     int    n;
