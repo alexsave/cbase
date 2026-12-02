@@ -669,6 +669,43 @@ static void a_held_session_reads_nothing_and_ends_at_once(void) {
     g_held = false;
 }
 
+// Ending one session id looks in that id's bucket alone (live_end), so many held sessions of several
+// users spread over the buckets: each sign-out takes out exactly its own, and a global one a user's.
+#define MANY_USERS 4
+#define MANY_SESSIONS 24
+static void a_held_sign_out_of_one_session_leaves_every_other_live(void) {
+    g_held = true;
+    setup_maybe_held();
+    static cb_session ss[MANY_USERS][MANY_SESSIONS];
+    char email[48];
+    for (int u = 0; u < MANY_USERS; u++) {
+        snprintf(email, sizeof email, "many%d@foolish.cards", u);
+        T_EQ_INT(cb_auth_signup(ctx.auth, email, "secret-11", "M", &ss[u][0]), CB_OK);
+        for (int i = 1; i < MANY_SESSIONS; i++) T_EQ_INT(cb_auth_signin(ctx.auth, email, "secret-11", &ss[u][i]), CB_OK);
+    }
+    cb_user chk;
+    for (int u = 0; u < MANY_USERS; u++)   // every one is held live now
+        for (int i = 0; i < MANY_SESSIONS; i++) T_EQ_INT(cb_auth_verify_token(ctx.auth, ss[u][i].access_token, &chk), CB_OK);
+    int reads = g_session_reads;
+    // Sign out each session of user 0 in turn: it goes, the later ones of user 0 and all of the others stay.
+    for (int i = 0; i < MANY_SESSIONS; i++) {
+        T_EQ_INT(cb_auth_logout(ctx.auth, &ss[0][i].user, CB_LOGOUT_LOCAL), CB_OK);
+        T_EQ_INT(cb_auth_verify_token(ctx.auth, ss[0][i].access_token, &chk), CB_E_AUTH);
+        for (int j = i + 1; j < MANY_SESSIONS; j++) T_EQ_INT(cb_auth_verify_token(ctx.auth, ss[0][j].access_token, &chk), CB_OK);
+        for (int u = 1; u < MANY_USERS; u++)
+            for (int j = 0; j < MANY_SESSIONS; j += 7) T_EQ_INT(cb_auth_verify_token(ctx.auth, ss[u][j].access_token, &chk), CB_OK);
+    }
+    // The held ones answered from memory: the only store reads were the signed-out ones' re-checks.
+    T_EQ_INT(g_session_reads, reads + MANY_SESSIONS);
+    // A global sign-out (no id) ends all of user 1's sessions and no one else's.
+    T_EQ_INT(cb_auth_logout(ctx.auth, &ss[1][5].user, CB_LOGOUT_GLOBAL), CB_OK);
+    for (int i = 0; i < MANY_SESSIONS; i++) T_EQ_INT(cb_auth_verify_token(ctx.auth, ss[1][i].access_token, &chk), CB_E_AUTH);
+    for (int u = 2; u < MANY_USERS; u++)
+        for (int i = 0; i < MANY_SESSIONS; i++) T_EQ_INT(cb_auth_verify_token(ctx.auth, ss[u][i].access_token, &chk), CB_OK);
+    teardown();
+    g_held = false;
+}
+
 // ---- OAuth sessions (auth.h cb_auth_oauth_*) --------------------------------------------------
 
 #define RES "https://api.example/mcp"
@@ -1085,6 +1122,7 @@ int main(void) {
     T_RUN(refresh_rotates_and_reuse_revokes);
     T_RUN(logout_password_delete);
     T_RUN(a_held_session_reads_nothing_and_ends_at_once);
+    T_RUN(a_held_sign_out_of_one_session_leaves_every_other_live);
     g_held = true;   // the revocation tests again, with the sessions held in memory
     T_RUN(logout_password_delete);
     T_RUN(password_change_needs_the_current_one_and_ends_the_rest);

@@ -180,10 +180,16 @@ static void live_add(cb_auth *a, const char *id, const char *user_id, int64_t en
 }
 
 // Takes out session `id` (NULL: every session) of `user_id` (NULL: of every user), but `keep`.
+// One session id lives in one bucket (live_bucket, the index live_find and live_add use), so ending
+// one id walks that bucket alone: live_find takes live_mu on every authenticated request, and a
+// sign-out must not hold it across all LIVE_BUCKETS. Ending every session of a user has no id to
+// hash, so it walks them all.
 static void live_end(cb_auth *a, const char *user_id, const char *id, const char *keep) {
     pthread_mutex_lock(&a->live_mu);
     a->epoch++;
-    for (int b = 0; b < LIVE_BUCKETS; b++) {
+    unsigned first = id ? live_bucket(id) : 0;
+    unsigned last = id ? first + 1 : LIVE_BUCKETS;
+    for (unsigned b = first; b < last; b++) {
         for (live_sess **pp = &a->live[b]; *pp;) {
             live_sess *e = *pp;
             bool end = (!user_id || strcmp(e->user_id, user_id) == 0) && (!id || strcmp(e->id, id) == 0) &&
