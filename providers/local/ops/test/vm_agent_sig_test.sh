@@ -17,8 +17,9 @@
 # package is refused", "a package signed by another key is refused"; the policy line deleted ->
 # "the pinned key imports" (and every pass); --dbpath dropped from the -K call -> "a package signed
 # by the key passes". The `"$out" != ...` half of the last comparison deleted stays green on rpm 6,
-# whose -K exits 1 on every refusal: it is there for an rpm 4 that exits 0 with "digests OK" on an
-# unsigned package, where "an unsigned package is refused" catches its removal.
+# whose -K exits 1 on every refusal. rpm 4 (Ubuntu 24.04's 4.18, in CI) answers an unsigned package
+# without "SIGNATURES NOT OK" (rpm 4 reports a missing signature as no failure: "<rpm>: digests OK"),
+# which is why the string, not the exit status alone, is the test of a signature.
 set -u
 here="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=providers/local/ops/vm_boot_lib.sh
@@ -98,7 +99,7 @@ check "a package signed by another key is refused" "$(verify "$tmp/other.rpm" "$
 check "a missing key file is refused" "$(verify "$tmp/signed.rpm" "$tmp/nokey.asc")" "refused"
 check "a missing rpm is refused" "$(verify "$tmp/none.rpm" "$tmp/signer.asc")" "refused"
 check "the refusal names the rpm's answer" \
-    "$(agent_rpm_verify "$tmp/unsigned.rpm" "$tmp/signer.asc" 2>&1 >/dev/null | grep -c 'SIGNATURES NOT OK')" "1"
+    "$(agent_rpm_verify "$tmp/unsigned.rpm" "$tmp/signer.asc" 2>&1 >/dev/null | grep -c "$tmp/unsigned.rpm: digests")" "1"
 
 # The pinned key: it imports (the refusal is about the package, not about the key), and it is the
 # key its comment names.
