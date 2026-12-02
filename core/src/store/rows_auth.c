@@ -13,6 +13,11 @@
 #define FAILS_TTL_MS (3600LL * 1000)   // store.h cb_signin_fails: an hour after the last write
 #define KEY_MAX 400
 
+// A client's redirect_uris are list strings (a client row's redirect_uris
+// attribute): each must fit what the item layer's decoders hold and its write
+// check lets through, or a client with a long URI would write and never read.
+_Static_assert(CB_ITEM_LIST_STR_MAX >= CB_OAUTH_URI_MAX, "an OAuth redirect URI must be a list string the item layer can read back");
+
 static const char *key(char *out, size_t cap, const char *prefix, const char *id) {
     snprintf(out, cap, "%s%s", prefix, id ? id : "");
     return out;

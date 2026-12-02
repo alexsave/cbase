@@ -240,6 +240,9 @@ static bool value_ok(const cb_av *v) {
     case CB_AV_B: return !is_index_key(v->name) && (v->len == 0 || v->bytes);
     case CB_AV_SL:
         if (is_index_key(v->name) || v->n_list < 0 || v->n_list > CB_ITEM_LIST_MAX || (v->n_list && !v->list)) return false;
+        // A string the decoders have no room for would be taken here and never read back.
+        for (int k = 0; k < v->n_list; k++)
+            if (!v->list[k] || strlen(v->list[k]) >= CB_ITEM_LIST_STR_MAX) return false;
         return true;
     }
     return false;
@@ -414,7 +417,7 @@ bool cb_item_record_decode(const uint8_t *p, size_t n, cb_item *it) {
             uint32_t count = le_get_u32(p + i);
             i += 4;
             if (count > CB_ITEM_LIST_MAX) return false;
-            static _Thread_local char strs[CB_ITEM_LIST_MAX][256];
+            static _Thread_local char strs[CB_ITEM_LIST_MAX][CB_ITEM_LIST_STR_MAX];
             static _Thread_local const char *ptrs[CB_ITEM_LIST_MAX];
             for (uint32_t k = 0; k < count; k++) {
                 if (n - i < 4) return false;

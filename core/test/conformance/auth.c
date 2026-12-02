@@ -539,6 +539,10 @@ static void fill_client(cb_oauth_client_row *c, int64_t t0) {
     strcpy(c->name, "A client");
     c->n_redirects = CB_OAUTH_REDIRECTS_MAX;
     for (int i = 0; i < c->n_redirects; i++) snprintf(c->redirect_uris[i], CB_OAUTH_URI_MAX, "https://app%d.example/cb?x=%u", i, SEQ);
+    // One URI of 200 bytes: past what a short list string buffer holds, and a real redirect's length.
+    int n0 = snprintf(c->redirect_uris[0], CB_OAUTH_URI_MAX, "https://app0.example/cb?x=%u&pad=", SEQ);
+    memset(c->redirect_uris[0] + n0, 'p', 200 - n0);
+    c->redirect_uris[0][200] = 0;
     c->application_type = 1;
     c->auth_method = 2;
     c->refresh_token = true;

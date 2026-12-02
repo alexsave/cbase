@@ -1220,7 +1220,7 @@ static bool item_read(cb_span item, cb_item *out, char *why, size_t why_cap) {
         bool ok = true;
         char *text = NULL;
         uint8_t *bytes = NULL;
-        char list_s[CB_ITEM_LIST_MAX][64];
+        char list_s[CB_ITEM_LIST_MAX][CB_ITEM_LIST_STR_MAX];   // 4 KB: what the write check lets through
         const char *list_p[CB_ITEM_LIST_MAX];
         if (key_is(tk, "S")) {
             text = malloc(tv.n);
