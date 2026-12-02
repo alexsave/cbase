@@ -96,7 +96,6 @@ static bool is_json(const cb_http_req *req) {
 }
 
 static void h_register(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
-    if (!ctx->store) { cb_auth_http_failed(res, CB_E_STATE); return; }
     // The limit first: whatever the body is, a request costs the address one.
     char ip[96];
     cb_viewer_key(ctx, req, ip, sizeof ip);
@@ -222,8 +221,9 @@ bool cb_oauth_require(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res, con
         return false;
     }
     if (!ctx->auth || !ctx->store) { cb_auth_http_failed(res, CB_E_STATE); return false; }
-    const char *tok = req->auth_user ? "-" : cb_http_bearer(req);
-    bool presented = tok && tok[0];
+    // A token was presented when the request carries a bearer (http.h: never an empty one) or is a socket's, whose
+    // user was authenticated at its HELLO (a first-party one, so the OAuth entry refuses it).
+    bool presented = req->auth_user || cb_http_bearer(req);
     cb_user u;
     memset(&u, 0, sizeof u);
     int rc = presented ? cb_auth_verify_oauth_bearer(ctx->auth, req, &u) : CB_E_AUTH;
