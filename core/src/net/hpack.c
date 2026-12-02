@@ -415,6 +415,9 @@ int cb_hpack_decode(cb_hpack_dec *d, const uint8_t *p, size_t n, cb_hpack_emit e
             // from: keep a copy.
             cb_buf_reset(&d->name);
             cb_buf_append(&d->name, name.p, name.n);
+            // A copy that could not grow is less than the name (or nothing): no field, the decode
+            // ends, as read_string does for its scratch. The mark stays on the buffer.
+            if (d->name.oom) return CB_E_NOMEM;
             name = cb_span_of(d->name.p ? (const char *)d->name.p : "", d->name.len);
         } else {
             if ((k = read_string(p + at, n - at, &d->name, &name)) < 0) return k;
