@@ -18,6 +18,7 @@
 #include "util/pool.h"
 #include "util/uuid.h"
 
+#include <errno.h>
 #include <poll.h>
 #include <stdio.h>
 #include <pthread.h>
@@ -304,6 +305,83 @@ static int close_code(int fd) {
     return code;
 }
 
+// A client sends 3 * CB_WS_MAX_QUEUED bytes worth of PONGs owed, as PINGs (125-byte payloads), without reading
+// a byte, then reads what the server sent: the server must have answered some PINGs and then closed
+// (1008), long before it owed all of them. Without the cap on PONGs it answers every one and
+// never closes (and its queue grew by the whole flood).
+static void ping_flood_is_dropped(void) {
+    int fd = tc_ws_open(g_port, "/ws", NULL);
+    T_CHECK(fd >= 0);
+    int small = 4096;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof small);
+    const size_t pong_bytes = 2 + 125;   // what each PING owes
+    const size_t pings = 3 * CB_WS_MAX_QUEUED / pong_bytes;
+    uint8_t payload[125];
+    memset(payload, 'p', sizeof payload);
+    uint8_t mask[4] = { 1, 2, 3, 4 };
+    uint8_t hdr[14];
+    size_t hn = cb_ws_frame_header(hdr, true, CB_WS_OP_PING, sizeof payload, mask);
+    uint8_t one[sizeof hdr + sizeof payload];
+    memcpy(one, hdr, hn);
+    memcpy(one + hn, payload, sizeof payload);
+    cb_ws_unmask(one + hn, sizeof payload, mask);
+    const size_t fn = hn + sizeof payload;
+    enum { BATCH = 32 };
+    uint8_t *batch = malloc(BATCH * fn);
+    for (int i = 0; i < BATCH; i++) memcpy(batch + (size_t)i * fn, one, fn);
+    size_t sent = 0;
+    while (sent < pings) {
+        size_t k = pings - sent < BATCH ? pings - sent : BATCH;
+        // A server that has queued its CLOSE stops reading, so a write may never get room: wait
+        // for room with a deadline, and read what is there once the server stops taking more.
+        size_t off = 0;
+        bool stalled = false;
+        while (off < k * fn) {
+            struct pollfd po = { fd, POLLOUT, 0 };
+            if (poll(&po, 1, 500) <= 0) { stalled = true; break; }
+            ssize_t w = send(fd, batch + off, k * fn - off, MSG_DONTWAIT);
+            if (w < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+            if (w <= 0) { stalled = true; break; }   // the server dropped us
+            off += (size_t)w;
+        }
+        if (stalled) break;
+        sent += k;
+        usleep(200);   // a rate, not a synchronisation: the server reads about as fast as this sends (a backlog past one message is 1009)
+    }
+    free(batch);
+    // Read it all: PONGs, then (with the cap) the CLOSE.
+    cb_buf in;
+    cb_buf_init(&in);
+    size_t pongs = 0;
+    int code = -1;
+    for (;;) {
+        if (code != -1) break;
+        uint8_t rd[16384];
+        struct pollfd p = { fd, POLLIN, 0 };
+        if (poll(&p, 1, 1000) <= 0) break;
+        ssize_t r = read(fd, rd, sizeof rd);
+        if (r <= 0) break;
+        cb_buf_append(&in, rd, (size_t)r);
+        for (;;) {
+            cb_ws_frame f;
+            int n = in.len ? cb_ws_frame_parse(in.p, in.len, 1u << 20, &f) : 0;
+            if (n <= 0) break;
+            if (f.opcode == CB_WS_OP_PONG) pongs++;
+            else if (f.opcode == CB_WS_OP_CLOSE && f.len >= 2) code = in.p[f.header_len] << 8 | in.p[f.header_len + 1];
+            cb_buf_consume(&in, (size_t)n);
+        }
+    }
+    printf("ping flood: sent %zu of %zu PINGs, read %zu PONGs, close code %d\n", sent, pings, pongs, code);
+    // The server closed on us with our PINGs still unread, so the kernel may reset the connection
+    // and take the CLOSE frame with it: the code is 1008 when it arrives, and what must hold either
+    // way is that the PINGs were not all answered.
+    T_CHECK(code == -1 || code == 1008);
+    T_CHECK(pongs < pings);
+    T_CHECK(sent < pings || code == 1008);
+    cb_buf_free(&in);
+    close(fd);
+}
+
 static void websocket_rules(void) {
     cb_buf m;
     cb_buf_init(&m);
@@ -353,6 +431,9 @@ static void websocket_rules(void) {
     for (int i = 0; i < 300 && atomic_load(&g_flood_rc) == 1; i++) usleep(10000);
     T_EQ_INT(atomic_load(&g_flood_rc), CB_E_FULL);
     close(fd);
+    // A client that floods PINGs and never reads is dropped with 1008 too: each PING owes a PONG,
+    // and the PONGs count against CB_WS_MAX_QUEUED like any other frame.
+    ping_flood_is_dropped();
     // A socket that sends nothing for ws_idle_ms: closed with 1001.
     fd = tc_ws_open(g_port, "/ws", NULL);
     int64_t t0 = cb_mono_ms();
