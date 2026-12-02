@@ -378,6 +378,22 @@ int cb_rows_refresh_take(cb_store *s, const char *hash, int64_t now_ms, int64_t 
     return rc;
 }
 
+// Un-spends the first take (store.h refresh_unspend): one conditional write, so a token spent at another time
+// (or not at all) is left as it is.
+int cb_rows_refresh_unspend(cb_store *s, const char *hash, int64_t spent_at, int64_t expires_at) {
+    char pk[KEY_MAX];
+    if (spent_at <= 0) return CB_E_NOT_FOUND;   // a take always stamps a time; 0 would match a token never taken
+    const cb_iset sets[] = {
+        { CB_AVBOOL("revoked", false), CB_SET_TO },
+        { CB_AVN("revoked_at", 0), CB_SET_TO },
+    };
+    cb_iwrite w = { .op = CB_IW_UPDATE, .key = { key(pk, sizeof pk, "REFRESH#", hash), "TOKEN" }, .sets = sets,
+                    .n_sets = 2, .ttl_ms = expires_at > 0 ? expires_at : 0, .ttl_how = CB_SET_TO,
+                    .cond = { CB_IF_EXISTS, { CB_C_EQ, CB_AVN("revoked_at", spent_at) } }, .n_cond = 2 };
+    int rc = s->ops->item_write(s, &w, NULL);
+    return rc == CB_E_CONFLICT ? CB_E_NOT_FOUND : rc;
+}
+
 // ---- failed sign-ins ------------------------------------------------------------------------
 
 int cb_rows_signin_fails_get(cb_store *s, const char *email, int64_t now_ms, cb_signin_fails *out) {

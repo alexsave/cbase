@@ -2012,3 +2012,17 @@ The cases are in `core/test/unit_oauth.c`, `core/test/unit_oauth_http.c` and the
 - rate_limits.c: `cb_limits_configure` not setting the registration burst, the setter ignoring it -> `register_is_limited_per_address` (burst 3 then 429); the window a minute (ten minutes on there must be no token), the default burst 5 -> `register_limit_defaults`, `register_is_limited_per_address`.
 `core/src/routes.c` (`unit_oauth_http`, `oauth_off_changes_nothing`):
 - routes.c: the OAuth routes registered whatever `oauth_server` says -> `oauth_off_changes_nothing` (every OAuth path must answer as a path no route has, with every other probe unchanged).
+
+## OAuth server step 5b (2026-12-01: the token-burn fix, limits, CSRF tokens, pages, /authorize, /token, /revoke)
+
+Each mutant was one edit, built and run as `build/test/<unit>`, and the file restored from a copy with its object and the test binary deleted so make rebuilt both (make compares whole seconds).
+The harness is a script that applies one exact-text edit, builds, runs, prints KILLED or SURVIVED and restores.
+
+### The refresh token given back (`refresh_unspend`)
+`core/src/auth/auth.c` (`unit_auth`, `oauth_refusals_give_the_token_back`):
+- auth.c: the client mismatch, the resource mismatch and the scope widening each without the `unspend` call (each alone) -> `oauth_refusals_give_the_token_back` (the row is spent, and the later correct refresh is reuse).
+- auth.c: `unspend` without its `r->revoked` guard -> survived at first (the store's stamp condition made it harmless unless the refusal falls in the very millisecond of the first take); the retry in the same ms was added and now kills it (`oauth_refusals_give_the_token_back`, the last case: a spent token must still read as spent).
+`providers/local/src/store/store_sqlite.c` (`unit_conf_auth_local`, `refresh_unspend_gives_the_first_take_back`):
+- store_sqlite.c: the `revoked_at = ?2` condition dropped (a stamp that is not the take's undid it), the end not restored (`expires_at` kept), the `?2 > 0` guard dropped (survived until the migrated spent row with no stamp was added) -> the conformance case.
+`core/src/store/rows_auth.c` (`unit_dynamo_ops`, `refresh_unspend_once`; DynamoDB Local was not available here, so the item layer's conformance run was skipped and the scripted transport is the proof):
+- rows_auth.c: the stamp condition (`#revoked_at = :c1`) dropped, `revoked_at` not set back to 0 -> `refresh_unspend_once` (the request lacks what the script expects, and the body checks).

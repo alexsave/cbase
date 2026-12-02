@@ -329,6 +329,28 @@ static void refresh_take_once(void) {
     cb_store_close(s);
 }
 
+// The un-spend (store.h refresh_unspend): one conditional write, the token exists and was spent at exactly the
+// stamp given; it sets revoked false, revoked_at 0 and the TTL back.
+static void refresh_unspend_once(void) {
+    static const step steps[] = {
+        { "UpdateItem", "attribute_exists(pk) AND #revoked_at = :c1", 200, "{}" },
+        { "UpdateItem", NULL, 400, COND_NO_ITEM },
+        { "UpdateItem", NULL, 400, VALIDATION },
+    };
+    RUN(steps, s);
+    T_EQ_INT(CB_STORE_CALL(s, refresh_unspend, "h1", 100, 5000), CB_OK);
+    T_CHECK(strstr(sc_.bodies[0], "\"REFRESH#h1\"") != NULL);
+    T_CHECK(strstr(sc_.bodies[0], "\":c1\":{\"N\":\"100\"}") != NULL);          // the stamp it must have been spent at
+    T_CHECK(strstr(sc_.bodies[0], "\":revoked\":{\"BOOL\":false}") != NULL);
+    T_CHECK(strstr(sc_.bodies[0], "\":revoked_at\":{\"N\":\"0\"}") != NULL);
+    T_CHECK(strstr(sc_.bodies[0], "\":expires_ms\":{\"N\":\"5000\"}") != NULL);
+    T_EQ_INT(CB_STORE_CALL(s, refresh_unspend, "h1", 100, 5000), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(s, refresh_unspend, "h1", 100, 5000), CB_E_DB);
+    T_EQ_INT(CB_STORE_CALL(s, refresh_unspend, "h1", 0, 5000), CB_E_NOT_FOUND);   // 0 is no stamp: no request at all
+    T_EQ_INT(sc_.at, sc_.n);
+    cb_store_close(s);
+}
+
 // ---- identities and one-time claims (store.h cb_identity_row, once_claim) ------------------------
 
 #define IDENT_ITEM(sub, user) \
@@ -619,6 +641,7 @@ int main(void) {
     T_RUN(users_delete);
     T_RUN(refresh_put_and_revoke_session);
     T_RUN(refresh_take_once);
+    T_RUN(refresh_unspend_once);
     T_RUN(identities_and_claims);
     T_RUN(oauth_rows);
     T_RUN(admin_collections_are_the_families);

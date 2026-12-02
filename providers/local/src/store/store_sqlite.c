@@ -52,7 +52,7 @@ enum {
     ST_USER_GET, ST_USER_BY_EMAIL, ST_USER_INSERT, ST_USER_IMPORT, ST_USER_PASSWORD, ST_USER_END, ST_USER_TOUCH,
     ST_USER_DELETE, ST_USER_DEL_REFRESH, ST_USER_DEL_SESSIONS, ST_USERS_ALL,
     ST_SESSION_PUT, ST_SESSION_SWEEP, ST_SESSION_GET, ST_SESSION_REVOKE,
-    ST_REFRESH_PUT, ST_REFRESH_SWEEP, ST_REFRESH_GET, ST_REFRESH_TAKE,
+    ST_REFRESH_PUT, ST_REFRESH_SWEEP, ST_REFRESH_GET, ST_REFRESH_TAKE, ST_REFRESH_UNSPEND,
     ST_FAILS_GET, ST_FAILS_PUT, ST_FAILS_CLEAR,
     ST_IDENT_GET, ST_IDENT_INSERT, ST_IDENT_REPLACE, ST_IDENT_OF, ST_USER_DEL_IDENT, ST_ONCE_SWEEP, ST_ONCE_CLAIM,
     ST_OAC_SWEEP, ST_OAC_PUT, ST_OAC_GET, ST_OAC_TOUCH,
@@ -127,6 +127,10 @@ static const char *const SQL[ST__COUNT] = {
     // (store.h cb_refresh_row). SET's right-hand sides read the row as it was.
     [ST_REFRESH_TAKE] = "UPDATE refresh_tokens SET revoked = 1, revoked_at = CASE WHEN revoked_at = 0 THEN ?2 ELSE revoked_at END, "
                         "expires_at = CASE WHEN revoked_at = 0 THEN ?3 ELSE expires_at END WHERE token_hash = ?1",
+    // store.h refresh_unspend: only a row spent at exactly ?2 (a take's own stamp; revoked_at 0 never matches, as a
+    // take stamps a positive time), its end back to ?3 when that is positive.
+    [ST_REFRESH_UNSPEND] = "UPDATE refresh_tokens SET revoked = 0, revoked_at = 0, expires_at = CASE WHEN ?3 > 0 THEN ?3 ELSE expires_at END "
+                           "WHERE token_hash = ?1 AND revoked = 1 AND revoked_at = ?2 AND ?2 > 0",
     [ST_FAILS_GET] = "SELECT n, last_at, locked_until, expires_at FROM signin_fails WHERE email = ?1",
     [ST_FAILS_PUT] = "INSERT OR REPLACE INTO signin_fails (email, n, last_at, locked_until, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
     [ST_FAILS_CLEAR] = "DELETE FROM signin_fails WHERE email = ?1",
@@ -1648,7 +1652,7 @@ static int sq_session_revoke(cb_store *st, const char *id, const char *user_id, 
 typedef struct {
     const cb_refresh_row *r;
     const char           *hash;
-    int64_t               now, spent;
+    int64_t               now, spent, expires;
     cb_refresh_row       *out;
 } refresh_op;
 
@@ -1719,6 +1723,24 @@ static int sq_refresh_take(cb_store *st, const char *hash, int64_t now_ms, int64
     int rc = cb_sql_write(st, refresh_take_step, &o);
     if (rc != CB_OK) memset(out, 0, sizeof *out);
     return rc;
+}
+
+static int refresh_unspend_step(sq *q, void *ud) {
+    refresh_op *o = ud;
+    sqlite3_stmt *s = stmt(q, ST_REFRESH_UNSPEND);
+    if (!s) return CB_E_DB;
+    b_hash(s, 1, o->hash);
+    b_i64(s, 2, o->now);
+    b_i64(s, 3, o->expires);
+    int rc = run(q, s, "refresh unspend");
+    return rc == CB_OK && sqlite3_changes(q->db) == 0 ? CB_E_NOT_FOUND : rc;
+}
+
+static int sq_refresh_unspend(cb_store *st, const char *hash, int64_t spent_at, int64_t expires_at) {
+    uint8_t h[HASH_BYTES];
+    if (!hash_raw(hash, h)) return CB_E_NOT_FOUND;
+    refresh_op o = { .hash = hash, .now = spent_at, .expires = expires_at };
+    return cb_sql_write(st, refresh_unspend_step, &o);
 }
 
 // ---- failed sign-ins ------------------------------------------------------------------------
@@ -2098,6 +2120,7 @@ static const cb_store_ops SQLITE_OPS = {
     .signin_fails_clear = sq_signin_fails_clear,
     .refresh_put = sq_refresh_put,
     .refresh_take = sq_refresh_take,
+    .refresh_unspend = sq_refresh_unspend,
     .session_put = sq_session_put,
     .session_get = sq_session_get,
     .session_revoke = sq_session_revoke,

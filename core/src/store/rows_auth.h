@@ -48,6 +48,7 @@ int cb_rows_session_get(cb_store *s, const char *id, int64_t now_ms, cb_session_
 int cb_rows_session_revoke(cb_store *s, const char *id, const char *user_id, int64_t expires_at);
 int cb_rows_refresh_put(cb_store *s, const cb_refresh_row *r);
 int cb_rows_refresh_take(cb_store *s, const char *hash, int64_t now_ms, int64_t spent_ms, cb_refresh_row *out);
+int cb_rows_refresh_unspend(cb_store *s, const char *hash, int64_t spent_at, int64_t expires_at);
 int cb_rows_signin_fails_get(cb_store *s, const char *email, int64_t now_ms, cb_signin_fails *out);
 int cb_rows_signin_fails_put(cb_store *s, const char *email, const cb_signin_fails *f, int64_t now_ms);
 int cb_rows_signin_fails_clear(cb_store *s, const char *email);
@@ -80,6 +81,7 @@ int cb_rows_oauth_grant_get(cb_store *s, const char *session_id, int64_t now_ms,
     .session_revoke = cb_rows_session_revoke, \
     .refresh_put = cb_rows_refresh_put, \
     .refresh_take = cb_rows_refresh_take, \
+    .refresh_unspend = cb_rows_refresh_unspend, \
     .signin_fails_get = cb_rows_signin_fails_get, \
     .signin_fails_put = cb_rows_signin_fails_put, \
     .signin_fails_clear = cb_rows_signin_fails_clear, \
