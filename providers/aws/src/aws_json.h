@@ -46,6 +46,11 @@
 //   REFRESH#<hash>     TOKEN              a refresh token (GSI1 USERREFRESH#<user>; TTL its session's
 //                                         end, a week once spent; rows before sessions also GSI2 SESSION#)
 //   SESSION#<id>       SESSION            a session: revoked, its absolute end (TTL)
+//   (the OAuth server's rows, store/rows_auth.c too; each is read by its key alone, so none is on an index.
+//   The console may browse them: only hashes and ids are stored, never a secret or a code)
+//   OAUTHCLIENT#<id>   CLIENT             a registered client (TTL its retention, moved on while it is used)
+//   OAUTHCODE#<hash>   CODE               an authorization code by its SHA-256 (TTL its retention: valid_until and ten minutes)
+//   OAUTHGRANT#<sess>  GRANT              the client, resource and scope of an OAuth session (TTL the session's end)
 //   and a product's own families after these (store.h cb_store_app families and key_templates),
 //   its rows written over the item layer (items.h).
 //

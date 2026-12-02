@@ -18,6 +18,13 @@
 //                                private_email, grant, created_at, updated_at;
 //                                gsi1 USERIDENT#<user>/<idp>#<sub>
 //   ONCE#<key>         ONCE      key; TTL the claim's end (a claim past it is taken over)
+//   OAUTHCLIENT#<id>   CLIENT    client_id, secret_hash, name, redirect_uris (a list), application_type,
+//                                auth_method, refresh_token, scope, created_at; TTL its retention (a
+//                                client in use is touched)
+//   OAUTHCODE#<hash>   CODE      code_hash, client_id, redirect_uri, challenge, resource, scope, user_id,
+//                                session_id (once bound), created_at, valid_until, used; TTL the retention
+//                                (valid_until and ten minutes)
+//   OAUTHGRANT#<sess>  GRANT     session_id, client_id, resource, scope, created_at; TTL the session's end
 // A reader treats an item past its expires_ms as gone (TTL deletion lags).
 #ifndef CB_ROWS_AUTH_H
 #define CB_ROWS_AUTH_H
@@ -49,6 +56,14 @@ int cb_rows_identity_put(cb_store *s, const cb_identity_row *r, bool fresh);
 int cb_rows_identities_of(cb_store *s, const char *user_id, cb_identity_fn fn, void *ud);
 int cb_rows_user_create_identity(cb_store *s, const cb_user_row *u, const cb_identity_row *r);
 int cb_rows_once_claim(cb_store *s, const char *key, int64_t expires_at, int64_t now_ms);
+int cb_rows_oauth_client_put(cb_store *s, const cb_oauth_client_row *r);
+int cb_rows_oauth_client_get(cb_store *s, const char *client_id, int64_t now_ms, cb_oauth_client_row *out);
+int cb_rows_oauth_client_touch(cb_store *s, const char *client_id, int64_t expires_at);
+int cb_rows_oauth_code_put(cb_store *s, const cb_oauth_code_row *r);
+int cb_rows_oauth_code_take(cb_store *s, const char *code_hash, int64_t now_ms, cb_oauth_code_row *out);
+int cb_rows_oauth_code_bind(cb_store *s, const char *code_hash, const char *session_id);
+int cb_rows_oauth_grant_put(cb_store *s, const cb_oauth_grant_row *r);
+int cb_rows_oauth_grant_get(cb_store *s, const char *session_id, int64_t now_ms, cb_oauth_grant_row *out);
 // Every operation above, for a backend's cb_store_ops.
 #define CB_ROWS_AUTH_OPS \
     .user_get = cb_rows_user_get, \
@@ -72,6 +87,14 @@ int cb_rows_once_claim(cb_store *s, const char *key, int64_t expires_at, int64_t
     .identity_put = cb_rows_identity_put, \
     .identities_of = cb_rows_identities_of, \
     .user_create_identity = cb_rows_user_create_identity, \
-    .once_claim = cb_rows_once_claim,
+    .once_claim = cb_rows_once_claim, \
+    .oauth_client_put = cb_rows_oauth_client_put, \
+    .oauth_client_get = cb_rows_oauth_client_get, \
+    .oauth_client_touch = cb_rows_oauth_client_touch, \
+    .oauth_code_put = cb_rows_oauth_code_put, \
+    .oauth_code_take = cb_rows_oauth_code_take, \
+    .oauth_code_bind = cb_rows_oauth_code_bind, \
+    .oauth_grant_put = cb_rows_oauth_grant_put, \
+    .oauth_grant_get = cb_rows_oauth_grant_get,
 
 #endif

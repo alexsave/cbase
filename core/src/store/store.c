@@ -122,8 +122,10 @@ bool cb_store_user_matches(const cb_user_row *u, const char *needle) {
 
 // ---- the admin console's collections (store_priv.h) -------------------------------------
 
-// The platform's own families (its accounts' items, rows_auth.c), then the linked product's.
-static const char *const FAMILIES[] = { "USER", "EMAIL", "REFRESH" };
+// The platform's own families (its accounts' items and the OAuth server's rows, rows_auth.c), then the
+// linked product's. The OAuth families hold hashes and ids only (store.h cb_oauth_*_row), so browsing them
+// shows no secret.
+static const char *const FAMILIES[] = { "USER", "EMAIL", "REFRESH", "OAUTHCLIENT", "OAUTHCODE", "OAUTHGRANT" };
 #define N_FAMILIES (int)(sizeof FAMILIES / sizeof FAMILIES[0])
 
 const char *cb_store_collection(const cb_store_app *a, int i) {
