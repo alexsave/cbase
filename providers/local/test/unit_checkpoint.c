@@ -8,7 +8,10 @@
 //     rewind, so without the group's wait at CK_CAP the file holds every frame ever written;
 //   - the meter counts the frames the commits appended;
 //   - the commits do not sync, but for the new WAL header after each rewind;
-//   - everything written is there after a reopen.
+//   - everything written is there after a reopen;
+//   - a store whose checkpointer cannot open its connection (the VFS refuses the second open of the
+//     database file) comes up without a thread, and the one WAL hook still meters and checkpoints inside
+//     the writer's commits: the meter counts every frame and the WAL stays bounded.
 #include "store/store.h"
 #include "store/store_sql.h"
 #include "t.h"
@@ -40,6 +43,8 @@ static sqlite3_vfs g_slow;
 static sqlite3_io_methods g_slow_io;
 static int g_syncs, g_writer_syncs;
 static pthread_t g_writer;
+static int g_main_opens;        // opens of the main database file since the last reset
+static int g_refuse_open;       // when > 0: the g_refuse_open-th open of the main database file fails
 
 #define REAL(f) (((slow_file *)(f))->real)
 static int s_close(sqlite3_file *f) { return REAL(f)->pMethods->xClose(REAL(f)); }
@@ -66,6 +71,7 @@ static int s_shm_unmap(sqlite3_file *f, int d) { return REAL(f)->pMethods->xShmU
 
 static int s_open(sqlite3_vfs *v, const char *name, sqlite3_file *f, int flags, int *out) {
     (void)v;
+    if ((flags & SQLITE_OPEN_MAIN_DB) && ++g_main_opens == g_refuse_open) return SQLITE_CANTOPEN;
     slow_file *sf = (slow_file *)f;
     sf->real = (sqlite3_file *)(sf + 1);
     int rc = g_real->xOpen(g_real, name, sf->real, flags, out);
@@ -187,7 +193,52 @@ static void a_busy_writer_on_a_slow_disk_keeps_the_wal_bounded(void) {
     T_CHECK(system(rm) == 0);
 }
 
+// The first open of the main file is the writer's connection, the second the checkpointer's: refused.
+// No thread then, and the one WAL hook checkpoints in the writer's commits like SQLite's default, and
+// goes on counting. (SQLite's own wal_autocheckpoint would have replaced the hook: the meter froze, and
+// a WAL at the cap would have waited forever for a pass.)
+static void a_checkpointer_that_cannot_open_leaves_the_writer_checkpointing_and_the_meter_counting(void) {
+    char path[128], wal[140], rm[400];
+    snprintf(path, sizeof path, "/tmp/unit_ck_nothread_%d.db", (int)getpid());
+    snprintf(wal, sizeof wal, "%s-wal", path);
+    snprintf(rm, sizeof rm, "rm -f %s %s-wal %s-shm", path, path, path);
+    T_CHECK(system(rm) == 0);
+    slow_disk(true);
+    g_main_opens = 0;
+    g_refuse_open = 2;
+    cb_store *st = NULL;
+    T_EQ_INT(cb_store_open_sqlite(path, &st), CB_OK);
+    T_EQ_INT(g_main_opens, 2);   // the writer's and the refused checkpointer's (opened by cb_store_open_sqlite itself)
+    T_EQ_INT(cb_sql_write(st, make_table, NULL), CB_OK);
+    g_writer = pthread_self();
+    unsigned long before = cb_store_local_wal_frames(st);
+    int commits = 0;
+    long max_wal = 0;
+    while (cb_store_local_wal_frames(st) - before < 3UL * CAP_FRAMES && commits < 3 * CAP_FRAMES / 5 * 2) {
+        T_EQ_INT(cb_sql_write(st, put, &commits), CB_OK);
+        commits++;
+        long sz = file_size(wal);
+        if (sz > max_wal) max_wal = sz;
+    }
+    unsigned long frames = cb_store_local_wal_frames(st) - before;
+    T_CHECK(frames >= (unsigned long)commits * 6);    // (a) the meter kept counting: each commit's frames
+    T_CHECK(frames >= 3UL * CAP_FRAMES);
+    T_CHECK(max_wal > 0);
+    T_CHECK(max_wal < (CAP_FRAMES + 64L) * FRAME);    // (b) the writer's own checkpoints bound the WAL
+    cb_store_close(st);
+    slow_disk(false);
+    g_refuse_open = 0;
+    g_writer = (pthread_t){0};
+    T_EQ_INT(cb_store_open_sqlite(path, &st), CB_OK);   // (c) everything is there after a reopen
+    int changed = 0;
+    T_EQ_INT(cb_sql_write(st, all_rows, &changed), CB_OK);
+    T_EQ_INT(changed, 1);
+    cb_store_close(st);
+    T_CHECK(system(rm) == 0);
+}
+
 int main(void) {
     T_RUN(a_busy_writer_on_a_slow_disk_keeps_the_wal_bounded);
+    T_RUN(a_checkpointer_that_cannot_open_leaves_the_writer_checkpointing_and_the_meter_counting);
     return T_DONE();
 }

@@ -193,6 +193,7 @@ struct cb_sql {
     atomic_ulong    wal_frames, ck_waits;
     unsigned        page_size;
     pthread_t       ck_th;
+    sqlite3        *ck_db;      // the checkpointer's connection: opened by ck_start, then used and closed by the thread alone
     bool            ck_on, ck_want, ck_stop, ck_idle;
     unsigned long   ck_pass;    // passes finished (under ck_mu)
     pthread_mutex_t ck_mu;
@@ -454,7 +455,8 @@ int cb_sql_write(cb_store *s, cb_sql_fn fn, void *ud) {
 // group waited for two fsyncs (perf trace at saturation: 354 fsyncs in 12 s, 4.1 ms each, up to 42 ms,
 // while the one request worker sat in them and the server idled at 0.74 of a core).
 // Here the writer's automatic checkpoint is off (the WAL hook replaces it) and a thread with its own
-// connection does the work:
+// connection does the work. ck_start opens and primes that connection on the opening thread, before it
+// installs anything, so a store either has the thread (ck_on) or has none, and never a dead one:
 // - every CK_KICK frames the hook wakes it and it runs a PASSIVE checkpoint without `mu`: the copy and
 //   both fsyncs happen while writers keep committing;
 // - a PASSIVE checkpoint never catches a WAL that keeps growing, and SQLite rewinds the WAL to its start
@@ -462,19 +464,28 @@ int cb_sql_write(cb_store *s, cb_sql_fn fn, void *ud) {
 //   group waits, before it takes `mu`, for a pass that starts after it stopped (the groups behind it
 //   queue behind it, reads go on): that pass copies every frame, and the group's write rewinds the WAL.
 //   It is the only checkpoint work a request waits for, and the WAL's bound.
+// Without the thread (the connection would not open, or the thread would not start) the same hook does
+// what SQLite's default hook does, a PASSIVE checkpoint inside the commit that crossed CK_KICK frames, on
+// the writer's connection. One hook owns the WAL in every case: sqlite3_wal_autocheckpoint is never used,
+// because it is the same hook underneath and would replace this one, freezing the meter. ck_wait only
+// runs when ck_on, so no group waits for a pass that no thread will run.
 // Durability is unchanged: synchronous=NORMAL puts a COMMIT in the WAL before it is acknowledged and
 // syncs at checkpoints, wherever they run. A store without a WAL (":memory:") keeps SQLite's default.
 static int pragma_int(sqlite3 *db, const char *sql, int64_t *out);
 
 
-// Runs inside every COMMIT, with `mu` held: the meter, and a wake when the WAL crossed a CK_KICK multiple.
+// Runs inside every COMMIT, with `mu` held: the meter, then either a wake of the checkpointer when the
+// WAL crossed a CK_KICK multiple, or (no thread) SQLite's default hook: a PASSIVE checkpoint from CK_KICK
+// frames on. ck_on is final before the hook is installed and nothing writes before that.
 static int wal_hook(void *ud, sqlite3 *db, const char *name, int n) {
-    (void)db;
-    (void)name;
     sq *q = ud;
     int prev = atomic_load_explicit(&q->wal_n, memory_order_relaxed);
     atomic_store_explicit(&q->wal_n, n, memory_order_relaxed);
     atomic_fetch_add_explicit(&q->wal_frames, (unsigned long)(n > prev ? n - prev : n), memory_order_relaxed);
+    if (!q->ck_on) {
+        if (n >= CK_KICK) sqlite3_wal_checkpoint(db, name);
+        return SQLITE_OK;
+    }
     if (n / CK_KICK != (n > prev ? prev : 0) / CK_KICK) {
         pthread_mutex_lock(&q->ck_mu);
         q->ck_want = true;
@@ -484,21 +495,10 @@ static int wal_hook(void *ud, sqlite3 *db, const char *name, int n) {
     return SQLITE_OK;
 }
 
+// The thread: runs a pass whenever the hook (or a waiting group) asks, on the connection ck_start gave it.
 static void *ck_main(void *arg) {
     sq *q = arg;
-    sqlite3 *db = NULL;
-    // A connection learns the file is in WAL mode at its first read; until then a checkpoint is a no-op
-    // that answers -1 frames.
-    if (sqlite3_open_v2(sqlite3_db_filename(q->db, "main"), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, NULL) != SQLITE_OK ||
-        sqlite3_exec(db, "SELECT count(*) FROM sqlite_schema", NULL, NULL, NULL) != SQLITE_OK) {
-        CB_ERROR(MOD, "checkpointer: open: %s", db ? sqlite3_errmsg(db) : "no memory");
-        sqlite3_close(db);
-        // The writer checkpoints again, inside its commits, as SQLite does by default.
-        lock(q);
-        sqlite3_wal_autocheckpoint(q->db, CK_KICK);
-        unlock(q);
-        return NULL;
-    }
+    sqlite3 *db = q->ck_db;
     pthread_mutex_lock(&q->ck_mu);
     for (;;) {
         q->ck_idle = true;
@@ -518,10 +518,14 @@ static void *ck_main(void *arg) {
     }
     pthread_mutex_unlock(&q->ck_mu);
     sqlite3_close(db);
+    q->ck_db = NULL;
     return NULL;
 }
 
-// For a database file in WAL mode: the hook replaces the writer's automatic checkpoint, the thread starts.
+// For a database file in WAL mode: the checkpointer's connection is opened and primed here, then the
+// thread starts on it and the hook replaces the writer's automatic checkpoint. A connection learns the
+// file is in WAL mode at its first read; until then a checkpoint is a no-op that answers -1 frames.
+// If the connection or the thread cannot be had, ck_on stays false and the hook checkpoints in the commits.
 static void ck_start(sq *q) {
     const char *path = sqlite3_db_filename(q->db, "main");
     int64_t ps = 0;
@@ -532,19 +536,28 @@ static void ck_start(sq *q) {
     sqlite3_finalize(st);
     if (!wal || pragma_int(q->db, "PRAGMA page_size", &ps) != CB_OK) return;
     q->page_size = (unsigned)ps;
-    pthread_mutex_init(&q->ck_mu, NULL);
-    pthread_cond_init(&q->ck_cv, NULL);
-    pthread_cond_init(&q->ck_done, NULL);
-    sqlite3_wal_hook(q->db, wal_hook, q);
-    if (pthread_create(&q->ck_th, NULL, ck_main, q) == 0) {
-        q->ck_on = true;
-        return;
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, NULL) != SQLITE_OK ||
+        sqlite3_exec(db, "SELECT count(*) FROM sqlite_schema", NULL, NULL, NULL) != SQLITE_OK) {
+        CB_ERROR(MOD, "checkpointer: open: %s; the writer checkpoints", db ? sqlite3_errmsg(db) : "no memory");
+        sqlite3_close(db);
+    } else {
+        q->ck_db = db;
+        pthread_mutex_init(&q->ck_mu, NULL);
+        pthread_cond_init(&q->ck_cv, NULL);
+        pthread_cond_init(&q->ck_done, NULL);
+        if (pthread_create(&q->ck_th, NULL, ck_main, q) == 0) {
+            q->ck_on = true;
+        } else {
+            CB_ERROR(MOD, "checkpointer: no thread; the writer checkpoints");
+            sqlite3_close(db);
+            q->ck_db = NULL;
+            pthread_mutex_destroy(&q->ck_mu);
+            pthread_cond_destroy(&q->ck_cv);
+            pthread_cond_destroy(&q->ck_done);
+        }
     }
-    CB_ERROR(MOD, "checkpointer: no thread; the writer checkpoints");
-    sqlite3_wal_autocheckpoint(q->db, CK_KICK);
-    pthread_mutex_destroy(&q->ck_mu);
-    pthread_cond_destroy(&q->ck_cv);
-    pthread_cond_destroy(&q->ck_done);
+    sqlite3_wal_hook(q->db, wal_hook, q);   // after ck_on is decided: the hook runs under mu in commits
 }
 
 // A group that found the WAL at CK_CAP, before it takes `mu`: wait for a pass that starts after this
