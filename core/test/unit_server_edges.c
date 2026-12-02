@@ -104,6 +104,7 @@ static void start(void) {
     o.head_ms = 300;
     o.ws_idle_ms = 2500;
     o.ws_ping_ms = 1500;
+    o.stall_ms = 1500;
     o.max_conns = 6;
     g_ctx.server = cb_server_new(&g_ctx, &o);
     T_EQ_INT(cb_server_listen(g_ctx.server, "127.0.0.1", 0, &g_port), CB_OK);
@@ -305,17 +306,9 @@ static int close_code(int fd) {
     return code;
 }
 
-// A client sends 3 * CB_WS_MAX_QUEUED bytes worth of PONGs owed, as PINGs (125-byte payloads), without reading
-// a byte, then reads what the server sent: the server must have answered some PINGs and then closed
-// (1008), long before it owed all of them. Without the cap on PONGs it answers every one and
-// never closes (and its queue grew by the whole flood).
-static void ping_flood_is_dropped(void) {
-    int fd = tc_ws_open(g_port, "/ws", NULL);
-    T_CHECK(fd >= 0);
-    int small = 4096;
-    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof small);
-    const size_t pong_bytes = 2 + 125;   // what each PING owes
-    const size_t pings = 3 * CB_WS_MAX_QUEUED / pong_bytes;
+// Sends PINGs on a WebSocket, without reading a byte, until `pings` have gone or the server stops
+// taking them (it queued its CLOSE and no longer reads). Returns how many were sent.
+static size_t send_pings_unread(int fd, size_t pings) {
     uint8_t payload[125];
     memset(payload, 'p', sizeof payload);
     uint8_t mask[4] = { 1, 2, 3, 4 };
@@ -349,6 +342,21 @@ static void ping_flood_is_dropped(void) {
         usleep(200);   // a rate, not a synchronisation: the server reads about as fast as this sends (a backlog past one message is 1009)
     }
     free(batch);
+    return sent;
+}
+
+// A client sends 3 * CB_WS_MAX_QUEUED bytes worth of PONGs owed, as PINGs (125-byte payloads), without reading
+// a byte, then reads what the server sent: the server must have answered some PINGs and then closed
+// (1008), long before it owed all of them. Without the cap on PONGs it answers every one and
+// never closes (and its queue grew by the whole flood).
+static void ping_flood_is_dropped(void) {
+    int fd = tc_ws_open(g_port, "/ws", NULL);
+    T_CHECK(fd >= 0);
+    int small = 4096;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof small);
+    const size_t pong_bytes = 2 + 125;   // what each PING owes
+    const size_t pings = 3 * CB_WS_MAX_QUEUED / pong_bytes;
+    const size_t sent = send_pings_unread(fd, pings);
     // Read it all: PONGs, then (with the cap) the CLOSE.
     cb_buf in;
     cb_buf_init(&in);
@@ -379,6 +387,74 @@ static void ping_flood_is_dropped(void) {
     T_CHECK(pongs < pings);
     T_CHECK(sent < pings || code == 1008);
     cb_buf_free(&in);
+    close(fd);
+}
+
+// A peer that stops reading while the server owes it bytes is closed after stall_ms, whatever the
+// state: here a WebSocket whose CLOSE (1008, the outbound cap) is queued and never read. The socket
+// is not read at all after the flood, so only the stall close can free it.
+static void ws_that_never_reads_its_close_is_dropped(void) {
+    const long open0 = atomic_load(&g_ctx.stats.ws_conns);
+    int fd = tc_ws_open(g_port, "/ws", NULL);
+    T_CHECK(fd >= 0);
+    int small = 4096;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof small);
+    size_t sent = send_pings_unread(fd, 3 * CB_WS_MAX_QUEUED / (2 + 125));
+    T_CHECK(sent > 0);
+    int64_t t0 = cb_mono_ms();
+    while (atomic_load(&g_ctx.stats.ws_conns) > open0 && cb_mono_ms() - t0 < 6000) usleep(10000);
+    printf("stalled websocket: gone after %lld ms\n", (long long)(cb_mono_ms() - t0));
+    T_CHECK(atomic_load(&g_ctx.stats.ws_conns) <= open0);
+    close(fd);
+}
+
+// An HTTP client that asks for a 4 MiB answer and never reads it: closed after stall_ms.
+static void http_client_that_never_reads_is_dropped(void) {
+    const long open0 = atomic_load(&g_ctx.stats.http_conns);
+    int fd = tc_connect(g_port);
+    int small = 4096;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof small);
+    const char *rq = "GET /big HTTP/1.1\r\nHost: x\r\n\r\n";
+    T_CHECK(write(fd, rq, strlen(rq)) == (ssize_t)strlen(rq));
+    int64_t t0 = cb_mono_ms();
+    while (atomic_load(&g_ctx.stats.http_conns) <= open0 && cb_mono_ms() - t0 < 2000) usleep(1000);   // accepted
+    T_CHECK(atomic_load(&g_ctx.stats.http_conns) > open0);
+    t0 = cb_mono_ms();
+    while (atomic_load(&g_ctx.stats.http_conns) > open0 && cb_mono_ms() - t0 < 6000) usleep(10000);
+    printf("stalled http: gone after %lld ms\n", (long long)(cb_mono_ms() - t0));
+    T_CHECK(atomic_load(&g_ctx.stats.http_conns) <= open0);
+    close(fd);
+}
+
+// A slow reader that takes some every stall_ms / 3, for longer than stall_ms several times over, is
+// not closed and gets the whole body.
+static void slow_reader_is_not_dropped(void) {
+    int fd = tc_connect(g_port);
+    int small = 4096;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof small);
+    const char *rq = "GET /big HTTP/1.1\r\nHost: x\r\n\r\n";
+    T_CHECK(write(fd, rq, strlen(rq)) == (ssize_t)strlen(rq));
+    const size_t body = 4u << 20;
+    size_t total = 0;
+    bool closed = false;
+    int64_t t0 = cb_mono_ms();
+    static char b[65536];
+    while (total < body && !closed && cb_mono_ms() - t0 < 20000) {
+        usleep(500000);   // stall_ms / 3
+        size_t got = 0;
+        while (got < (512u << 10)) {
+            struct pollfd p = { fd, POLLIN, 0 };
+            if (poll(&p, 1, 50) <= 0) break;
+            ssize_t n = recv(fd, b, sizeof b, 0);
+            if (n <= 0) { closed = true; break; }
+            got += (size_t)n;
+        }
+        total += got;
+    }
+    const int64_t took = cb_mono_ms() - t0;
+    printf("slow reader: %zu bytes in %lld ms\n", total, (long long)took);
+    T_CHECK(took > 2 * 1500);   // it did last past stall_ms, more than once
+    T_CHECK(total >= body);     // the head and the whole body
     close(fd);
 }
 
@@ -592,6 +668,9 @@ int main(void) {
     T_RUN(a_late_sweep_pings_before_it_closes);
     T_RUN(one_connection_too_many);
     T_RUN(websocket_rules);
+    T_RUN(ws_that_never_reads_its_close_is_dropped);
+    T_RUN(http_client_that_never_reads_is_dropped);
+    T_RUN(slow_reader_is_not_dropped);
     T_RUN(no_connection_no_sweep);
     T_RUN(drain_closes_sockets);
     return T_DONE();

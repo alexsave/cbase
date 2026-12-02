@@ -49,6 +49,7 @@ struct cb_ws {
     cb_http_res res;
     size_t req_len;      // bytes of `in` the current request occupies
     int64_t last_active;
+    int64_t last_sent;   // the last time bytes left (a send took some), or the last sweep that found nothing owed: the stall clock
     int64_t started;     // first byte of the current request, 0 when none
     char peer[64];
     // WebSocket
@@ -158,6 +159,7 @@ void cb_server_opts_default(cb_server_opts *o) {
     o->idle_ms = 60000;
     o->head_ms = 15000;
     o->ws_idle_ms = 120000;
+    o->stall_ms = 30000;
     o->ws_ping_ms = 30000;
     o->max_conns = 16384;
     o->backlog = 512;
@@ -278,6 +280,7 @@ static bool flush_now(conn *c) {
             return false;
         }
         cb_buf_consume(&c->out, (size_t)w);
+        if (w > 0) c->last_sent = cb_loop_now(loop_of(c));
     }
     return written(c);
 }
@@ -319,7 +322,10 @@ static void sent(cb_loop *l, void *ud, long res) {
         if (!c->dead && !c->buried) conn_close(c);
         return;
     }
-    if (res > 0) cb_buf_consume(&c->wbuf, (size_t)res);
+    if (res > 0) {
+        cb_buf_consume(&c->wbuf, (size_t)res);
+        c->last_sent = cb_loop_now(l);
+    }
     if (c->wbuf.len) {
         if (c->out.len) cb_buf_append(&c->wbuf, c->out.p, c->out.len);
         buf_give(c->srv, &c->out);
@@ -991,7 +997,7 @@ static void on_accept(cb_loop *l, int lfd, int ev, void *ud) {
         c->id = ++s->next_id;
         c->msg_op = -1;
         c->file_fd = -1;
-        c->last_active = cb_loop_now(l);
+        c->last_active = c->last_sent = cb_loop_now(l);
         cb_buf_init(&c->in);
         cb_buf_init(&c->out);
         cb_buf_init(&c->wbuf);
@@ -1045,7 +1051,25 @@ static void sweep(cb_loop *l, void *ud) {
     }
     for (conn *c = s->all, *next; c; c = next) {
         next = c->next;
-        if (c->state == C_BUSY || c->dead) continue;
+        if (c->dead) continue;
+        // A PEER THAT DOES NOT READ, in one place for every state: a connection that owes bytes
+        // (queued, in flight, or a file body still to read) and has had none taken for stall_ms is
+        // closed. This covers a WebSocket whose CLOSE is queued behind an outbound cap (it no
+        // longer reads, and cb_ws_close does nothing twice), a WebSocket that is open but not
+        // reading, and an HTTP client that asked for a response and never reads it (the idle close
+        // below waits for nothing owed). A connection that owes nothing keeps its clock at now, so
+        // the clock starts when the debt does (to a sweep of it); a handler running (C_BUSY) owes
+        // nothing yet, and its time does not count.
+        if (!(c->out.len || c->wbuf.len || c->sending || c->file_fd >= 0) || c->state == C_BUSY) {
+            c->last_sent = now;
+        } else if (now - c->last_sent > s->o.stall_ms) {
+            CB_WARN("net", "conn %llu: the peer has read nothing for %lld ms and %zu bytes are owed: closing it",
+                    (unsigned long long)c->id, (long long)(now - c->last_sent),
+                    c->out.len + c->wbuf.len + (size_t)c->file_left);
+            conn_close(c);
+            continue;
+        }
+        if (c->state == C_BUSY) continue;
         if (c->state == C_WS) {
             // Liveness is the WebSocket's own: a PING to a peer that has said nothing for
             // ws_ping_ms (a browser answers with a PONG by itself), and the close of one
