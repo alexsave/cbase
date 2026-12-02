@@ -29,12 +29,19 @@
 #define CB_AUTH_HTTP_H
 
 #include "ctx.h"
+#include "net/http.h"
 #include "store/store.h"
 
 #include <stddef.h>
 
 // The routes above, added to ctx->router (handler.c registers them before the app's).
 int cb_auth_routes(cb_ctx *ctx);
+
+// A store or server failure answered as the platform's routes do (net/refuse.h): a request that would wait on
+// the loop runs again on the pool (res->to_pool), a store throttled past its backoff is 503 BUSY, no store 503,
+// and anything else 500, logged. For the other modules' routes (oauth/oauth_http.h); never 401: a check that
+// could not run must not sign a client out.
+void cb_auth_http_failed(cb_http_res *res, int rc);
 
 // The email `name` (n bytes, after cb_name_case) derives under `domain` into out, NUL-terminated:
 // its length, or -1 when domain is NULL or empty or the address does not fit.
