@@ -14,9 +14,10 @@ The first one is `us-east-3`.
    The gateway holds 3 rules, so the plan is 22, 80 and 443; staging reaches cbase through Caddy on 443, not its own 8080.
 7. Plug in power (and Ethernet, when there is a port for it), leave the lid open, and reboot once to prove it comes back: `sudo reboot`, then `ssh us-east-3` from another tailnet machine.
 
-## State (2026-11-26)
+## State (2026-12-02)
 
 `us-east-3` is a MacBook Pro 13" M1 (2020, `MacBookPro17,1`) on macOS 26.2, on Wi-Fi.
+No command runs as root without the user's password.
 
 ## What mac_setup.sh does, and why
 
@@ -58,8 +59,9 @@ Long jobs (a Claude Code session, a build) run inside tmux, so a dropped connect
 Claude Code's login is in the login keychain, so it works over SSH once automatic login has unlocked it at boot.
 Heavy load heats a closed laptop: leave the lid open.
 
-Root for routine fixes: `/etc/sudoers.d/cbase-mac` (from `mac_sudoers`) lets the user run a short list without a password, so a session opened from the phone can restart Tailscale, batt or the watchdog (`sudo launchctl kickstart -k system/<label>`), list macOS updates and install all that are available (`sudo softwareupdate -i -a`), reboot, and read the pf rules and sshd's settings.
-Anything else as root still takes the password, over SSH.
+Root work is done with `sudo` and the user's password, typed in a real terminal (`ssh us-east-3`, or Terminal on the Mac).
+That covers restarting tailscaled, batt or the watchdog (`sudo launchctl kickstart -k system/<label>`), `sudo softwareupdate -l` and `sudo softwareupdate -i -a`, `sudo reboot`, reading the pf rules or `sudo /usr/sbin/sshd -T`, and removing `/etc/cbase-mac/wifi-mac`.
+A session opened from the phone cannot do any of it.
 
 ## The front door
 
