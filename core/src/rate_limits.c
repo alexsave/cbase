@@ -3,6 +3,7 @@
 
 #include "cbase/provider.h"
 #include "config.h"
+#include "net/trusted_proxy.h"
 #include "net/viewer_addr.h"
 
 #include "util/str.h"
@@ -11,6 +12,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include "fnv.h"
 
 #define MIN_MS (60LL * 1000)
@@ -128,20 +130,55 @@ static bool canonical(const char *host, char *out, size_t cap) {
     return true;
 }
 
-static void address_key(const char *in, char *out, size_t cap) {
-    char a[128];
-    if (cb_strlcpy(a, in, sizeof a) >= sizeof a) { cb_strlcpy(out, in, cap); return; }
-    if (canonical(a, out, cap)) return;            // no port
-    char *host = a;
+// "[v6]:port" -> "v6", "v4:port" -> "v4", "v6:port" -> "v6" (the last colon splits it), in place. Text with
+// no port is not passed here: the caller tries the whole text first.
+static void strip_port(char *host) {
     if (*host == '[') {                            // [v6]:port
-        host++;
+        memmove(host, host + 1, strlen(host));
         char *close = strchr(host, ']');
         if (close) *close = 0;
     } else {
         char *colon = strrchr(host, ':');          // v4:port, or v6:port
         if (colon) *colon = 0;
     }
-    if (!canonical(host, out, cap)) cb_strlcpy(out, in, cap);
+}
+
+static void address_key(const char *in, char *out, size_t cap) {
+    char a[128];
+    if (cb_strlcpy(a, in, sizeof a) >= sizeof a) { cb_strlcpy(out, in, cap); return; }
+    if (canonical(a, out, cap)) return;            // no port
+    strip_port(a);
+    if (!canonical(a, out, cap)) cb_strlcpy(out, in, cap);
+}
+
+// The socket peer as a bare address, for the trusted proxy list: the bare text the server writes, or
+// the strict "ip:port" (net/viewer_addr.h) a test may give. false when it is neither.
+static bool peer_host(const char *peer, char *host, size_t cap) {
+    struct in_addr v4;
+    struct in6_addr v6;
+    if (cb_strlcpy(host, peer, cap) >= cap) return false;
+    if (inet_pton(AF_INET, host, &v4) == 1 || inet_pton(AF_INET6, host, &v6) == 1) return true;
+    return cb_viewer_addr_parse(peer, host, cap);
+}
+
+// Every line of header `name`, joined with ", " (RFC 9110: repeated lines are one list), so a client's
+// first line cannot hide the trusted proxy's later one. NULL when there is none or it does not fit.
+static const char *joined_header(const cb_http_req *req, const char *name, char *buf, size_t cap) {
+    size_t n = 0;
+    bool any = false;
+    for (int i = 0; i < req->n_headers; i++) {
+        if (strcasecmp(req->headers[i].name, name) != 0) continue;
+        const char *v = req->headers[i].value;
+        size_t vn = strlen(v);
+        if (n + (any ? 2 : 0) + vn + 1 > cap) return NULL;
+        if (any) { buf[n++] = ','; buf[n++] = ' '; }
+        memcpy(buf + n, v, vn);
+        n += vn;
+        any = true;
+    }
+    if (!any) return NULL;
+    buf[n] = 0;
+    return buf;
 }
 
 void cb_viewer_key(const cb_ctx *ctx, const cb_http_req *req, char *out, size_t cap) {
@@ -151,7 +188,8 @@ void cb_viewer_key(const cb_ctx *ctx, const cb_http_req *req, char *out, size_t 
     // under the process ingress, the request must carry the origin secret (with
     // no secret set anyone can send the header). Either way the one strict
     // parser reads it (net/viewer_addr.h), so a header that is not "ip:port" is
-    // no key and the socket's peer stands. X-Forwarded-For is never read.
+    // no key and the socket's peer stands. Forwarded and X-Forwarded-For are read
+    // only from a configured trusted proxy (below), never from any other peer.
     const char *h = NULL;
     if (ctx->prov && ctx->prov->viewer_header) h = cb_http_header_get(req, ctx->prov->viewer_header);
     else if (ctx->cfg && ctx->cfg->origin_secret[0] &&
@@ -163,5 +201,17 @@ void cb_viewer_key(const cb_ctx *ctx, const cb_http_req *req, char *out, size_t 
         return;
     }
     const char *v = req->peer;
+    // Behind a proxy the operator runs (config.h CBASE_TRUSTED_PROXIES): when the socket's peer is in
+    // the list, the Forwarded or X-Forwarded-For chain it sent names the client (net/trusted_proxy.h).
+    // A peer not in the list, or an empty list, never has either header read.
+    if (v && *v && ctx->cfg && ctx->cfg->trusted_proxies.n > 0) {
+        char host[64], fwd[2048], xff[2048], client[64];
+        if (peer_host(v, host, sizeof host) && cb_proxy_list_has(&ctx->cfg->trusted_proxies, host) &&
+            cb_forwarded_client(joined_header(req, "Forwarded", fwd, sizeof fwd), joined_header(req, "X-Forwarded-For", xff, sizeof xff),
+                                &ctx->cfg->trusted_proxies, client, sizeof client)) {
+            address_key(client, out, cap);
+            return;
+        }
+    }
     if (v && *v) address_key(v, out, cap);
 }
