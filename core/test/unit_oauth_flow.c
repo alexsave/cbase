@@ -892,6 +892,32 @@ static void refresh_rotation_and_mismatches(void) {
     teardown();
 }
 
+// A client that is used never expires: the consent, a code exchange and a refresh each move its retention on.
+// The times are the consent's C, the exchange's C+50 s and a refresh's: the first refresh comes after C + keep (so only
+// the exchange's touch keeps the client), the second after the exchange's retention ended (so only the first refresh's does).
+static void a_used_client_is_kept(void) {
+    setup();
+    flow fl;
+    fresh(&fl, "none", REDIRECT);
+    authz_args a = args_for(fl.client_id);
+    T_CHECK(get_code(&fl, &a, "alice"));
+    const int64_t consent = g_now;
+    g_now += 50000;
+    T_EQ_INT(exchange(&fl, VERIFIER, REDIRECT, NULL), 200);
+    g_now = consent + CB_OAUTH_CLIENT_KEEP_MS + 10000;
+    T_EQ_INT(refresh_with(fl.refresh, fl.client_id, NULL, NULL), 200);
+    member("refresh_token", fl.refresh, sizeof fl.refresh);
+    g_now = consent + CB_OAUTH_CLIENT_KEEP_MS + 100000;
+    T_EQ_INT(refresh_with(fl.refresh, fl.client_id, NULL, NULL), 200);
+    // Unused for the whole retention, the client is gone.
+    g_now += CB_OAUTH_CLIENT_KEEP_MS + 1000;
+    member("refresh_token", fl.refresh, sizeof fl.refresh);
+    char v[128];
+    T_EQ_INT(refresh_with(fl.refresh, fl.client_id, NULL, NULL), 401);
+    T_EQ_STR(member("error", v, sizeof v), "invalid_client");
+    teardown();
+}
+
 // A client registered with no refresh_token grant cannot use it.
 static void refresh_needs_the_grant(void) {
     setup();
@@ -1350,6 +1376,7 @@ int main(void) {
     T_RUN(plain_never_works);
     T_RUN(refresh_rotation_and_mismatches);
     T_RUN(refresh_needs_the_grant);
+    T_RUN(a_used_client_is_kept);
     T_RUN(scopes_are_checked_by_the_route);
     T_RUN(csrf_is_required_and_bound);
     T_RUN(login_failures_look_alike);

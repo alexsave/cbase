@@ -22,7 +22,7 @@
 #include <stdint.h>
 
 // How long a registered client is kept unused (store.h cb_oauth_client_row expires_at): every use
-// moves it on (oauth_client_touch, by /authorize and /token).
+// moves it on (oauth_client_touch, at consent and at /token after a code exchange or a refresh).
 #define CB_OAUTH_CLIENT_KEEP_MS (30LL * 24 * 3600 * 1000)
 
 // The issuer into out. false when the public URL is empty or does not fit.
