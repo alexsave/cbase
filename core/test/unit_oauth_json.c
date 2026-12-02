@@ -248,6 +248,12 @@ static void register_members(void) {
     REFUSES("{\"redirect_uris\":[\"a\"],\"client_name\":\"a\xed\xa0\x80" "b\"}", META);      // a surrogate
     REFUSES("{\"redirect_uris\":[\"a\"],\"client_name\":\"a\xf4\x90\x80\x80\"}", META);      // past U+10FFFF
     REFUSES("{\"redirect_uris\":[\"a\"],\"client_name\":\"a\xe3\x81\"}", META);              // cut short
+    REFUSES("{\"redirect_uris\":[\"a\"],\"client_name\":\"a\xc3\x28\"}", META);              // a lead byte, then no continuation
+    REFUSES("{\"redirect_uris\":[\"a\"],\"client_name\":\"a\xe3\x41\x82\"}", META);
+    REFUSES("{\"redirect_uris\":[\"a\"],\"client_name\":\"a\xe0\x80\x80\"}", META);          // overlong, three bytes
+    REFUSES("{\"redirect_uris\":[\"a\"],\"client_name\":\"a\xf0\x80\x80\x80\"}", META);      // overlong, four bytes
+    REFUSES("{\"redirect_uris\":[\"a\"],\"client_name\":\"a\xf5\x80\x80\x80\"}", META);      // a lead past U+10FFFF
+    REFUSES("{\"redirect_uris\":[\"a\"],\"client_name\":\"a\xc1\xbf\"}", META);
     REFUSES("{\"redirect_uris\":[\"a\"],\"scope\":7}", META);
     REFUSES("{\"redirect_uris\":[\"a\"],\"scope\":\"a\\nb\"}", META);
     REFUSES("{\"redirect_uris\":[\"a\"],\"token_endpoint_auth_method\":\"private_key_jwt\"}", META);
