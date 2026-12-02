@@ -1,0 +1,410 @@
+# OAuth 2.1 authorization server on cbase
+
+Status: built and tested end to end, on the server (unit tests, a smoke over a real socket and a real database) and against the official MCP TypeScript SDK's client (section 10).
+It has run against the SDK's client and not against Claude's own connector: that needs a public HTTPS host, and the steps for it are in [RUNBOOK.md](../RUNBOOK.md), "Running an MCP server with OAuth on your own machine".
+The plan it was built from, with the spec research, is [docs/history/OAUTH_PLAN.md](history/OAUTH_PLAN.md).
+
+## 1. What it is
+
+cbase is an OAuth 2.1 authorization server for the app that links it.
+An MCP client (Claude's custom connectors first) registers itself, sends the person to a login page and a consent page, gets tokens, and calls the app's protected route (`/mcp` by default) with them.
+The people are the accounts the platform already has: a username and a password, the same rules, rate limits and lockout as `/v1/auth/signin`.
+An app turns it on with `cb_app.oauth_server = true` and protects a route with one call, `cb_oauth_require` (section 4).
+
+The pieces:
+
+| Piece | Where |
+|---|---|
+| The routes, the protect helper, discovery, registration | `core/src/oauth/oauth_http.c` (`cb_oauth_routes`, `cb_oauth_require`), `core/src/oauth/oauth.h` |
+| `GET` and `POST /authorize` (validation, login, consent, the code) | `core/src/oauth/oauth_authorize.c` |
+| The pages (login, consent, error) and their headers | `core/src/oauth/oauth_pages.c` |
+| `POST /token` and `POST /revoke`, client authentication | `core/src/oauth/oauth_token.c` |
+| The pure parts: PKCE, redirect URIs, form and query parsing | `core/src/oauth/pkce.c`, `redirect.c`, `form.c` |
+| The signed form tokens, the issuer, the resource, scopes, client lookup | `core/src/oauth/oauth.c` |
+| The OAuth sessions (grants, `o1.` refresh tokens, revocation) | `core/src/auth/auth.c` (`cb_auth_oauth_begin`, `cb_auth_oauth_refresh`, `cb_auth_oauth_revoke_token`) |
+| The access token, versions 1 and 2 | `core/src/auth/jwt.c` |
+| The OAuth JSON (metadata, registration, token and error bodies) | `core/src/core_json.c`, the OAuth section |
+| The rows | `core/src/store/store.h` (`cb_oauth_*_row`), `providers/local/sql/schema.sql`, `core/src/store/rows_auth.c` |
+| The settings | `core/src/config.c` (`CBASE_OAUTH_*`, `CBASE_TRUSTED_PROXIES`) |
+| The viewer address behind a proxy | `core/src/net/trusted_proxy.c`, `core/src/rate_limits.c` (`cb_viewer_key`) |
+| The example app | `example/mcp_todo/` |
+| The tests | `core/test/unit_oauth*.c`, `core/test/unit_trusted_proxy.c`, the OAuth cases of `unit_auth.c`, `unit_jwt.c` and `core/test/conformance/auth.c`, `example/mcp_todo/test/smoke_mcp_todo.c` |
+| The fuzz targets | `core/fuzz/fz_oauth_authorize.c`, `fz_oauth_form.c`, `fz_oauth_register.c`, `fz_forwarded.c` |
+
+## 2. The flow end to end
+
+The numbers below are one client's walk, from the first call to a revoked token.
+`<issuer>` is `CBASE_PUBLIC_URL`, for example `https://mcp.example.com`.
+Every URL and header here was produced by the example app (`example/mcp_todo`) over a real socket.
+
+1. The client calls the protected route before it holds a token.
+
+    ```
+    POST <issuer>/mcp
+    ```
+
+    The answer is `401`, with
+
+    ```
+    WWW-Authenticate: Bearer resource_metadata="<issuer>/.well-known/oauth-protected-resource/mcp", scope="mcp"
+    ```
+
+2. The client reads that URL: `GET <issuer>/.well-known/oauth-protected-resource/mcp` (the form at the bare path, `/.well-known/oauth-protected-resource`, answers the same).
+
+    ```
+    {"resource":"<issuer>/mcp","authorization_servers":["<issuer>"],"scopes_supported":["mcp"],"bearer_methods_supported":["header"]}
+    ```
+
+3. The client reads the server's own document, `GET <issuer>/.well-known/oauth-authorization-server`: the `issuer`, `authorization_endpoint`, `token_endpoint`, `registration_endpoint` and `revocation_endpoint` (each `<issuer>/authorize`, `/token`, `/register`, `/revoke`), `code_challenge_methods_supported ["S256"]`, `token_endpoint_auth_methods_supported ["none","client_secret_post","client_secret_basic"]`, `scopes_supported ["mcp","offline_access"]` and `authorization_response_iss_parameter_supported true`.
+
+4. The client registers: `POST <issuer>/register`, `Content-Type: application/json`.
+
+    ```
+    {"client_name":"Demo","redirect_uris":["http://127.0.0.1:53119/callback"],"token_endpoint_auth_method":"none"}
+    ```
+
+    The answer is `201` with the client's `client_id` (`c_` and 22 characters), the name, the redirect URIs, `token_endpoint_auth_method`, `application_type` (`web` when the request named none) and, for `client_secret_post` and `client_secret_basic`, a `client_secret` shown that once.
+
+5. The client keeps a random `code_verifier` and sends the person's browser to
+
+    ```
+    GET <issuer>/authorize?response_type=code&client_id=<id>&redirect_uri=<uri>&code_challenge=<S256 of the verifier>&code_challenge_method=S256&resource=<issuer>/mcp&scope=mcp&state=<state>
+    ```
+
+    The answer is the login page (`200`, HTML), a form with the request's fields as hidden inputs and a signed `csrf` token.
+
+6. The person types a username and a password, and the browser posts the form: `POST <issuer>/authorize`, `Content-Type: application/x-www-form-urlencoded`, with `step=login`.
+   A right password answers the consent page (`200`), naming the client, the host the browser is sent back to and what the access is.
+   A wrong one answers the login page again with `401`.
+
+7. The person presses Allow, and the browser posts `step=consent`, `decision=allow`, the hidden fields and the consent page's `csrf` and `user`.
+   The answer is `302`:
+
+    ```
+    Location: <redirect_uri>?code=<code>&state=<state>&iss=<issuer>
+    ```
+
+   The code is 43 characters, used once, and valid for `CBASE_OAUTH_CODE_TTL_S` seconds (60).
+   Deny answers the same redirect with `error=access_denied`.
+
+8. The client exchanges the code: `POST <issuer>/token`, `Content-Type: application/x-www-form-urlencoded`.
+
+    ```
+    grant_type=authorization_code&code=<code>&redirect_uri=<uri>&client_id=<id>&code_verifier=<verifier>&resource=<issuer>/mcp
+    ```
+
+    The answer is `200`:
+
+    ```
+    {"access_token":"...","token_type":"Bearer","expires_in":3600,"refresh_token":"o1....","scope":"mcp"}
+    ```
+
+9. The client calls the route with `Authorization: Bearer <access_token>` and `cb_oauth_require` lets it through.
+
+10. At the end of `expires_in` the client refreshes: `POST <issuer>/token` with `grant_type=refresh_token&refresh_token=<o1. token>&client_id=<id>`.
+    The answer has the same shape, with a new pair; the old refresh token is spent.
+
+11. To end the access the client revokes: `POST <issuer>/revoke` with `token=<access or refresh token>&client_id=<id>`.
+    The answer is `200` with an empty body.
+    The access token then gets `401 invalid_token` at the route, and the refresh token gets `invalid_grant` at `/token`.
+
+## 3. Each endpoint
+
+Every answer of these routes carries `Cache-Control: no-store`.
+The three form-bodied routes read `application/x-www-form-urlencoded` only.
+
+### 3.1 Discovery
+
+| Method and path | Answer |
+|---|---|
+| `GET /.well-known/oauth-protected-resource` and `GET /.well-known/oauth-protected-resource<CBASE_OAUTH_RESOURCE_PATH>` | RFC 9728 document: `resource`, `authorization_servers` (the issuer), `scopes_supported` (`CBASE_OAUTH_SCOPES`), `bearer_methods_supported ["header"]` |
+| `GET /.well-known/oauth-authorization-server` | RFC 8414 document (section 2, step 3); `offline_access` is listed here only |
+
+Both are `200` with `Content-Type: application/json` and `Access-Control-Allow-Origin: *`.
+`503` when `CBASE_PUBLIC_URL` is empty or unusable.
+
+### 3.2 `POST /register` (RFC 7591)
+
+- Input: `Content-Type: application/json`, a body of at most 4096 bytes, a JSON object.
+  `redirect_uris` is required (1 to 5 strings of at most 255 bytes).
+  Optional: `client_name` (at most 100 bytes), `token_endpoint_auth_method` (`none`, `client_secret_post`, `client_secret_basic`; absent means `none`), `grant_types` (from `authorization_code` and `refresh_token`), `response_types` (`["code"]`), `application_type` (`web` or `native`), `scope` (at most 256 bytes).
+  Other members are ignored; a known member given twice is refused.
+- Every redirect URI must be registerable under `CBASE_OAUTH_REDIRECT_ALLOW`.
+- Output: `201` with the RFC 7591 document: `client_id`, `client_id_issued_at` (seconds), the `client_secret` for a confidential client (and `client_secret_expires_at 0`), `client_name`, `redirect_uris`, `grant_types`, `response_types`, `token_endpoint_auth_method`, `application_type`.
+- Errors: `400 {"error":"invalid_client_metadata"}` (the content type, the document), `400 {"error":"invalid_redirect_uri"}` (the list, or a URI the allow list refuses), `429 {"error":"temporarily_unavailable"}` with `Retry-After` past `CBASE_OAUTH_REGISTER_BURST` registrations an hour from one address, `503` and `500` for the store's failures.
+
+### 3.3 `GET /authorize`
+
+Query: `response_type=code`, `client_id`, `redirect_uri`, `code_challenge` (43 base64url characters), `code_challenge_method=S256`, and optionally `scope`, `resource`, `state`.
+The checks run in this order, and the order is the rule:
+
+1. The `client_id` names a registered client, else an error page (`400`, "This link does not work").
+2. The `redirect_uri` is byte-equal to one the client registered, else the same page.
+   Until both hold, nothing redirects.
+3. From here every refusal is a `302` to the redirect URI with `error`, `error_description`, `state` (when sent) and `iss`: `unsupported_response_type`, `invalid_request` (a method other than `S256`, a bad challenge, a `state` that is not printable ASCII), `invalid_scope` (a token the server does not grant; `offline_access` is dropped), `invalid_target` (a `resource` that is not this server's).
+4. A request that holds up answers the login page, `200`.
+
+A scope left out means every scope the server grants.
+A `resource` left out means this server's resource.
+`503` when the store or the account module is unavailable, as a page.
+
+### 3.4 `POST /authorize`
+
+Body: the form of the login or the consent page, up to 8192 bytes.
+The same checks as the GET run first on the hidden fields, because they come back untrusted.
+Then the address's login bucket (20 per 5 minutes) and the step:
+
+| `step` | What it does | Answers |
+|---|---|---|
+| `login` | Checks the login `csrf`, takes the sign-in buckets, checks the password | `200` consent page; `401` login page "Wrong username or password"; `429` "Too many attempts, try again later" with `Retry-After`; `403` page "Please try again" for a bad or expired `csrf` |
+| `signup` (only with `CBASE_OAUTH_ALLOW_SIGNUP=1`) | Makes the account, then the consent page | as `login`, plus `409` "That username is taken" and `400` for a weak password or a bad name |
+| `consent` | Checks the consent `csrf` and its `user`; `decision=allow` stores a code and redirects, `decision=deny` redirects with `access_denied` | `302`; `403` page for a bad `csrf`; `400` for any other decision |
+
+Any other step is `400`; a body that is not a form is `415`.
+The pages carry `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Pragma: no-cache`.
+
+### 3.5 `POST /token`
+
+Body: a form of at most 4096 bytes.
+The address's bucket (120 per 5 minutes) is taken first; past it the answer is `429 temporarily_unavailable` with `Retry-After`.
+The answers carry `Cache-Control: no-store`, `Pragma: no-cache` and `Access-Control-Allow-Origin: *`.
+
+Client authentication: a client registered with `none` is known by its `client_id` (PKCE is the proof).
+A confidential client sends its secret as HTTP Basic or as `client_secret`; either is accepted for either registered method.
+A failure is `401 invalid_client`, with `WWW-Authenticate: Basic realm="oauth"` when Basic was used.
+
+`grant_type=authorization_code`: `code`, `redirect_uri`, `code_verifier` (43 to 128 characters of `A-Za-z0-9-._~`), and optionally `resource`.
+The code is taken atomically, so it is spent whatever happens next.
+The checks, each `400 invalid_grant` unless said: the code exists, was not used, is not past its life, was issued to this client, to this `redirect_uri`, and the verifier matches the S256 challenge; a `resource` that is not this server's is `invalid_target`; missing fields are `invalid_request`.
+A second use of a code revokes the session its first use made and is logged as a warning.
+
+`grant_type=refresh_token`: `refresh_token` (the `o1.` token), optionally `resource` and `scope`.
+A refresh may narrow the scope and never widen it (`invalid_scope`), and a `resource` other than the grant's is `invalid_target`.
+A dead or reused token is `invalid_grant`; a client that did not register for the grant is `unauthorized_client`.
+
+Other errors: `unsupported_grant_type`, `invalid_request` (a missing `grant_type`, a repeated parameter, a bad escape).
+The `200` body is in section 2, step 8.
+
+### 3.6 `POST /revoke` (RFC 7009)
+
+Body: `token` and the client's authentication, as at `/token`; the bucket and the headers are the same.
+An access token or an `o1.` refresh token ends its session.
+An unknown token, a dead one and another client's are answered `200` like a revoked one, so the answer says nothing.
+`token_type_hint` is not read.
+`400 invalid_request` when `token` is missing, `401 invalid_client` for a failed authentication.
+
+### 3.7 `cb_oauth_require`, the protect helper
+
+```c
+bool cb_oauth_require(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res, const char *scope, cb_user *who);
+```
+
+Call it first in the app's own route and go on only when it returns true.
+`scope` is the scopes the route needs, blank-separated, every one required (NULL or "": none); `who` (may be NULL) gets the token's user, with `aud` and `scope`.
+On false the answer is already written in `res`:
+
+| Case | Status and `WWW-Authenticate` (the resource path `/mcp`) |
+|---|---|
+| A first call, before the client holds a token | `401`, `Bearer resource_metadata="<issuer>/.well-known/oauth-protected-resource/mcp", scope="mcp"`, body `unauthorized` |
+| A token that is invalid, expired, revoked, of an ended session, first-party, or for another audience | `401`, `Bearer error="invalid_token", resource_metadata="<issuer>/.well-known/oauth-protected-resource/mcp", scope="mcp"`, body `invalid token` |
+| A valid token that lacks a scope (here the route asked for `mcp extra`) | `403`, `Bearer error="insufficient_scope", scope="mcp extra", resource_metadata="<issuer>/.well-known/oauth-protected-resource/mcp"`, body `insufficient scope` |
+| The check could not run (the store, a busy pool) | `5xx`, or the request runs again on the pool; never `401`, so a failed check never signs a client out |
+| The app did not declare `oauth_server` | `503`, logged as a misconfiguration |
+
+The `error` attribute appears only when a token was presented (RFC 6750 section 3.1).
+The `scope` of a `401` is the route's required scope, so a client learns what to ask for.
+Every answer carries `Cache-Control: no-store`.
+Each string above was read off a running server.
+
+## 4. Settings, and turning it on
+
+An app turns the feature on with one field of its `cb_app`, and protects a route with one call.
+This is a whole app; it compiles and runs as the program `build/cbase` of a product whose Makefile names its `src/` directory (docs/PLATFORM.md section 2).
+
+```c
+#include "cbase/app.h"     // cb_app, cb_route
+#include "net/http.h"      // cb_http_req, cb_http_res, cb_res_text
+#include "oauth/oauth.h"   // cb_oauth_require
+
+static void h_whoami(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
+    cb_user who;
+    if (!cb_oauth_require(ctx, req, res, "mcp", &who)) return;   // it wrote the 401 or 403 itself
+    cb_res_text(res, 200, who.username);
+}
+
+static const cb_route ROUTES[] = {
+    { .method = "GET", .pattern = "/mcp", .flags = CB_ROUTE_POOL, .fn = h_whoami },
+};
+static const cb_route_list ROUTE_LIST = { ROUTES, 1 };
+static const cb_route_list *const ROUTE_LISTS[] = { &ROUTE_LIST };
+
+static const cb_app APP = {
+    .name = "whoami",
+    .routes = ROUTE_LISTS,
+    .n_route_lists = 1,
+    .oauth_server = true,                 // the endpoints of this document
+    .account_domain = "whoami.local",     // accounts are made with the platform's rules
+};
+
+const cb_app *const cb_main_app = &APP;
+```
+
+The OAuth endpoints work whether or not the app sets `auth_routes`: the platform's accounts are all they need.
+`auth_routes` adds `POST /v1/auth/signup`, `signin` and the rest for the app's own clients.
+`example/mcp_todo` is the full version: JSON-RPC in its one JSON file, two tools, and a table of per-person rows.
+
+The server needs `CBASE_PUBLIC_URL` (the issuer) and `CBASE_JWT_SECRET` (at least 32 characters) outside `CBASE_DEV=1`.
+The settings:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `CBASE_PUBLIC_URL` | derived from `CBASE_LISTEN` in dev mode, required otherwise | The issuer, and the host of the resource. Written as the person types it, `https://mcp.example.com`, the origin alone; trailing slashes are dropped |
+| `CBASE_OAUTH_RESOURCE_PATH` | `/mcp` | The protected resource's path on this host. Starts with `/`, a path alone, at most 128 bytes. The resource is the issuer plus this |
+| `CBASE_OAUTH_REDIRECT_ALLOW` | `https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,http://localhost,http://127.0.0.1` | The redirect URIs a client may register, a comma list of prefixes compared on parsed parts (scheme, host, port, path), never as a string. The two loopback entries accept any port. At most 1024 bytes |
+| `CBASE_OAUTH_SCOPES` | `mcp` | The scopes the server grants, space-separated |
+| `CBASE_OAUTH_ALLOW_SIGNUP` | `0` | `1` makes the login page offer "Create account". It needs the app's `account_domain` |
+| `CBASE_OAUTH_CODE_TTL_S` | `60` | An authorization code's life in seconds, 10 to 600 |
+| `CBASE_OAUTH_REGISTER_BURST` | `20` | Client registrations an hour from one address, 1 to 10000 |
+| `CBASE_TRUSTED_PROXIES` | empty | A comma list of IPv4 and IPv6 addresses and CIDRs (at most 16), the reverse proxies in front of `cbase serve` that the operator runs. A request whose socket peer is in the list has its `Forwarded` (`for=`) or `X-Forwarded-For` header read for the client's address, taking the right-most entry that is not itself in the list; any other peer's header is ignored. Empty means no forwarded header is ever believed. A bad entry refuses the start with a sentence naming it |
+
+The address matters because every limit above and the sign-in buckets are per address: behind a proxy, `CBASE_TRUSTED_PROXIES` is what lets each person have an address of their own, and left empty every person shares the proxy's.
+`CBASE_JWT_SECRET` also derives the form-token key (section 7); `CBASE_JWT_TTL` (3600) is the access token's life.
+
+## 5. Storage
+
+Three row families, on both stores, each read by its key alone:
+
+| Family | What | Lives |
+|---|---|---|
+| `oauth_clients` / `OAUTHCLIENT#<client_id>` (sk `CLIENT`) | A registered client: id, the SHA-256 of its secret (empty for a public client), name, redirect URIs, application type, auth method, whether it may refresh, scope, created and expiry times | 30 days unused; the consent step moves the expiry on |
+| `oauth_codes` / `OAUTHCODE#<code hash>` (sk `CODE`) | An authorization code: client, redirect URI, PKCE challenge, resource, scope, user, the session its exchange made, `used`, `valid_until` | `valid_until` is the code's life (60 s); the row is kept 10 minutes longer so a second use is seen |
+| `oauth_grants` / `OAUTHGRANT#<session id>` (sk `GRANT`) | What an OAuth session was issued for: client, resource, scope | The session's end (180 days at most) |
+
+A code is stored as the lowercase hex SHA-256 of its text, and so are a client's secret and a refresh token (`cb_oauth_sha256_hex` is the one place the first two are hashed).
+The code is compared by hash, the secret and the PKCE verifier in constant time.
+Nothing in the rows is a secret in the clear, so the admin console may browse them.
+`oauth_code_take` is atomic: it marks the row used and returns it as it was, so the second of two racing exchanges sees `used`.
+
+Grants are a family of their own, so existing sessions and refresh rows keep their layout and a live table's columns stay as they were.
+SQLite: three tables in `providers/local/sql/schema.sql` (`CREATE IF NOT EXISTS`), `CB_SCHEMA_VERSION` 11; an older database gets them at the next open, and a database newer than the binary is refused.
+DynamoDB: the three item families above in the one table, with `expires_at` as the TTL attribute; `providers/aws/src/aws_json.h` ("THE ITEM LAYOUT") is the owner, and every read is by key, so the table's two indexes are as they were.
+Rows past their time are read as gone, and each table sweeps at its next write.
+A conformance suite (`core/test/conformance/auth.c`: `oauth_client_rows`, `oauth_code_rows`, `oauth_code_double_take`, `oauth_grant_rows`) runs on both stores.
+
+## 6. Tokens
+
+The access token is the platform's fixed binary layout under an HMAC-SHA256, base64url (`core/src/auth/jwt.c` owns it).
+Version 1 is the first-party token: version, user id, session id, `iat`, `exp`, email, username.
+Version 2, the OAuth token, appends `aud_len u8 | aud | scope_len u8 | scope` after the username, under the same MAC.
+The audience is this server's resource and is never empty in a version 2 token; the scope is space-separated.
+Both are bytes `0x21..0x7e` (single spaces inside a scope), at most 255 bytes each.
+
+The audience rule has one owner in each direction:
+- `cb_auth_verify_bearer` and `cb_auth_verify_token` (the platform's first-party routes) refuse a token with a non-empty audience;
+- `cb_auth_verify_oauth_bearer` and `cb_auth_verify_oauth_token`, which `cb_oauth_require` calls, refuse a token with an empty audience, and `cb_oauth_require` then compares the audience with this server's resource.
+
+The tests that hold it are `audience_rule` in `core/test/unit_auth.c` and `require_refuses_what_is_not_a_token_for_this_resource` in `core/test/unit_oauth_http.c`.
+
+A refresh token issued at `/token` is `o1.` and 43 base64url characters, hashed whole.
+`cb_auth_refresh` (behind `/v1/auth/refresh`) takes only the first-party kind (43 characters), and `cb_auth_oauth_refresh` takes only `o1.` tokens, so a token of one kind finds no row in the other (`the_two_kinds_of_refresh_token_never_cross`).
+The refresh at `/token` reads the session's grant for the resource and scope and mints a version 2 token from them.
+Rotation, the 10 second retry grace, reuse detection (the whole session ends) and the 180 day cap are the platform's existing session code; an OAuth session is a session.
+
+Existing tokens keep working: `cb_jwt_verify` accepts versions 1 and 2, and `recorded_v1_token_verifies` in `core/test/unit_jwt.c` checks a token recorded before the change.
+Foolish's, amgi's and every first-party client's tokens are version 1 and are verified as before.
+
+## 7. The threat model
+
+| Threat | Defence | Tests |
+|---|---|---|
+| Open redirect | The client and the redirect URI are judged first, and a miss is an error page, never a redirect. The URI is compared byte for byte against the registered ones. Registration accepts only URIs the allow list holds, compared on parsed parts (`http://localhost.evil.test` and `http://127.0.0.1@evil.test` fail), https or loopback http only, and a fragment or userinfo is refused | `redirect_and_client_are_judged_first` (`unit_oauth_flow.c`), `registerable_refuses`, `equal_exact` (`unit_oauth_redirect.c`), `fz_oauth_authorize`, smoke (3) |
+| Code interception, PKCE downgrade | S256 only, a challenge shape check, a verifier shape check, and a constant-time compare of the hash; `plain` is refused and advertised nowhere | `plain_never_works`, `code_exchange_refusals`, `later_errors_redirect`, `unit_oauth_pkce.c` (the RFC 7636 vector) |
+| Code replay | The code is spent atomically on first use; a second use revokes the session the first made; a code lives 60 seconds and is bound to its client and redirect URI | `replay_revokes_the_session`, `code_exchange_refusals`, `oauth_code_double_take` (conformance), smoke (7) and (13) |
+| CSRF on login and consent | Each form carries a stateless HMAC token (key derived from `CBASE_JWT_SECRET`, domain-separated) bound to the authorization request and, for consent, to the account that just proved its password; checked in constant time; 15 and 5 minutes. The flow keeps its state in these tokens alone, so it sets no cookie for a forged request to ride | `csrf_is_required_and_bound` (`unit_oauth_flow.c`), `form_tokens_*` (`unit_oauth.c`), `fz_oauth_form` |
+| Clickjacking | `X-Frame-Options: DENY` and `frame-ancestors 'none'` on every page | `pages_escape_and_carry_headers`, `fz_oauth_authorize` (the headers on every page) |
+| XSS through the client's name, `state` or any field | One escape function is the only way text enters the markup; the markup is fixed text with one inline style, and the CSP is `default-src 'none'` with `style-src 'unsafe-inline'` | `pages_escape_and_carry_headers` (a name and a state holding `<script>`), `fz_oauth_authorize` |
+| Credential guessing and lockout | The login takes the platform's sign-in buckets (20 per address, 10 per account in 5 minutes) and the account lockout (5 failures, then 30 seconds doubling to 15 minutes), and the address's login bucket (20 per 5 minutes) | `lockout_through_the_form`, `authorize_is_rate_limited`, smoke (15) |
+| User enumeration by answer or timing | A wrong password, an unknown name and a malformed name give the same page byte for byte, and an unknown name costs one bcrypt verify against a dummy hash. The token endpoint spends the same hash and compare for an unknown client id | `login_failures_look_alike`, `client_authentication` |
+| Token audience confusion | A version 2 token names its resource as `aud`; `cb_oauth_require` refuses another audience; one rule with one owner in each direction (section 6) | `audience_rule`, `require_refuses_what_is_not_a_token_for_this_resource` |
+| First-party token used as an OAuth token, and the reverse | The first-party entries refuse any token with an audience, the OAuth entries refuse one without; refresh tokens of the two kinds find no row in the other's entry | `audience_rule`, `the_two_kinds_of_refresh_token_never_cross`, smoke (11) |
+| Open registration abuse | Registration is unauthenticated by design, so it is bounded: a 4 KiB body, at most 5 redirect URIs of at most 255 bytes, allow-listed URIs, unused clients expire in 30 days, and a per-address bucket (`CBASE_OAUTH_REGISTER_BURST`) | `register_refusals`, `register_is_limited_per_address` (`unit_oauth_http.c`), `oauth_client_rows` (conformance), `fz_oauth_register` |
+| Refresh token theft and rotation | A refresh token is stored as its hash and rotates on every use; a spent token presented after the 10 second retry grace ends the whole session; a refusal caused by the ask (wrong client, resource or scope) gives the token back, so a wrong client id cannot burn another client's token; a refresh may narrow a scope and never widen it | `oauth_reuse_past_the_grace_revokes_the_session`, `oauth_refresh_refusals`, `oauth_refusals_give_the_token_back` (`unit_auth.c`), `refresh_rotation_and_mismatches`, smoke (9) |
+| Log leakage | Log lines carry client ids and outcomes, never a code, a verifier, a token, a password or the redirect URI's query | `logs_hold_no_secrets` |
+| Edge caching of a secret | Every answer of every OAuth route is `Cache-Control: no-store`; the edge's cache key is the path alone and caches only the paths an app lists in `cached_paths`, so none of these routes belongs there | `every_token_answer_is_no_store`, smoke (14) |
+| Spoofed forwarded headers | No forwarded header is read unless `CBASE_TRUSTED_PROXIES` lists the socket's peer, and then the right-most entry that is not itself a trusted proxy is the client | `viewer_key_behind_a_proxy`, `viewer_key_with_no_proxies` (`unit_trusted_proxy.c`), `fz_forwarded`, smoke (15) |
+| SSRF | Not applicable: every answer is built from the store and the configuration, and a URL a client names is compared and redirected to, never fetched (Client ID Metadata Documents, which would fetch one, are left out, section 9) | not applicable |
+
+The smoke numbers are the assertions in `example/mcp_todo/test/smoke_mcp_todo.c`.
+Every test above is mutation-checked; the records are in `docs/mutation_checks.md`.
+
+## 8. The spec revision implemented
+
+MCP authorization revision `2026-07-28`, the newest at modelcontextprotocol.io when the plan was written (2026-12-01); earlier ones are 2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25.
+Claude's own documentation still cites 2025-11-25, and Claude's behaviour below fits both.
+
+Where the spec and the original brief differed, the spec won:
+
+| The brief said | The spec says | What is built |
+|---|---|---|
+| DCR is the registration route | DCR is deprecated in 2026-07-28 (kept for at least 12 months); Client ID Metadata Documents (CIMD) are a SHOULD | DCR is built, since Claude falls back to it. CIMD is left out (section 9) |
+| "S256 only" | Only S256 is required, and `code_challenge_methods_supported` is required in the metadata | `["S256"]` is advertised and `plain` is refused |
+| Nothing on `iss` | The server SHOULD return `iss` on authorization responses (RFC 9207), and clients MUST validate it | `iss` is returned on every redirect, success and error, and `authorization_response_iss_parameter_supported` is `true` |
+| Nothing on `application_type` | DCR clients MUST send it (SEP-837) | Accepted and stored, `web` when absent (Claude's DCR may not send it yet) |
+| `serve` may terminate TLS | `cbase serve` speaks plain HTTP | A reverse proxy or relay terminates TLS (RUNBOOK.md) |
+| A refresh token is always issued | Clients MUST NOT assume one; public clients MUST get rotation | A refresh token is always issued, and rotates |
+
+What Claude's connector does, as read from Claude's documentation on 2026-12-01 (https://claude.com/docs/connectors/building/authentication):
+- Redirect URI `https://claude.ai/api/mcp/auth_callback` for web, Desktop, mobile and Cowork.
+  `https://claude.com/api/mcp/auth_callback` is **unverified** (the support article that named it is gone); it is on the default allow list because it costs nothing.
+- Claude Code uses loopback redirects, `http://localhost:<port>/callback` and `http://127.0.0.1:<port>/callback`, any port (RFC 8252).
+- Registration: CIMD when the metadata advertises `client_id_metadata_document_supported` and `none` among the token endpoint methods; else DCR through `registration_endpoint`; else the person's own client id and secret ("Advanced").
+  DCR registers a new client on every fresh connection, so `/register` is called often and its limit allows that (20 an hour per address by default).
+- Token endpoint: a public client (`none`) for DCR; a pasted secret goes as `client_secret_post`, which is **unconfirmed** outside Enterprise Managed Auth, so `client_secret_basic` is accepted too.
+  The token endpoint takes form bodies.
+- Scopes: the `scope` of the 401 challenge, else the resource document's `scopes_supported`; Claude appends `offline_access` when the server metadata lists it.
+  The server lists `offline_access` in its own metadata only and always issues a refresh token.
+- `resource` is sent on the authorize and token requests in canonical form (lowercase scheme and host, the trailing slash, fragment and default port dropped), and the resource document's `resource` must equal the URL the person typed.
+- A `401` is required (a `WWW-Authenticate` on a `200` is ignored); only the first `authorization_servers` entry is used.
+  A `403` with `error="insufficient_scope"` triggers re-authorization; any other `403` is terminal.
+- Timeouts: 10 seconds for discovery, registration and token, 30 seconds for refresh.
+  A dead refresh token must answer `invalid_grant`, and does.
+- Claude's outbound addresses are `160.79.104.0/21` and `153.61.208.0/20` (IPv4 only).
+  The server does not filter on them; RUNBOOK.md has the optional firewall note.
+
+Nothing in this section has been run against Claude's connector itself.
+
+## 9. Left out on purpose
+
+- **Client ID Metadata Documents.**
+  They need an outbound fetch with request-forgery guards and HTTP caching, and Claude falls back to DCR when the metadata does not advertise them.
+  Every client lookup goes through the one `cb_oauth_client_find`, so CIMD slots in there later.
+- **Sign in with Apple on the login page.**
+  The page is a plain password form of HTML and CSS, and Apple's web flow needs script.
+  An account made with Apple has no password, so the page cannot sign it in; the owner account of an MCP server is a password account made ahead of time.
+- **`/.well-known/openid-configuration`.**
+  Clients read RFC 8414's document first, and it is answered.
+- **CORS preflights beyond the router's.**
+  The router has no per-route CORS policy.
+  An `OPTIONS` request is answered `200` only for an `Origin` the app lists (`cb_app.cors_origins`, or `CBASE_ALLOWED_ORIGINS`), and its `Access-Control-Allow-Headers` is `authorization, content-type` (`core/src/net/router.c`).
+  A browser-based client therefore needs its origin in the app's `cors_origins`, and a request header beyond those two is refused by the preflight: `MCP-Protocol-Version` is not allowed, so a browser page that sends it to the MCP route or the metadata cannot pass the preflight.
+  This is a known limit, and nothing here changes the router.
+  The metadata documents and the token answers carry `Access-Control-Allow-Origin: *`, so a simple cross-origin `GET` of the metadata works; a client that calls from a server, as the SDK's does, sends no `Origin` and meets no preflight.
+  Observed on a running example: an `OPTIONS` to `/mcp` with `Origin: https://app.example` and no origin listed is `403`.
+- **Signup from the page** exists behind `CBASE_OAUTH_ALLOW_SIGNUP` (default off).
+
+## 10. Conformance
+
+The end-to-end smoke runs in `make check`: `example/mcp_todo/test/smoke_mcp_todo.c` starts the example's real `cbase serve` on a TCP port over a real SQLite file, and plays the client and the person's browser through the whole trip (its header lists the sixteen numbered assertions).
+`make -C example/mcp_todo smoke` runs it alone, and `make -C example/mcp_todo gates` runs the source gates over the example.
+
+The official MCP TypeScript SDK's client is a second oracle, kept out of `make check` because it downloads the SDK from the npm registry (it needs the network, node and npm).
+Start the example, make its owner account (RUNBOOK.md has the recipe), and run:
+
+```
+CONFORMANCE_USER=owner CONFORMANCE_PASSWORD='<the owner password>' tools/oauth_conformance.sh http://127.0.0.1:8642/mcp
+```
+
+The script installs `@modelcontextprotocol/sdk` (version 1.32.2, pinned; `SDK_VERSION` overrides it) with `--ignore-scripts` into a fresh temporary directory, runs `tools/oauth_conformance/driver.mjs` against it, removes the directory on exit, and exits 0 only when the driver prints `PASS`.
+The driver connects, follows the 401 through discovery, registration and the authorization redirect, signs in on the login page, allows, exchanges the code, initializes, lists the tools and calls `list_todos`.
+
+Recorded outcome: PASS with `@modelcontextprotocol/sdk` 1.32.2 on the example (2026-12-02, and run again for this document).
