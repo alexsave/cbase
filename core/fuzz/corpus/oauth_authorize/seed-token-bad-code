@@ -1,0 +1,1 @@
+grant_type=authorization_code&code=nope&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback&code_verifier=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk&client_id=c_fuzzclient000000000000

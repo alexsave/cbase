@@ -70,6 +70,8 @@ fuzz_lib = $(filter-out $(FUZZ_EXCLUDE_$(1)),$(LIB_SRC))
 # Sources a target links beside the program's (FUZZ_EXTRA_<target>): the anonymous socket's target
 # talks to a real server over loopback with the tests' client.
 FUZZ_EXTRA_rt_anon := $(CB)core/test/lib_client.c
+# The OAuth endpoints' target runs the real handlers on the tests' in-RAM store.
+FUZZ_EXTRA_oauth_authorize := $(CB)core/test/lib_auth_fakestore.c
 
 define FUZZ_PROG
 build/fuzz/$(1): $$(call c_objs,build/obj/fuzz,$$(call fz_src,$(1)) $$(FUZZ_LIB) $$(FUZZ_EXTRA_$(1)) $$(call fuzz_lib,$(1))) $$(call c_objs,build/obj/fuzz-extra,$$(APP_EXTRA_SRC))

@@ -2058,3 +2058,11 @@ Each mutant below was one exact-text edit of the file named, built and run as `b
 `core/src/auth/auth.c` (`cb_auth_oauth_revoke_token` with the client):
 - the grant's client not compared -> `revoke_rules` (flow) and `oauth_revocation` (unit_auth); a foreign refresh token not given back -> `oauth_revocation`.
 - Survivor, not caused by this step: the dummy bcrypt for an account with no password hash (`cb_auth_check_password`, auth.c) can be dropped and no test notices, because no test makes a password-less account. It is the timing path of an identity-provider account, outside the OAuth endpoints; noted for a later step.
+
+### The fuzz target (`core/fuzz/fz_oauth_authorize.c`, 24 seeds in `core/fuzz/corpus/oauth_authorize/`)
+Mutants run against the replay build (`build/asan/fuzz/oauth_authorize` over the corpus), the object and the binary deleted before each build:
+- `<` left unescaped in `cb_page_escape` -> killed (a raw `<script` in a page; the seed with a script in the state).
+- the redirect URI match made always true -> killed (a Location that is not a registered URI; the near-miss seeds that go on to a redirect error).
+- `iss` dropped from the redirect -> killed (the Location holds no issuer).
+- the Content-Security-Policy header dropped -> killed. Cache-Control dropped from the pages -> killed.
+- First runs of the two page and redirect mutants SURVIVED: the seeds named a client id of 20 characters, which is not a valid id, so every GET ended in the same 400 page and nothing reached the code under test. The ids were corrected (22 characters after `c_`) and seeds that go from a near-miss redirect on to a redirect error were added.

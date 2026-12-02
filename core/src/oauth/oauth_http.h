@@ -1,12 +1,24 @@
 // oauth_http.h - the OAuth authorization server's routes, registered when the app declares
-// cb_app.oauth_server (docs/history/OAUTH_PLAN.md section 3). This step serves the discovery and
-// registration routes; /authorize, /token and /revoke follow.
+// cb_app.oauth_server (docs/history/OAUTH_PLAN.md section 3): discovery, registration, the authorization
+// endpoint (oauth_authorize.c, its pages in oauth_pages.h), the token endpoint and revocation (oauth_token.c).
 //
 //   GET  /.well-known/oauth-protected-resource            RFC 9728: the resource, its authorization
 //   GET  /.well-known/oauth-protected-resource<path>      server and scopes (<path> is
 //                                                         CBASE_OAUTH_RESOURCE_PATH, "/mcp" by default)
 //   GET  /.well-known/oauth-authorization-server          RFC 8414: the endpoints, S256 only
 //   POST /register                                        RFC 7591 dynamic client registration
+//   GET  /authorize                                       the login page (or, for a request that is wrong
+//                                                         after its client and redirect URI are right, a
+//                                                         redirect with the error)
+//   POST /authorize                                       the login, sign-up (CBASE_OAUTH_ALLOW_SIGNUP) and
+//                                                         consent forms; a form up to 8192 bytes
+//   POST /token                                           authorization_code and refresh_token; up to 4096 bytes
+//   POST /revoke                                          RFC 7009; up to 4096 bytes
+//
+// A request that names no registered client, or a redirect URI that is not byte-equal to a registered one,
+// is answered with an error page and never a redirect. The /authorize pages carry the headers of
+// oauth_pages.h; /token and /revoke answer Cache-Control: no-store, Pragma: no-cache and
+// Access-Control-Allow-Origin: *.
 //
 // Every answer carries Cache-Control: no-store and none of these paths belongs in an app's cached_paths
 // (the edge's key is the path alone). The two metadata documents are public and carry
