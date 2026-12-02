@@ -465,7 +465,7 @@ static int verify_counted(cb_auth *a, const cb_user_row *u, const char *password
     return CB_OK;
 }
 
-int cb_auth_signin(cb_auth *a, const char *email, const char *password, cb_session *out) {
+static int check_password_at(cb_auth *a, const char *email, const char *password, int64_t now, cb_user_row *out) {
     if (!a->store) return CB_E_STATE;
     char em[CB_EMAIL_MAX + 1];
     if (!password || normalize_email(email, em) != CB_OK) return CB_AUTH_E_BAD_LOGIN;
@@ -476,8 +476,20 @@ int cb_auth_signin(cb_auth *a, const char *email, const char *password, cb_sessi
         return CB_AUTH_E_BAD_LOGIN;
     }
     if (rc != CB_OK) return rc;
-    int64_t now = cb_auth_now();
     if ((rc = verify_counted(a, &u, password, now)) != CB_OK) return rc;
+    *out = u;
+    return CB_OK;
+}
+
+int cb_auth_check_password(cb_auth *a, const char *email, const char *password, cb_user_row *out) {
+    return check_password_at(a, email, password, cb_auth_now(), out);
+}
+
+int cb_auth_signin(cb_auth *a, const char *email, const char *password, cb_session *out) {
+    cb_user_row u;
+    int64_t now = cb_auth_now();   // one reading for the count and the sign-in's time
+    int rc = check_password_at(a, email, password, now, &u);
+    if (rc != CB_OK) return rc;
     if ((rc = CB_STORE_CALL(a->store, user_touch_sign_in, u.id, now)) != CB_OK) return rc;
     u.last_sign_in_at = now;
     return begin_session(a, &u, out);
