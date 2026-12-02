@@ -80,7 +80,7 @@ static void the_list_refuses(void) {
     refused("10.0.0.1,bad,10.0.0.2", "bad");           // the sentence names the entry
     char seventeen[300] = "";
     for (int i = 0; i < CB_PROXY_MAX + 1; i++) {
-        char one[16];
+        char one[32];
         snprintf(one, sizeof one, "%s10.0.0.%d", i ? "," : "", i);
         strcat(seventeen, one);
     }
