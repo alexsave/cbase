@@ -107,6 +107,12 @@ int cb_boot(cb_ctx *ctx, char *err, size_t cap) {
                  "and none was given (CBASE_DEV=1 allows the default)", ctx->app->name ? ctx->app->name : "");
         return CB_E_INVALID;
     }
+    if (ctx->app && ctx->app->oauth_server && !cfg->dev && !cb_config_issuer_url_ok(cfg->public_url)) {
+        snprintf(err, cap, "the app %s serves the OAuth authorization server (cb_app.oauth_server), whose issuer is CBASE_PUBLIC_URL, "
+                 "and the MCP spec wants it on HTTPS: write it as https://host or https://host:port, the origin alone, in lowercase "
+                 "(CBASE_DEV=1 allows http for development)", ctx->app->name ? ctx->app->name : "");
+        return CB_E_INVALID;
+    }
     if ((rc = cb_router_cors_check(ctx->app, cfg, err, cap)) != CB_OK) return rc;
     if ((rc = cb_router_host_check(ctx->app, err, cap)) != CB_OK) return rc;
     if ((rc = cb_media_configure(cfg, err, cap)) != CB_OK) return rc;   // before anything is opened: a refusal leaves nothing to close

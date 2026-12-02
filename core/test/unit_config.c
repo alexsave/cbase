@@ -594,9 +594,72 @@ static void oauth_server_boot_rules(void) {
     T_CHECK(strstr(err, "oauth_server") != NULL && strstr(err, "platform's store") != NULL);
     c.dev = false;
     c.public_url_given = true;                          // given and storeless: still the store rule
+    strcpy(c.public_url, "https://oauthless.example");
     err[0] = 0;
     T_EQ_INT(cb_boot(&ctx, err, sizeof err), CB_E_INVALID);
     T_CHECK(strstr(err, "oauth_server") != NULL && strstr(err, "platform's store") != NULL);
+}
+
+// The issuer rule, one table: https, lowercase, host[:port], nothing after.
+static void issuer_url_rule(void) {
+    static const char *const OK[] = { "https://a.example", "https://a.example:8443", "https://mcp.a.example", "https://127.0.0.1:8443",
+                                      "https://[::1]", "https://[::1]:8443" };
+    static const char *const BAD[] = { "https://a.example/", "https://a.example/x", "http://a.example", "HTTPS://a.example",
+                                       "https://u@a.example", "https://", "https://a.example?x", "https://a.example#f", "https://:8443",
+                                       "https://a.example:", "https://a.example:80x", "https://a b.example", "https://[::1", "https://[]",
+                                       "a.example", "", "ftp://a.example", "https://a.example//" };
+    for (size_t i = 0; i < sizeof OK / sizeof OK[0]; i++) T_CHECK(cb_config_issuer_url_ok(OK[i]));
+    for (size_t i = 0; i < sizeof BAD / sizeof BAD[0]; i++) {
+        if (cb_config_issuer_url_ok(BAD[i])) fprintf(stderr, "accepted: %s\n", BAD[i]);
+        T_CHECK(!cb_config_issuer_url_ok(BAD[i]));
+    }
+    T_CHECK(!cb_config_issuer_url_ok(NULL));
+}
+
+// At boot: an oauth_server app outside dev mode refuses a public URL that is not https origin-only, with a sentence;
+// dev mode keeps http.
+static void oauth_server_boot_needs_https(void) {
+    static const cb_app OAUTH = { .name = "oauthy", .oauth_server = true };
+    // The accepted cases run the storeless app, which boot refuses on the store rule after the issuer rule: nothing is opened.
+    static const cb_app OAUTH_STORELESS = { .name = "oauthless", .oauth_server = true, .storeless = true };
+    static const cb_app PLAIN_STORELESS = { .name = "plain", .storeless = true, .account_domain = "x.example" };   // refused on the store, past the issuer rule
+    cb_config c;
+    char err[400] = "";
+    clear_env();
+    clear_proxy_oauth();
+    unsetenv("CBASE_PUBLIC_URL");
+    T_EQ_INT(cb_config_from_env(&c, err, sizeof err), CB_OK);
+    strcpy(c.jwt_secret, "a-unit-test-secret-with-enough-bytes");
+    static cb_ctx ctx;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.cfg = &c;
+    ctx.prov = &cb_provider_local;
+    ctx.app = &OAUTH;
+    c.dev = false;
+    c.public_url_given = true;
+    static const char *const REFUSED[] = { "http://mcp.example.com", "https://mcp.example.com/", "https://mcp.example.com/x", "HTTPS://mcp.example.com" };
+    for (size_t i = 0; i < sizeof REFUSED / sizeof REFUSED[0]; i++) {
+        strcpy(c.public_url, REFUSED[i]);
+        err[0] = 0;
+        T_EQ_INT(cb_boot(&ctx, err, sizeof err), CB_E_INVALID);
+        T_CHECK(strstr(err, "oauth_server") != NULL && strstr(err, "HTTPS") != NULL);
+    }
+    ctx.app = &OAUTH_STORELESS;
+    strcpy(c.public_url, "https://mcp.example.com");
+    err[0] = 0;
+    T_EQ_INT(cb_boot(&ctx, err, sizeof err), CB_E_INVALID);   // refused on the store rule, so the issuer rule let it by
+    T_CHECK(strstr(err, "platform's store") != NULL && strstr(err, "HTTPS") == NULL);
+    c.dev = true;                                       // dev mode keeps http
+    strcpy(c.public_url, "http://127.0.0.1:8080");
+    err[0] = 0;
+    T_EQ_INT(cb_boot(&ctx, err, sizeof err), CB_E_INVALID);
+    T_CHECK(strstr(err, "platform's store") != NULL && strstr(err, "HTTPS") == NULL);
+    c.dev = false;
+    ctx.app = &PLAIN_STORELESS;                         // an app without oauth_server is not held to it
+    strcpy(c.public_url, "http://mcp.example.com");
+    err[0] = 0;
+    T_EQ_INT(cb_boot(&ctx, err, sizeof err), CB_E_INVALID);
+    T_CHECK(strstr(err, "account domain") != NULL && strstr(err, "HTTPS") == NULL);
 }
 
 int main(void) {
@@ -609,6 +672,8 @@ int main(void) {
     T_RUN(the_apps_log_level_under_the_environment);
     T_RUN(proxy_and_oauth_settings);
     T_RUN(oauth_server_boot_rules);
+    T_RUN(issuer_url_rule);
+    T_RUN(oauth_server_boot_needs_https);
     T_RUN(secrets_never_shown);
     T_RUN(the_cpu_knob);
     T_RUN(one_instance_per_database);

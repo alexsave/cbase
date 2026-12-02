@@ -258,7 +258,7 @@ The settings:
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `CBASE_PUBLIC_URL` | derived from `CBASE_LISTEN` in dev mode, required otherwise | The issuer, and the host of the resource. Written as the person types it, `https://mcp.example.com`, the origin alone; trailing slashes are dropped |
+| `CBASE_PUBLIC_URL` | derived from `CBASE_LISTEN` in dev mode, required otherwise | The issuer, and the host of the resource. Written as the person types it, `https://mcp.example.com`, the origin alone. Outside dev mode boot refuses to serve unless it is `https://` in lowercase, a host and an optional port, and nothing after (the MCP spec wants every authorization server endpoint on HTTPS); dev mode allows http |
 | `CBASE_OAUTH_RESOURCE_PATH` | `/mcp` | The protected resource's path on this host. Starts with `/`, a path alone, at most 128 bytes. The resource is the issuer plus this |
 | `CBASE_OAUTH_REDIRECT_ALLOW` | `https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,http://localhost,http://127.0.0.1` | The redirect URIs a client may register, a comma list of prefixes compared on parsed parts (scheme, host, port, path), never as a string. The two loopback entries accept any port. At most 1024 bytes |
 | `CBASE_OAUTH_SCOPES` | `mcp` | The scopes the server grants, space-separated |

@@ -2103,3 +2103,23 @@ The assertion numbers are the ones in the smoke's header comment.
 
 ### The SDK conformance script (`tools/oauth_conformance.sh`)
 Not part of `make check` and not a test: it needs the network. Its outcome is recorded in the commit that added it.
+
+## OAuth server step 8 (2026-12-02: the issuer must be https outside dev mode, a client in use is kept)
+
+Each mutant was one edit, built and run as `build/test/unit_config` or `build/test/unit_oauth_flow`, and the file restored by rewriting it with its object touched after a whole-second wait.
+`core/src/config.c`, `cb_config_issuer_url_ok`, caught by `issuer_url_rule` (line 614, a refused value accepted):
+- the scheme compare made case-insensitive -> `HTTPS://a.example` accepted.
+- the scheme check removed -> `http://a.example`, `a.example`, `ftp://a.example` and the empty string accepted.
+- the slash left out of the host's stop bytes -> `https://a.example/`, `/x` and `//` accepted.
+- the `@` check removed -> `https://u@a.example` accepted.
+- the `?` check removed -> `https://a.example?x` accepted.
+- the empty host allowed -> `https://` and `https://:8443` accepted.
+- an empty port allowed (`https://a.example:`) -> accepted.
+`core/src/boot.c`, caught by `oauth_server_boot_needs_https` and `oauth_server_boot_rules`:
+- the rule switched off (`0 &&`) -> line 644 (the http and slash values boot).
+- `!cfg->dev` removed -> `oauth_server_boot_rules` line 594 (dev mode with the default http URL is refused).
+- `ctx->app->oauth_server` removed (any app held to it) -> line 662 (the app without oauth_server is refused on the issuer rule).
+`core/src/oauth/oauth_token.c`, caught by `a_used_client_is_kept` in `unit_oauth_flow`:
+- the touch after a code exchange removed -> line 908 (the first refresh, after the consent's retention ended, is invalid_client).
+- the touch after a refresh removed -> line 911 (the second refresh, after the exchange's retention ended, is invalid_client).
+- Survivors: none.

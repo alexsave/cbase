@@ -461,6 +461,31 @@ int cb_config_check_serve(const cb_config *c, bool storeless, char *err, size_t 
     return CB_OK;
 }
 
+bool cb_config_issuer_url_ok(const char *url) {
+    if (!url || strncmp(url, "https://", 8) != 0) return false;
+    const char *h = url + 8;
+    const char *e = h;
+    if (*e == '[') {                                    // a bracketed IPv6 address
+        while (*e && *e != ']') e++;
+        if (*e != ']') return false;
+        e++;
+    } else {
+        while (*e && *e != ':') {
+            if (*e == '/' || *e == '?' || *e == '#' || *e == '@' || *e == '[' || *e == ']') return false;
+            e++;
+        }
+    }
+    if (e == h || (*h == '[' && e == h + 2)) return false;
+    for (const char *p = h; p < e; p++) if ((unsigned char)*p <= ' ' || (unsigned char)*p >= 0x7f) return false;
+    if (*e == ':') {
+        e++;
+        if (!*e) return false;
+        for (; *e; e++) if (*e < '0' || *e > '9') return false;
+        return true;
+    }
+    return *e == 0;
+}
+
 bool cb_config_origin_proven(const cb_config *c, const char *value) {
     if (!c->origin_secret[0]) return true;
     if (!value) return false;
