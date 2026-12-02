@@ -11,6 +11,8 @@
 #define FAKE_USERS  64
 #define FAKE_TOKENS 256
 #define FAKE_SESSIONS 128
+#define FAKE_CLIENTS  32
+#define FAKE_GRANTS   64
 
 typedef struct {
     pthread_mutex_t mu;
@@ -24,6 +26,11 @@ typedef struct {
     int fail_puts, fail_reads;
     cb_session_row sessions[FAKE_SESSIONS];
     int n_sessions;
+    cb_oauth_client_row clients[FAKE_CLIENTS];
+    int n_clients;
+    cb_oauth_grant_row grants[FAKE_GRANTS];
+    int n_grants;
+    int takes;   // refresh_take calls
 } fake;
 
 static fake *F(cb_store *s) { return (fake *)s->impl; }
@@ -198,6 +205,7 @@ static int f_refresh_put(cb_store *s, const cb_refresh_row *r) {
 
 static int f_refresh_take(cb_store *s, const char *hash, int64_t now_ms, int64_t spent_ms, cb_refresh_row *out) {
     fake *f = F(s);
+    f->takes++;
     int rc = CB_E_NOT_FOUND;
     pthread_mutex_lock(&f->mu);
     for (int j = 0; j < f->n_tokens; j++)
@@ -261,6 +269,92 @@ int auth_fakestore_fail_writes(cb_store *s) {
     return n;
 }
 
+// ---- the OAuth server's client and grant rows (store.h): only what the auth tests read ----
+
+static int f_oauth_client_put(cb_store *s, const cb_oauth_client_row *r) {
+    fake *f = F(s);
+    int rc = CB_OK;
+    pthread_mutex_lock(&f->mu);
+    int i = 0;
+    while (i < f->n_clients && strcmp(f->clients[i].client_id, r->client_id) != 0) i++;
+    if (i == f->n_clients && f->n_clients == FAKE_CLIENTS) rc = CB_E_FULL;
+    else {
+        f->clients[i] = *r;
+        if (i == f->n_clients) f->n_clients++;
+    }
+    pthread_mutex_unlock(&f->mu);
+    return rc;
+}
+
+static int f_oauth_client_get(cb_store *s, const char *id, int64_t now, cb_oauth_client_row *out) {
+    fake *f = F(s);
+    int rc = CB_E_NOT_FOUND;
+    pthread_mutex_lock(&f->mu);
+    for (int i = 0; i < f->n_clients; i++)
+        if (strcmp(f->clients[i].client_id, id) == 0 && f->clients[i].expires_at > now) { *out = f->clients[i]; rc = CB_OK; }
+    pthread_mutex_unlock(&f->mu);
+    return rc;
+}
+
+static int f_oauth_client_touch(cb_store *s, const char *id, int64_t expires_at) {
+    fake *f = F(s);
+    int rc = CB_E_NOT_FOUND;
+    pthread_mutex_lock(&f->mu);
+    for (int i = 0; i < f->n_clients; i++)
+        if (strcmp(f->clients[i].client_id, id) == 0) { f->clients[i].expires_at = expires_at; rc = CB_OK; }
+    pthread_mutex_unlock(&f->mu);
+    return rc;
+}
+
+static int f_oauth_grant_put(cb_store *s, const cb_oauth_grant_row *r) {
+    fake *f = F(s);
+    int rc = CB_OK;
+    pthread_mutex_lock(&f->mu);
+    int i = 0;
+    while (i < f->n_grants && strcmp(f->grants[i].session_id, r->session_id) != 0) i++;
+    if (i == f->n_grants && f->n_grants == FAKE_GRANTS) rc = CB_E_FULL;
+    else {
+        f->grants[i] = *r;
+        if (i == f->n_grants) f->n_grants++;
+    }
+    pthread_mutex_unlock(&f->mu);
+    return rc;
+}
+
+static int f_oauth_grant_get(cb_store *s, const char *session_id, int64_t now, cb_oauth_grant_row *out) {
+    fake *f = F(s);
+    int rc = CB_E_NOT_FOUND;
+    pthread_mutex_lock(&f->mu);
+    for (int i = 0; i < f->n_grants; i++)
+        if (strcmp(f->grants[i].session_id, session_id) == 0 && f->grants[i].expires_at > now) { *out = f->grants[i]; rc = CB_OK; }
+    pthread_mutex_unlock(&f->mu);
+    return rc;
+}
+
+void auth_fakestore_drop_grant(cb_store *s, const char *session_id) {
+    fake *f = F(s);
+    pthread_mutex_lock(&f->mu);
+    for (int i = 0; i < f->n_grants; i++)
+        if (strcmp(f->grants[i].session_id, session_id) == 0) f->grants[i] = f->grants[--f->n_grants];
+    pthread_mutex_unlock(&f->mu);
+}
+
+int auth_fakestore_takes(cb_store *s) {
+    fake *f = F(s);
+    pthread_mutex_lock(&f->mu);
+    int n = f->takes;
+    pthread_mutex_unlock(&f->mu);
+    return n;
+}
+
+int auth_fakestore_clients(cb_store *s) {
+    fake *f = F(s);
+    pthread_mutex_lock(&f->mu);
+    int n = f->n_clients;
+    pthread_mutex_unlock(&f->mu);
+    return n;
+}
+
 static void f_close(cb_store *s) { auth_fakestore_free(s); }
 
 static const cb_store_ops FAKE_OPS = {
@@ -281,6 +375,11 @@ static const cb_store_ops FAKE_OPS = {
     .session_get = f_session_get,
     .session_revoke = f_session_revoke,
     .user_end_sessions = f_user_end_sessions,
+    .oauth_client_put = f_oauth_client_put,
+    .oauth_client_get = f_oauth_client_get,
+    .oauth_client_touch = f_oauth_client_touch,
+    .oauth_grant_put = f_oauth_grant_put,
+    .oauth_grant_get = f_oauth_grant_get,
 };
 
 cb_store *auth_fakestore_new(void) {
