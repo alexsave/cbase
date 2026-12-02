@@ -1949,3 +1949,35 @@ Each mutant was one edit, built and run as `build/test/<unit>` (the fuzz mutants
 - jwt.c: the verifier's audience alphabet check off, and the scope's off -> the `model_text_ok` check on verified claims (seeds `v2-aud-control`, `v2-aud-del`, `v2-scope-double-space`; the first two survived until the seeds were added).
 - jwt.c: the empty-audience refusal in the verifier off -> `cl.scope[0] == 0 || cl.aud[0] != 0` (seed `v2-empty-aud-scope`); version always 2 in the minter -> the round trip's verify.
 - Survivor at the fuzz level: the v1 trailing-byte check (`o != n` as `o > n`): the target holds no model of the layout's lengths, only of what verified, so `unit_jwt` is its owner.
+
+## OAuth server step 4 (2026-12-01: the store's OAuth rows, schema 11, OAUTHCLIENT# OAUTHCODE# OAUTHGRANT#)
+
+Each mutant was one edit, built and run as `build/test/<unit>`, and the file restored from a copy with its object and the test binary deleted so make rebuilt both (make compares whole seconds).
+The DynamoDB conformance mutant ran against DynamoDB Local (`providers/aws/ops/dynamo_local.sh`, the unit as `build/test/unit_conf_auth_dynamo`).
+The cases are in `core/test/conformance/auth.c` (`oauth_client_rows`, `oauth_code_rows`, `oauth_code_double_take`, `oauth_grant_rows`; run by `unit_conf_auth_local` and `unit_conf_auth_dynamo`), `providers/local/test/unit_schema11.c`, `providers/aws/test/unit_dynamo_ops.c` (`oauth_rows`) and `providers/aws/test/unit_items.c`.
+`providers/local/src/store/store_sqlite.c` (`unit_conf_auth_local`):
+- store_sqlite.c: take does not mark the code used (the UPDATE skipped) -> `oauth_code_rows` `g.used` on the second take; the used column not read back -> the same line.
+- store_sqlite.c: take ignores the retention (`expires_at <= now` as `< 0`), and `<=` as `<` -> `oauth_code_rows` take at `t0 + 660000` == CB_E_NOT_FOUND (a used code and an unused one).
+- store_sqlite.c: the client get's `<=` as `<` -> `oauth_client_rows` get at expires_at; the grant get's `<=` as `<` -> `oauth_grant_rows` get at expires_at.
+- store_sqlite.c: client put as a plain INSERT (no replace) -> `oauth_client_rows` the replacing put; grant put as a plain INSERT -> `oauth_grant_rows`; code put as INSERT OR REPLACE -> `oauth_code_rows` the duplicate put == CB_E_CONFLICT.
+- store_sqlite.c: touch never answers CB_E_NOT_FOUND, and bind never does -> `oauth_client_rows` touch of a client that is none, `oauth_code_rows` bind of a code that is none.
+- store_sqlite.c: bind writes a NULL session; the put binds no session; the session column not read back -> `oauth_code_rows` `g.session_id == sess` (after a bind, and after a put with a session).
+- store_sqlite.c: the redirect separator `,` for a newline; the reader's cap one under five -> `oauth_client_rows` five URIs back; the application type, the refresh flag and a grant's client id not read back -> their `T_EQ_INT` / `T_CHECK` lines in the round trips.
+- store_sqlite.c: the take's `cb_store_hash_ok` guard removed -> `oauth_code_rows` take of the upper-case spelling of a stored hash (b_hash decodes upper case, so the guard is not redundant: it keeps the one spelling per code on both backends; the case was added when the lower-case-only hash mutant in store.c survived).
+`providers/local/sql/schema.sql`, `CB_SCHEMA_VERSION` (`unit_schema11`):
+- store_sqlite.c: each table's sweep bound to 0 (the sweep never deletes) -> `expired_rows_go_at_the_next_write` (clients, codes, grants each); the clients sweep `<=` as `<`; the code sweep deleting from the clients table, and the grant sweep deleting from the codes table -> the same case (one table's write must sweep that table only).
+- store.h: `CB_SCHEMA_VERSION` left at 10; schema.sql with the clients table renamed -> `a_schema_10_database_upgrades` (`CB_SCHEMA_VERSION == 11`, `user_version() == 11`, the copy beside the database; the open itself fails for the renamed table).
+`core/src/store/store.c`, the one validity rule (`unit_conf_auth_local`):
+- store.c: the client's `expires_at > 0` as `>= 0`, the code's, the grant's -> `oauth_client_rows` / `oauth_code_rows` / `oauth_grant_rows` put with expires_at 0 == CB_E_INVALID.
+- store.c: a newline allowed in a redirect URI; the secret hash's alphabet check off; `#` allowed in a client id; the code's user id unchecked -> the matching `CB_E_INVALID` line of `oauth_client_rows` / `oauth_code_rows`.
+- store.c: the hash alphabet taking upper case; a 63-character hash taken (`strlen(hex) != 64` as `< 63` with a 63-character loop) -> `oauth_code_rows` (the upper-case take and put, the one-character-short put; both cases were added when these survived), `oauth_client_rows` (a 64-character `A...` secret hash).
+- Survivors: `strlen(hex) < 64` for `!= 64` (equivalent: every row's text sits in a 65-byte array that ends in a NUL, so a longer hash cannot be presented); the count bound `n_redirects > 5` as `> 6` (not observable: the sixth slot is the two padding bytes before the count, so the empty-URI rule refuses it either way; the bound is the owner).
+`core/src/store/rows_auth.c` (`unit_dynamo_ops` `oauth_rows`, and `unit_conf_auth_dynamo` on DynamoDB Local for the last):
+- rows_auth.c: the take's condition without `attribute_exists(pk)` (it would make a row out of nothing), and without the retention clause -> `oauth_rows` the request lacks `attribute_exists(pk) AND (... > :c1)` and `:c1` is the clock.
+- rows_auth.c: the take setting `used` to false; a refusal answered CB_E_DB instead of CB_E_NOT_FOUND -> `oauth_rows` `:used` true; the take past the retention.
+- rows_auth.c: the take as a read, then an unconditional write -> `oauth_code_double_take` `fresh == 1` and the retention lines of `oauth_code_rows`, on DynamoDB Local (the scripted transport cannot race, so this is the conformance case's mutant).
+- rows_auth.c: code put not fresh -> `oauth_rows` the request lacks `attribute_not_exists`; client put fresh -> `attribute_not_exists` present in a replace; the client's TTL dropped -> `expires_ms` and `expires_at` (seconds) in the put's body.
+- rows_auth.c: the client get's `<=` as `<`, the grant get's `<=` as `<` -> `oauth_rows` get at expires_ms (the grant's was added when it survived).
+- rows_auth.c: touch and bind not present-only -> the request lacks `attribute_exists(pk)`; the URI list not written; `session_id` always written (an empty string before it is bound); the grant under the code's key family -> `oauth_rows`.
+`core/src/store/store.c` (the console's families) and `providers/aws/src/aws_json.c` (the key-capture templates):
+- store.c: `OAUTHCODE` dropped from the families -> `admin_collections_are_the_families` (the six, in order); aws_json.c: `OAUTHCODE#{}` dropped from the pk templates, `CODE` dropped from the sk templates -> `unit_items` `dynamo_txn_and_query` (the keys normalize to `OAUTHCLIENT#{}`, `OAUTHCODE#{}`, `OAUTHGRANT#{}` and their sort keys, not `?`).
