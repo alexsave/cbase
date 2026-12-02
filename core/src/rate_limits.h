@@ -70,8 +70,15 @@ bool cb_limit_take(cb_limit_kind kind, const char *key, int64_t now_ms, int *ret
 // CB_LIMIT_ID_MISS_IP), checked before the attempt and taken after a failed
 // one. When it has none, *retry_s (if given) is as cb_limit_take's.
 bool cb_limit_peek(cb_limit_kind kind, const char *key, int64_t now_ms, int *retry_s);
-// Forgets every bucket (the tests, between cases).
+// Forgets every bucket (the tests, between cases). The hash key stays.
 void cb_limits_reset(void);
+
+// Tests only. The table's hash is keyed with a secret drawn once per process (rate_limits.c), so a
+// client cannot choose keys that land in one probe window and evict a bucket. Replaces the key (16
+// bytes) and ends the lazy draw, so a later first hash cannot overwrite it; and the hash that take and
+// peek use, for a test to pin.
+void cb_limits_set_key(const unsigned char key[16]);
+uint64_t cb_limit_hash(cb_limit_kind kind, const char *key);
 
 // The viewer's address as a limit key, into out ("" when unknown). Under
 // Lambda it is CloudFront's CloudFront-Viewer-Address (the request came

@@ -7,13 +7,14 @@
 #include "net/viewer_addr.h"
 
 #include "util/str.h"
+#include "util/uuid.h"
 
 #include <arpa/inet.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
-#include "fnv.h"
+#include "siphash.h"
 
 #define MIN_MS (60LL * 1000)
 
@@ -39,6 +40,12 @@ cb_limit_rule cb_limit_rules[CB_LIMIT_KINDS] = {
 // slots of its hash; when all of them hold other keys, the one heard from
 // longest ago is replaced (a bucket evicted is a bucket forgiven: best
 // effort, and memory stays fixed at SLOTS buckets whatever arrives).
+//
+// The hash is keyed (SipHash-2-4 under a secret drawn once per process), because the keys are what a
+// client chooses: addresses and account ids. With a hash the attacker can compute, it picks keys whose
+// slots fall in a victim's probe window, takes once with each, and the victim's bucket (its debt: a
+// brute-force signin limit, the wrong admin token limit) is evicted and forgiven. Without the key it
+// cannot choose where a key lands, so evicting a chosen bucket takes flooding the whole table.
 #define SLOTS 4096
 #define PROBE 8
 
@@ -51,9 +58,42 @@ typedef struct {
 static bucket g_b[SLOTS];
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 
-// FNV-1a over the kind and the key; never 0 (0 marks an empty slot).
-static uint64_t hash_of(cb_limit_kind kind, const char *key) {
-    uint64_t h = fnv1a64_str(fnv1a64_step(FNV64_OFFSET, (uint64_t)(kind + 1)), key);
+// The hash key: 16 bytes, drawn once per process from cb_random_bytes (util/uuid.h), the process's one
+// random source, which a fuzz build replaces and so makes deterministic. LIMIT_KEY is the one line that
+// fixes it to a constant (`#define LIMIT_KEY(k) memset((k), 7, sizeof(k))`). Never the clock or an address.
+#define LIMIT_KEY(k) cb_random_bytes((k), sizeof(k))
+static uint64_t g_k0, g_k1;
+static pthread_once_t g_key_once = PTHREAD_ONCE_INIT;
+
+static void key_words(const unsigned char key[16]) {
+    g_k0 = g_k1 = 0;
+    for (int i = 7; i >= 0; i--) {
+        g_k0 = (g_k0 << 8) | key[i];
+        g_k1 = (g_k1 << 8) | key[8 + i];
+    }
+}
+
+static void key_draw(void) {
+    unsigned char key[16];
+    LIMIT_KEY(key);
+    key_words(key);
+}
+
+void cb_limits_set_key(const unsigned char key[16]) {
+    pthread_once(&g_key_once, key_draw);   // spent, so a later lazy draw cannot overwrite this key
+    pthread_mutex_lock(&g_mu);
+    key_words(key);
+    pthread_mutex_unlock(&g_mu);
+}
+
+// SipHash-2-4 of the key under the process key, the kind in the key (each kind is its own PRF: no
+// buffer, and the same text under two kinds does not collide); never 0 (0 marks an empty slot).
+uint64_t cb_limit_hash(cb_limit_kind kind, const char *key) {
+    pthread_once(&g_key_once, key_draw);
+    pthread_mutex_lock(&g_mu);
+    const uint64_t k0 = g_k0, k1 = g_k1;
+    pthread_mutex_unlock(&g_mu);
+    uint64_t h = siphash24(k0 ^ (uint64_t)(kind + 1), k1, key, strlen(key));
     return h ? h : 1;
 }
 
@@ -89,7 +129,7 @@ static bool take_or_peek(cb_limit_kind kind, const char *key, int64_t now_ms, in
     if ((int)kind < 0 || kind >= CB_LIMIT_KINDS || !key || !key[0]) return true;
     const cb_limit_rule *r = &cb_limit_rules[kind];
     const double rate = (double)r->burst / (double)r->window_ms;   // tokens per ms
-    uint64_t h = hash_of(kind, key);
+    uint64_t h = cb_limit_hash(kind, key);
     pthread_mutex_lock(&g_mu);
     bucket *b = NULL, *empty = NULL, *oldest = NULL;
     for (int i = 0; i < PROBE && !b; i++) {

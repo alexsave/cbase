@@ -855,6 +855,12 @@ The id-miss rule (`foolish/server/src/app/misses.h [history: not in cbase]`, `CB
 - rate_limits.c: an allowed peek reports a retry -> `id_misses_are_peeked_then_taken` retry == 0.
 - config.c: BUMP_USER and ID_MISS_IP names swapped -> `id_miss_burst_is_a_setting` the name in its kind's slot.
 - rate_limits.c: cb_limits_configure skips the last settable rule -> `id_miss_burst_is_a_setting` burst == 3.
+- rate_limits.c: cb_limit_hash is the unkeyed FNV-1a again -> `chosen_collisions_do_not_evict` the eight old-colliding keys not all inside the victim's window, and the victim still refused after them (both under the real key and the fixed one); `fixed_key_is_deterministic` the siphash24 construction.
+- rate_limits.c: take_or_peek hashes with FNV while cb_limit_hash stays SipHash (two hash functions) -> `chosen_collisions_do_not_evict` victim_still_refused, under both keys.
+- rate_limits.c: the kind dropped from the SipHash key -> `fixed_key_is_deterministic` the cb_limit_hash == siphash24(k0 ^ (kind+1), ...) pin, and the different-kinds-differ check.
+- siphash.h: the first round's rotation 13 made 14 -> siphash_test every vector (64 of 64).
+- siphash.h: the finalization constant 0xff made 0xfe -> siphash_test every vector (64 of 64).
+- siphash.h: the length byte shifted 55 instead of 56 -> siphash_test the vectors of length 1 and more (63 of 64).
 - misses.c: a miss takes nothing (peeks) -> unit_v1 `guessed_game_ids_are_limited` miss(how, b) == 429; smoke the 31st miss == 429.
 - misses.c: a limited address may always look -> unit_v1 a stranger's game == 429; smoke the same.
 - v1_http.c view_of: no look before the spectators' read -> a stranger's game == 429.
