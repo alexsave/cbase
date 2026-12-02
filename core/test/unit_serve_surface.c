@@ -14,6 +14,7 @@
 #include "cbase/provider.h"
 #include "ctx.h"
 #include "ingress_process.h"
+#include "metrics.h"
 #include "net/http.h"
 #include "net/router.h"
 #include "num_parse.h"
@@ -96,7 +97,12 @@ static const cb_route ROUTES[] = {
 };
 static const cb_route_list LIST = { ROUTES, sizeof ROUTES / sizeof ROUTES[0] };
 static const cb_route_list *const LISTS[] = { &LIST };
-static const cb_app APP = { .name = "serve-surface", .routes = LISTS, .n_route_lists = 1, .storeless = true };
+// One metric, so the platform's GET /metrics is routed (section 5).
+static const cb_metric_def METRIC_DEFS[1] = { { "surface_hits", CB_METRIC_COUNTER } };
+static const cb_app APP = { .name = "serve-surface", .routes = LISTS, .n_route_lists = 1, .storeless = true,
+                            .metrics = METRIC_DEFS, .n_metrics = 1 };
+// The console's token the child serves with (CBASE_ADMIN_TOKEN), which GET /metrics asks for.
+#define SURFACE_ADMIN "serve-surface-admin-token-0123456789abcdef"
 
 // ---- the client side ----------------------------------------------------------------------------
 
@@ -350,6 +356,38 @@ static void unknown_path_404_wrong_method_405_with_allow(void) {
     cb_buf_free(&w);
 }
 
+// ---- 5. GET /metrics, the operator's -----------------------------------------------------------
+
+// The report answers only the console's bearer: without one, or with a wrong one, 401 and none of
+// the report; with it, 200 and the report (its header says the platform's rows and the app's one).
+static void metrics_answers_only_the_admin_token(void) {
+    static const char *const REFUSED[] = {
+        "GET /metrics HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        "GET /metrics HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer not-the-token\r\nConnection: close\r\n\r\n",
+        "GET /metrics HTTP/1.1\r\nHost: x\r\nAuthorization: Basic " SURFACE_ADMIN "\r\nConnection: close\r\n\r\n",
+    };
+    cb_buf w;
+    cb_buf_init(&w);
+    for (size_t i = 0; i < sizeof REFUSED / sizeof REFUSED[0]; i++) {
+        T_CHECK(raw_str(REFUSED[i], &w) > 0);
+        T_CHECK(cb_starts_with(cb_buf_cstr(&w), "HTTP/1.1 401 "));
+        T_CHECK(!strstr(cb_buf_cstr(&w), "application/octet-stream"));
+    }
+    int fd = tc_connect(g_port);
+    T_CHECK(fd >= 0);
+    tc_response r;
+    T_EQ_INT(tc_request(fd, "GET", "/metrics", "Authorization: Bearer " SURFACE_ADMIN "\r\n", NULL, 0, 10000, &r), 0);
+    T_EQ_INT(r.status, 200);
+    T_EQ_INT(r.body.len, sizeof(cb_metrics_hdr) + (CB_METRICS_N_PLATFORM + 1) * sizeof(cb_metric_row));
+    cb_metrics_hdr h;
+    memset(&h, 0, sizeof h);
+    if (r.body.len >= sizeof h) memcpy(&h, r.body.p, sizeof h);
+    T_EQ_INT(h.n_rows, CB_METRICS_N_PLATFORM + 1);
+    tc_response_free(&r);
+    close(fd);
+    cb_buf_free(&w);
+}
+
 // ---- the test -----------------------------------------------------------------------------------
 
 static const char *g_self;
@@ -360,7 +398,8 @@ int main(int argc, char **argv) {
         char *sargv[] = { argv[0], "serve", NULL };
         return cb_process_main(&cb_provider_local, &APP, 2, sargv);
     }
-    char *env[] = { "CBASE_DEV=1", "CBASE_LISTEN=127.0.0.1:0", "CBASE_STORE=", "CBASE_REQ_WORKERS=2", NULL };
+    char *env[] = { "CBASE_DEV=1", "CBASE_LISTEN=127.0.0.1:0", "CBASE_STORE=", "CBASE_REQ_WORKERS=2",
+                    "CBASE_ADMIN_TOKEN=" SURFACE_ADMIN, NULL };
     char *sargv[] = { (char *)g_self, "serve-surface", NULL };
     tp_child c;
     T_EQ_INT(tp_start(&c, sargv, env), 0);
@@ -375,6 +414,7 @@ int main(int argc, char **argv) {
     T_RUN(gets_the_raw_body_and_its_type);
     T_RUN(reads_request_headers_by_name_in_any_case);
     T_RUN(unknown_path_404_wrong_method_405_with_allow);
+    T_RUN(metrics_answers_only_the_admin_token);
 
     T_EQ_INT(tp_stop(&c, SIGTERM, 30000), 0);
     return T_DONE();

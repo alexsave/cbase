@@ -787,6 +787,7 @@ Each line: file, mutation, the assertion that went red. The test binary was dele
 - metrics.c: the route registered with no registry -> `metrics_route` r.status == 404.
 - metrics.c: a short cap not refused -> `registry_report` cb_metrics_report(m, NULL, 7000, buf, need_app - 1) == 0.
 - metrics.c: errors_5xx row written as 0 -> `registry_report` row_at(buf, 1)->total == 5.
+- metrics.c (2026-12-02, GET /metrics behind the console's token): the `cb_admin_authorized` line in `h_metrics` deleted -> `metrics_route` metrics_get(&ctx, "Bearer " METRICS_ADMIN, &r) == 404 (no token set), metrics_get(&ctx, NULL, &r) == 401, the wrong-bearer and Basic 401s, and the no-report checks; over the wire, unit_serve_surface.c `metrics_answers_only_the_admin_token` cb_starts_with(..., "HTTP/1.1 401 ") and !strstr(..., "application/octet-stream") for each of the three refused requests.
 - fz_metrics.c found two defects before any mutation was tried (both above, both kept as repro seeds): 4 M runs clean after the fixes.
 
 ## The client (2026-10-22)

@@ -162,7 +162,8 @@ struct cb_app {
     int (*serve_open)(cb_ctx *ctx, char *err, size_t cap);
     void (*serve_close)(cb_ctx *ctx);
     // What the app counts (metrics.h): one row per metric, by name and kind; the platform keeps
-    // them and serves GET /metrics. NULL / 0: none, and no such route.
+    // them and serves GET /metrics, behind the console's token (CBASE_ADMIN_TOKEN, as /admin/api/*).
+    // NULL / 0: none, and no such route.
     const struct cb_metric_def_s *metrics;
     int                  n_metrics;
     // The domain of the account emails a username derives (auth/auth_http.h, "A name is an

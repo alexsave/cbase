@@ -16,7 +16,10 @@
 //                  them: the counting itself is untouched) and the app's after, so a page
 //                  decodes every app's numbers with one reader structgen writes from this header.
 //   the route      GET /metrics answers the report (application/octet-stream, no cache) when
-//                  the app declares a table; an app with none serves nothing new.
+//                  the app declares a table; an app with none serves nothing new. It is the
+//                  operator's: it answers only a request with the console's bearer
+//                  (Authorization: Bearer <CBASE_ADMIN_TOKEN>, admin/admin.h cb_admin_authorized),
+//                  and 404 on a deploy with no token set.
 #ifndef CB_METRICS_H
 #define CB_METRICS_H
 
