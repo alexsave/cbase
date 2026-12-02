@@ -575,6 +575,15 @@ typedef struct {
     const char *scope;      // NULL: the grant's
 } oauth_ask;
 
+// Gives back the token this rotation just spent (store.h refresh_unspend), when this rotation was the one that spent
+// it: `r` is the row the take returned, so a token that was already spent (a retry inside the grace) is left as it was.
+// A store failure is logged and leaves the token spent, as a refusal did before; the caller's refusal stands either way.
+static void unspend(cb_auth *a, const char *hash, const cb_refresh_row *r, int64_t now) {
+    if (r->revoked) return;
+    int rc = CB_STORE_CALL(a->store, refresh_unspend, hash, now, r->expires_at);
+    if (rc != CB_OK) CB_WARN("auth", "session %s: a refused refresh token could not be given back: %s", r->session_id, cb_strerror(rc));
+}
+
 // THE ONE ROTATION (rotation, the grace, reuse detection, the session checks), for both kinds of refresh
 // token: `ask` NULL is cb_auth_refresh (a first-party token only), else cb_auth_oauth_refresh (an "o1."
 // token only, then its grant's checks). A token of the other kind is refused before any row is read.
@@ -639,16 +648,19 @@ static int refresh_as(cb_auth *a, const char *refresh_token, const oauth_ask *as
         return rc == CB_OK ? CB_AUTH_E_BAD_REFRESH : rc;
     }
     if (rc != CB_OK) return rc;
+    // The three refusals below are the ask's fault, not the token's, and the rotation above has already spent it:
+    // give it back (unspend), or a wrong client_id from a stranger holding a stolen token would burn the owner's, and
+    // the owner's retry past the grace would read as reuse and revoke the whole session.
     if (strcmp(g.client_id, ask->client_id) != 0) {
-        // Another client's token: refused, the session left alone (the token itself is spent: a client id
-        // that does not match is a bad request, and the holder's next refresh within the grace still works).
+        // Another client's token: refused, the session and the token left alone.
         CB_WARN("auth", "session %s: a refresh token presented by client %s, issued to another", r.session_id, ask->client_id);
+        unspend(a, h, &r, now);
         return CB_AUTH_E_BAD_REFRESH;
     }
-    if (ask->resource && strcmp(g.resource, ask->resource) != 0) return CB_AUTH_E_BAD_RESOURCE;
+    if (ask->resource && strcmp(g.resource, ask->resource) != 0) { unspend(a, h, &r, now); return CB_AUTH_E_BAD_RESOURCE; }
     const char *scope = g.scope;
     if (ask->scope) {
-        if (!cb_oauth_scope_has_all(g.scope, ask->scope)) return CB_AUTH_E_BAD_SCOPE;   // narrowing only
+        if (!cb_oauth_scope_has_all(g.scope, ask->scope)) { unspend(a, h, &r, now); return CB_AUTH_E_BAD_SCOPE; }   // narrowing only
         scope = ask->scope;
     }
     return issue_as(a, &u, &sess, &g, scope, out);

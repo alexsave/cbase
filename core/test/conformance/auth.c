@@ -137,6 +137,66 @@ static void refresh_expiry(void) {
     T_EQ_INT(r.expires_at, 0);
 }
 
+// Un-spending (store.h refresh_unspend): only the first take, only at its own stamp.
+static void refresh_unspend_gives_the_first_take_back(void) {
+    int64_t t0 = now_ms();
+    cb_user_row u;
+    new_user(&u, "uns", t0);
+    cb_uuid sess;
+    new_id(sess);
+    char h[65];
+    new_token(h, &u, sess, t0, t0 + 3600000);
+    cb_refresh_row r;
+    // Never spent: nothing matches, whatever the stamp, and 0 is no stamp.
+    T_EQ_INT(CB_STORE_CALL(S, refresh_unspend, h, t0 + 10, t0 + 3600000), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(S, refresh_unspend, h, 0, t0 + 3600000), CB_E_NOT_FOUND);
+    T_EQ_INT(take(h, t0 + 10, SPENT, &r), CB_OK);
+    // A stamp that is not the take's: untouched, still spent.
+    T_EQ_INT(CB_STORE_CALL(S, refresh_unspend, h, t0 + 11, t0 + 3600000), CB_E_NOT_FOUND);
+    T_EQ_INT(take(h, t0 + 20, SPENT, &r), CB_OK);
+    T_CHECK(r.revoked);
+    T_EQ_INT(r.revoked_at, t0 + 10);
+    T_EQ_INT(r.expires_at, t0 + 10 + SPENT);
+    // The take's own stamp: unspent, its end back, and the next take is a first take again.
+    T_EQ_INT(CB_STORE_CALL(S, refresh_unspend, h, t0 + 10, t0 + 3600000), CB_OK);
+    T_EQ_INT(take(h, t0 + 30, SPENT, &r), CB_OK);
+    T_CHECK(!r.revoked);
+    T_EQ_INT(r.revoked_at, 0);
+    T_EQ_INT(r.expires_at, t0 + 3600000);
+    T_EQ_INT(r.created_at, t0);
+    T_EQ_STR(r.session_id, sess);
+    // The second spending stamped t0 + 30, so the first stamp no longer undoes it, and the new one does.
+    T_EQ_INT(CB_STORE_CALL(S, refresh_unspend, h, t0 + 10, t0 + 3600000), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(S, refresh_unspend, h, t0 + 30, t0 + 3600000), CB_OK);
+    // A hash that is none, or not a hash.
+    char none[65];
+    new_hash(none);
+    T_EQ_INT(CB_STORE_CALL(S, refresh_unspend, none, t0 + 10, t0 + 3600000), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(S, refresh_unspend, "00", t0 + 10, t0 + 3600000), CB_E_NOT_FOUND);
+    // A spent row that has no stamp (revoked_at 0, a migrated one): stamp 0 matches nothing, so it is not undone.
+    char migrated[65];
+    new_hash(migrated);
+    cb_refresh_row m;
+    memset(&m, 0, sizeof m);
+    strcpy(m.token_hash, migrated);
+    strcpy(m.user_id, u.id);
+    strcpy(m.session_id, sess);
+    m.created_at = t0;
+    m.expires_at = t0 + 3600000;
+    m.revoked = true;
+    T_EQ_INT(CB_STORE_CALL(S, refresh_put, &m), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, refresh_unspend, migrated, 0, t0 + 3600000), CB_E_NOT_FOUND);
+    T_EQ_INT(take(migrated, t0 + 5, SPENT, &r), CB_OK);
+    T_CHECK(r.revoked);
+    // A token with no end of its own comes back with the end the take gave it (store.h).
+    char forever[65];
+    new_token(forever, &u, sess, t0, 0);
+    T_EQ_INT(take(forever, t0 + 10, SPENT, &r), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, refresh_unspend, forever, t0 + 10, 0), CB_OK);
+    T_EQ_INT(take(forever, t0 + 20, SPENT, &r), CB_OK);
+    T_CHECK(!r.revoked);
+}
+
 // THE DOUBLE TAKE: several takes of one token at once; exactly one sees it unspent.
 #define TAKERS 8
 #define ROUNDS 12
@@ -776,6 +836,7 @@ int ca_auth_run(const cs_backend *b, int *checks) {
         fprintf(stderr, "conformance/auth: %s, run %08x\n", b->name, RUN);
         T_RUN(refresh_is_taken_once);
         T_RUN(refresh_expiry);
+        T_RUN(refresh_unspend_gives_the_first_take_back);
         T_RUN(refresh_double_take);
         T_RUN(generation_moves_in_the_same_write);
         T_RUN(delete_takes_its_own_and_only_its_own);

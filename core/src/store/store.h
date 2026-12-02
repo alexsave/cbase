@@ -220,6 +220,13 @@ typedef struct cb_store_ops {
     // and returns its row as it was before. CB_E_NOT_FOUND for an unknown (or
     // expired) hash; a row with revoked = true was already used.
     int (*refresh_take)(cb_store *s, const char *token_hash, int64_t now_ms, int64_t spent_ms, cb_refresh_row *out);
+    // Undoes the FIRST take of a token (a refusal that came after the rotation must not burn the token):
+    // when the row is spent and its revoked_at is exactly spent_at (the now_ms that take was given), it is
+    // unspent again (revoked false, revoked_at 0) and its expires_at is set to the one the take returned
+    // (when that is 0, a row with no end of its own, the end the take set stays).
+    // CB_OK when it was; CB_E_NOT_FOUND when no row matches (gone, never spent, or spent by a take at another
+    // time, which this does not touch). put is fresh, so it cannot do this: it refuses a hash that is stored.
+    int (*refresh_unspend)(cb_store *s, const char *token_hash, int64_t spent_at, int64_t expires_at);
 
     // sessions (cb_session_row). get: CB_E_NOT_FOUND when there is none or it
     // has expired, read strongly consistent. put: the row as given. revoke:

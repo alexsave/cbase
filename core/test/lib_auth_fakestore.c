@@ -13,6 +13,7 @@
 #define FAKE_SESSIONS 128
 #define FAKE_CLIENTS  32
 #define FAKE_GRANTS   64
+#define FAKE_CODES    64
 
 typedef struct {
     pthread_mutex_t mu;
@@ -30,6 +31,8 @@ typedef struct {
     int n_clients;
     cb_oauth_grant_row grants[FAKE_GRANTS];
     int n_grants;
+    cb_oauth_code_row codes[FAKE_CODES];
+    int n_codes;
     int takes;   // refresh_take calls
 } fake;
 
@@ -222,6 +225,24 @@ static int f_refresh_take(cb_store *s, const char *hash, int64_t now_ms, int64_t
     return rc;
 }
 
+static int f_refresh_unspend(cb_store *s, const char *hash, int64_t spent_at, int64_t expires_at) {
+    fake *f = F(s);
+    int rc = CB_E_NOT_FOUND;
+    pthread_mutex_lock(&f->mu);
+    for (int j = 0; j < f->n_tokens; j++)
+        if (strcmp(f->tokens[j].token_hash, hash) == 0) {
+            if (spent_at > 0 && f->tokens[j].revoked && f->tokens[j].revoked_at == spent_at) {
+                f->tokens[j].revoked = false;
+                f->tokens[j].revoked_at = 0;
+                if (expires_at > 0) f->tokens[j].expires_at = expires_at;
+                rc = CB_OK;
+            }
+            break;
+        }
+    pthread_mutex_unlock(&f->mu);
+    return rc;
+}
+
 static int fail_find(fake *f, const char *email) {
     for (int i = 0; i < FAKE_USERS; i++)
         if (f->fail_email[i][0] && strcmp(f->fail_email[i], email) == 0) return i;
@@ -331,6 +352,56 @@ static int f_oauth_grant_get(cb_store *s, const char *session_id, int64_t now, c
     return rc;
 }
 
+static int code_find(fake *f, const char *hash) {
+    for (int i = 0; i < f->n_codes; i++)
+        if (strcmp(f->codes[i].code_hash, hash) == 0) return i;
+    return -1;
+}
+
+static int f_oauth_code_put(cb_store *s, const cb_oauth_code_row *r) {
+    fake *f = F(s);
+    int rc = CB_OK;
+    pthread_mutex_lock(&f->mu);
+    if (code_find(f, r->code_hash) >= 0) rc = CB_E_CONFLICT;
+    else if (f->n_codes == FAKE_CODES) rc = CB_E_FULL;
+    else f->codes[f->n_codes++] = *r;
+    pthread_mutex_unlock(&f->mu);
+    return rc;
+}
+
+static int f_oauth_code_take(cb_store *s, const char *hash, int64_t now, cb_oauth_code_row *out) {
+    fake *f = F(s);
+    int rc = CB_E_NOT_FOUND;
+    pthread_mutex_lock(&f->mu);
+    int i = code_find(f, hash);
+    if (i >= 0 && f->codes[i].expires_at > now) {
+        *out = f->codes[i];
+        f->codes[i].used = true;
+        rc = CB_OK;
+    }
+    pthread_mutex_unlock(&f->mu);
+    return rc;
+}
+
+static int f_oauth_code_bind(cb_store *s, const char *hash, const char *session_id) {
+    fake *f = F(s);
+    int rc = CB_E_NOT_FOUND;
+    pthread_mutex_lock(&f->mu);
+    int i = code_find(f, hash);
+    if (i >= 0) { cb_strlcpy(f->codes[i].session_id, session_id, sizeof f->codes[i].session_id); rc = CB_OK; }
+    pthread_mutex_unlock(&f->mu);
+    return rc;
+}
+
+int auth_fakestore_code(cb_store *s, const char *hash, cb_oauth_code_row *out) {
+    fake *f = F(s);
+    pthread_mutex_lock(&f->mu);
+    int i = code_find(f, hash);
+    if (i >= 0) *out = f->codes[i];
+    pthread_mutex_unlock(&f->mu);
+    return i >= 0 ? CB_OK : CB_E_NOT_FOUND;
+}
+
 void auth_fakestore_drop_grant(cb_store *s, const char *session_id) {
     fake *f = F(s);
     pthread_mutex_lock(&f->mu);
@@ -371,6 +442,7 @@ static const cb_store_ops FAKE_OPS = {
     .user_delete = f_user_delete,
     .refresh_put = f_refresh_put,
     .refresh_take = f_refresh_take,
+    .refresh_unspend = f_refresh_unspend,
     .session_put = f_session_put,
     .session_get = f_session_get,
     .session_revoke = f_session_revoke,
@@ -378,6 +450,9 @@ static const cb_store_ops FAKE_OPS = {
     .oauth_client_put = f_oauth_client_put,
     .oauth_client_get = f_oauth_client_get,
     .oauth_client_touch = f_oauth_client_touch,
+    .oauth_code_put = f_oauth_code_put,
+    .oauth_code_take = f_oauth_code_take,
+    .oauth_code_bind = f_oauth_code_bind,
     .oauth_grant_put = f_oauth_grant_put,
     .oauth_grant_get = f_oauth_grant_get,
 };

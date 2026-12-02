@@ -806,8 +806,8 @@ static void oauth_refresh_refusals(void) {
     cb_user_row row = oauth_user("of@foolish.cards", "OF", &fp);
     T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "mcp read", &s0), CB_OK);
     cb_user u;
-    // Widening the scope: refused with its own code. The token is spent by the refusal (every refresh
-    // rotates first), the session is not touched, and the same token inside the grace asks again.
+    // Widening the scope: refused with its own code. The token is given back (oauth_refusals_give_the_token_back
+    // proves it past the grace), the session is not touched, and the same token asks again.
     T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, CLIENT, NULL, "mcp write", &x), CB_AUTH_E_BAD_SCOPE);
     T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, s0.access_token, &u), CB_OK);
     T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, CLIENT, NULL, "mcp read write", &x), CB_AUTH_E_BAD_SCOPE);
@@ -835,6 +835,47 @@ static void oauth_refresh_refusals(void) {
     T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, NULL, CLIENT, NULL, NULL, &x), CB_AUTH_E_BAD_REFRESH);
     fake[0] = 'O';
     T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, fake, CLIENT, NULL, NULL, &x), CB_AUTH_E_BAD_REFRESH);
+    cb_auth_now = cb_now_ms;
+    teardown();
+}
+
+// A refusal that comes after the rotation (the client, the resource, the scope) is the ask's fault: the token is
+// given back, so past the grace the right caller still refreshes, and the wrong one cannot burn it.
+static void oauth_refusals_give_the_token_back(void) {
+    setup();
+    g_fake_now = 1700000000000LL;
+    cb_auth_now = fake_now;
+    cb_session fp, s0, x;
+    cb_user_row row = oauth_user("og@foolish.cards", "OG", &fp);
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "mcp read", &s0), CB_OK);
+    cb_user u;
+    int revoked = -1;
+    // Each refusal, then far past the grace (a spent token would now be reuse), the token unspent every time.
+    for (int round = 0; round < 3; round++) {
+        g_fake_now += CB_AUTH_REUSE_GRACE_MS * 3;
+        if (round == 0) T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, OTHER_CLIENT, NULL, NULL, &x), CB_AUTH_E_BAD_REFRESH);
+        if (round == 1) T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, CLIENT, "https://api.example/other", NULL, &x), CB_AUTH_E_BAD_RESOURCE);
+        if (round == 2) T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, CLIENT, NULL, "mcp write", &x), CB_AUTH_E_BAD_SCOPE);
+        T_EQ_INT(auth_fakestore_session_tokens(ctx.store, s0.user.session_id, &revoked), 1);   // the row stands
+        T_EQ_INT(revoked, 0);                                                                  // and is not spent
+        T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, s0.access_token, &u), CB_OK);            // the session was never touched
+    }
+    // The right caller, long past the grace: a new pair, not a reuse.
+    cb_session ok, next;
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, CLIENT, NULL, NULL, &ok), CB_OK);
+    T_EQ_STR(ok.user.session_id, s0.user.session_id);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, ok.access_token, &u), CB_OK);
+    // That one is spent now, as a refresh spends it: a retry inside the grace is answered, one past it is reuse.
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, CLIENT, NULL, NULL, &next), CB_OK);
+    g_fake_now += CB_AUTH_REUSE_GRACE_MS + 1;
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, s0.refresh_token, CLIENT, NULL, NULL, &x), CB_AUTH_E_REFRESH_USED);
+    // A refusal on an already spent token (a retry inside the grace) gives nothing back, and spends nothing more.
+    cb_session t0, t1;
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "mcp", &t0), CB_OK);
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, t0.refresh_token, CLIENT, NULL, NULL, &t1), CB_OK);
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, t0.refresh_token, OTHER_CLIENT, NULL, NULL, &x), CB_AUTH_E_BAD_REFRESH);   // the same ms
+    g_fake_now += CB_AUTH_REUSE_GRACE_MS + 1;   // past the grace of the FIRST use: the token must still read as spent
+    T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, t0.refresh_token, CLIENT, NULL, NULL, &x), CB_AUTH_E_REFRESH_USED);
     cb_auth_now = cb_now_ms;
     teardown();
 }
@@ -1032,6 +1073,7 @@ int main(void) {
     T_RUN(oauth_begin_issues_a_version_2_token);
     T_RUN(oauth_refresh_rotates_and_keeps_the_session_end);
     T_RUN(oauth_refresh_refusals);
+    T_RUN(oauth_refusals_give_the_token_back);
     T_RUN(the_two_kinds_of_refresh_token_never_cross);
     T_RUN(oauth_reuse_past_the_grace_revokes_the_session);
     T_RUN(oauth_refresh_without_a_grant_revokes);

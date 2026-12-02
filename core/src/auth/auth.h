@@ -158,7 +158,8 @@ int cb_auth_oauth_begin(cb_auth *a, const cb_user_row *u, const char *client_id,
 // no grant row (the session is revoked); CB_AUTH_E_REFRESH_USED as cb_auth_refresh answers; CB_AUTH_E_BAD_RESOURCE
 // when `resource` (NULL: not asked) is not the grant's; CB_AUTH_E_BAD_SCOPE when `scope` (NULL: the grant's) holds
 // a token the grant's does not (a refresh may narrow, never widen). The session's end does not move. A refusal
-// after the rotation (the client, the resource, the scope) has spent the token, as every refresh does.
+// after the rotation (the client, the resource, the scope) gives the token back (store.h refresh_unspend): it is the
+// ask's fault, not the token's, so the right caller can still use it, and a wrong client_id cannot burn another's.
 int cb_auth_oauth_refresh(cb_auth *a, const char *refresh_token, const char *client_id, const char *resource,
                           const char *scope, cb_session *out);
 // One session ended, as a local logout does it (the write, the held sessions, the sockets). CB_OK, or the
