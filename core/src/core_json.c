@@ -435,3 +435,281 @@ int cb_js_client_secret_claims(cb_buf *out, const char *iss, int64_t iat, int64_
     cb_jw_end(&w);
     return adm_done(&w);
 }
+
+// =====================================================================================
+// OAuth 2.1 authorization server (core_json.h).
+
+// `scopes` as a JSON array of its blank-separated tokens.
+static void oauth_scope_array(cb_jw *w, const char *scopes) {
+    cb_jw_arr(w);
+    const char *p = scopes ? scopes : "";
+    while (*p) {
+        while (*p == ' ') p++;
+        const char *e = p;
+        while (*e && *e != ' ') e++;
+        if (e > p) cb_jw_strn(w, p, (size_t)(e - p));
+        p = e;
+    }
+    cb_jw_end(w);
+}
+
+static void oauth_str_array(cb_jw *w, const char *key, const char *const *v, int n) {
+    cb_jw_key(w, key);
+    cb_jw_arr(w);
+    for (int i = 0; i < n; i++) cb_jw_str(w, v[i]);
+    cb_jw_end(w);
+}
+
+static void oauth_opt_kstr(cb_jw *w, const char *k, const char *s) {
+    if (s) cb_jw_kstr(w, k, s);
+}
+
+int cb_js_oauth_resource_metadata(cb_buf *out, const char *resource, const char *authorization_server, const char *scopes) {
+    cb_jw w;
+    cb_jw_init(&w, out);
+    cb_jw_obj(&w);
+    cb_jw_kstr(&w, "resource", resource);
+    oauth_str_array(&w, "authorization_servers", &authorization_server, 1);
+    cb_jw_key(&w, "scopes_supported");
+    oauth_scope_array(&w, scopes);
+    static const char *const bearer[] = { "header" };
+    oauth_str_array(&w, "bearer_methods_supported", bearer, 1);
+    cb_jw_end(&w);
+    return adm_done(&w);
+}
+
+int cb_js_oauth_server_metadata(cb_buf *out, const cb_js_oauth_server *m) {
+    static const char *const response_types[] = { "code" };
+    static const char *const grant_types[] = { "authorization_code", "refresh_token" };
+    static const char *const challenge_methods[] = { "S256" };
+    static const char *const auth_methods[] = { "none", "client_secret_post", "client_secret_basic" };
+    cb_jw w;
+    cb_jw_init(&w, out);
+    cb_jw_obj(&w);
+    cb_jw_kstr(&w, "issuer", m->issuer);
+    cb_jw_kstr(&w, "authorization_endpoint", m->authorization_endpoint);
+    cb_jw_kstr(&w, "token_endpoint", m->token_endpoint);
+    cb_jw_kstr(&w, "registration_endpoint", m->registration_endpoint);
+    cb_jw_kstr(&w, "revocation_endpoint", m->revocation_endpoint);
+    oauth_str_array(&w, "response_types_supported", response_types, 1);
+    oauth_str_array(&w, "grant_types_supported", grant_types, 2);
+    oauth_str_array(&w, "code_challenge_methods_supported", challenge_methods, 1);
+    oauth_str_array(&w, "token_endpoint_auth_methods_supported", auth_methods, 3);
+    oauth_str_array(&w, "revocation_endpoint_auth_methods_supported", auth_methods, 3);
+    cb_jw_key(&w, "scopes_supported");
+    oauth_scope_array(&w, m->scopes);
+    cb_jw_kbool(&w, "authorization_response_iss_parameter_supported", true);
+    cb_jw_end(&w);
+    return adm_done(&w);
+}
+
+int cb_js_oauth_token(cb_buf *out, const char *access_token, int64_t expires_in_s, const char *refresh_token, const char *scope) {
+    cb_jw w;
+    cb_jw_init(&w, out);
+    cb_jw_obj(&w);
+    cb_jw_kstr(&w, "access_token", access_token);
+    cb_jw_kstr(&w, "token_type", "Bearer");
+    cb_jw_kint(&w, "expires_in", expires_in_s);
+    oauth_opt_kstr(&w, "refresh_token", refresh_token);
+    oauth_opt_kstr(&w, "scope", scope);
+    cb_jw_end(&w);
+    return adm_done(&w);
+}
+
+int cb_js_oauth_error(cb_buf *out, const char *error, const char *description) {
+    cb_jw w;
+    cb_jw_init(&w, out);
+    cb_jw_obj(&w);
+    cb_jw_kstr(&w, "error", error);
+    oauth_opt_kstr(&w, "error_description", description);
+    cb_jw_end(&w);
+    return adm_done(&w);
+}
+
+int cb_js_oauth_registration(cb_buf *out, const cb_js_oauth_client *c) {
+    static const char *const both[] = { "authorization_code", "refresh_token" };
+    static const char *const code[] = { "code" };
+    cb_jw w;
+    cb_jw_init(&w, out);
+    cb_jw_obj(&w);
+    cb_jw_kstr(&w, "client_id", c->client_id);
+    cb_jw_kint(&w, "client_id_issued_at", c->issued_at_s);
+    if (c->client_secret) {
+        cb_jw_kstr(&w, "client_secret", c->client_secret);
+        cb_jw_kint(&w, "client_secret_expires_at", 0);   // RFC 7591: 0 is "does not expire"
+    }
+    oauth_opt_kstr(&w, "client_name", c->client_name);
+    oauth_str_array(&w, "redirect_uris", c->redirect_uris, c->n_redirect_uris);
+    oauth_str_array(&w, "grant_types", both, c->refresh_token ? 2 : 1);
+    oauth_str_array(&w, "response_types", code, 1);
+    cb_jw_kstr(&w, "token_endpoint_auth_method", c->token_endpoint_auth_method);
+    cb_jw_kstr(&w, "application_type", c->application_type);
+    oauth_opt_kstr(&w, "scope", c->scope);
+    cb_jw_end(&w);
+    return adm_done(&w);
+}
+
+const char *cb_oauth_reg_err_name(cb_oauth_reg_err e) {
+    return e == CB_OAUTH_REG_INVALID_REDIRECT_URI ? "invalid_redirect_uri" : "invalid_client_metadata";
+}
+
+// The members of a registration request that may appear once.
+static const char *const REG_KEYS[] = { "redirect_uris", "client_name", "token_endpoint_auth_method", "grant_types",
+                                        "response_types", "application_type", "scope" };
+#define REG_KEYS_N ((int)(sizeof REG_KEYS / sizeof REG_KEYS[0]))
+
+// Past the value that starts at json[*i] of a document cb_json_valid has passed.
+static void oauth_skip_value(const char *json, size_t n, size_t *i) {
+    int depth = 0;
+    while (*i < n) {
+        char c = json[*i];
+        if (c == '"') {
+            for ((*i)++; *i < n && json[*i] != '"'; (*i)++)
+                if (json[*i] == '\\') (*i)++;
+            (*i)++;
+            if (depth == 0) return;
+            continue;
+        }
+        if (c == '{' || c == '[') depth++;
+        else if (c == '}' || c == ']') {
+            if (depth == 0) return;   // the enclosing object's end: the scalar before it is done
+            if (--depth == 0) { (*i)++; return; }
+        } else if (c == ',' && depth == 0) {
+            return;
+        }
+        (*i)++;
+    }
+}
+
+// Does a REG_KEYS name appear twice among the top-level members of the validated object json? (A key
+// is compared unescaped, so "redirect_uris" is the same member as "redirect_uris".)
+static bool oauth_reg_dup_key(const char *json, size_t n) {
+    bool seen[REG_KEYS_N] = { false };
+    size_t i = 0;
+    while (i < n && json[i] != '{') i++;
+    for (i++; i < n;) {
+        while (i < n && (json[i] == ' ' || json[i] == '\t' || json[i] == '\n' || json[i] == '\r' || json[i] == ',')) i++;
+        if (i >= n || json[i] != '"') return false;   // the closing brace
+        size_t ks = i;
+        for (i++; i < n && json[i] != '"'; i++)
+            if (json[i] == '\\') i++;
+        i++;
+        char key[32];   // the longest name is 26 bytes
+        if (cb_json_unescape(cb_span_of(json + ks, i - ks), key, sizeof key) >= 0) {
+            for (int k = 0; k < REG_KEYS_N; k++) {
+                if (strcmp(key, REG_KEYS[k]) != 0) continue;
+                if (seen[k]) return true;
+                seen[k] = true;
+            }
+        }
+        while (i < n && json[i] != ':') i++;
+        i++;
+        while (i < n && (json[i] == ' ' || json[i] == '\t' || json[i] == '\n' || json[i] == '\r')) i++;
+        oauth_skip_value(json, n, &i);
+    }
+    return false;
+}
+
+// Is s[0..n) well-formed UTF-8 (no overlong form, no surrogate, nothing past U+10FFFF)?
+static bool utf8_well_formed(const char *s, size_t n) {
+    for (size_t i = 0; i < n;) {
+        unsigned char c = (unsigned char)s[i];
+        size_t k = c < 0x80 ? 1 : (c >= 0xC2 && c <= 0xDF) ? 2 : (c >= 0xE0 && c <= 0xEF) ? 3 : (c >= 0xF0 && c <= 0xF4) ? 4 : 0;
+        if (k == 0 || i + k > n) return false;
+        for (size_t j = 1; j < k; j++)
+            if (((unsigned char)s[i + j] & 0xC0) != 0x80) return false;
+        unsigned char c1 = k > 1 ? (unsigned char)s[i + 1] : 0;
+        if ((c == 0xE0 && c1 < 0xA0) || (c == 0xED && c1 > 0x9F) || (c == 0xF0 && c1 < 0x90) || (c == 0xF4 && c1 > 0x8F)) return false;
+        i += k;
+    }
+    return true;
+}
+
+// A string member: 0 absent, 1 read into out (at most cap-1 bytes, no NUL or control byte inside, text
+// when `text` is true also well-formed UTF-8), -1 of another type, too long or malformed.
+static int oauth_reg_str(const char *json, size_t n, const char *path, char *out, size_t cap, bool text) {
+    out[0] = 0;
+    cb_span v;
+    cb_json_type t = cb_json_find(json, n, path, &v);
+    if (t == CB_JSON_MISSING) return 0;
+    if (t != CB_JSON_STR) return -1;
+    int len = cb_json_unescape(v, out, cap);
+    if (len < 0) return -1;
+    for (int i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)out[i];
+        if (c < 0x20 || c == 0x7f) return -1;   // a NUL included
+    }
+    if (text && !utf8_well_formed(out, (size_t)len)) return -1;
+    return 1;
+}
+
+static cb_oauth_reg_err oauth_reg_refuse(cb_oauth_register_req *out, cb_oauth_reg_err e, const char *why) {
+    memset(out, 0, sizeof *out);
+    out->why = why;
+    return e;
+}
+
+cb_oauth_reg_err cb_js_oauth_register(const char *body, size_t n, cb_oauth_register_req *out) {
+    memset(out, 0, sizeof *out);
+#define REFUSE(e, why) return oauth_reg_refuse(out, e, why)
+    if (!body || n == 0 || n > CB_OAUTH_REGISTER_BODY_MAX) REFUSE(CB_OAUTH_REG_INVALID_CLIENT_METADATA, "the body is empty or longer than 4096 bytes");
+    if (!cb_json_valid(body, n) || cb_json_find(body, n, "", NULL) != CB_JSON_OBJ)
+        REFUSE(CB_OAUTH_REG_INVALID_CLIENT_METADATA, "the body is not a JSON object");
+    if (oauth_reg_dup_key(body, n)) REFUSE(CB_OAUTH_REG_INVALID_CLIENT_METADATA, "a member is given more than once");
+
+    // redirect_uris
+    int len = cb_json_array_len(body, n, "redirect_uris");
+    if (len < 1 || len > CB_OAUTH_REDIRECT_URIS_MAX)
+        REFUSE(CB_OAUTH_REG_INVALID_REDIRECT_URI, "redirect_uris must be an array of 1 to 5 strings");
+    for (int i = 0; i < len; i++) {
+        char path[32];
+        snprintf(path, sizeof path, "redirect_uris.%d", i);
+        if (oauth_reg_str(body, n, path, out->redirect_uris[i], sizeof out->redirect_uris[i], false) != 1 || !out->redirect_uris[i][0])
+            REFUSE(CB_OAUTH_REG_INVALID_REDIRECT_URI, "each redirect_uris entry must be a string of 1 to 255 bytes without control characters");
+        out->n_redirect_uris++;
+    }
+
+    if (oauth_reg_str(body, n, "client_name", out->client_name, sizeof out->client_name, true) < 0)
+        REFUSE(CB_OAUTH_REG_INVALID_CLIENT_METADATA, "client_name must be text of at most 100 bytes without control characters");
+    if (oauth_reg_str(body, n, "scope", out->scope, sizeof out->scope, true) < 0)
+        REFUSE(CB_OAUTH_REG_INVALID_CLIENT_METADATA, "scope must be text of at most 256 bytes without control characters");
+
+    int r = oauth_reg_str(body, n, "token_endpoint_auth_method", out->token_endpoint_auth_method, sizeof out->token_endpoint_auth_method, false);
+    if (r == 0) strcpy(out->token_endpoint_auth_method, "none");
+    else if (r < 0 || (strcmp(out->token_endpoint_auth_method, "none") != 0 && strcmp(out->token_endpoint_auth_method, "client_secret_post") != 0 &&
+                       strcmp(out->token_endpoint_auth_method, "client_secret_basic") != 0))
+        REFUSE(CB_OAUTH_REG_INVALID_CLIENT_METADATA, "token_endpoint_auth_method must be none, client_secret_post or client_secret_basic");
+
+    r = oauth_reg_str(body, n, "application_type", out->application_type, sizeof out->application_type, false);
+    if (r == 0) strcpy(out->application_type, "web");
+    else if (r < 0 || (strcmp(out->application_type, "web") != 0 && strcmp(out->application_type, "native") != 0))
+        REFUSE(CB_OAUTH_REG_INVALID_CLIENT_METADATA, "application_type must be web or native");
+
+    out->refresh_token = true;
+    cb_json_type gt = cb_json_find(body, n, "grant_types", NULL);
+    if (gt != CB_JSON_MISSING) {
+        len = gt == CB_JSON_ARR ? cb_json_array_len(body, n, "grant_types") : -1;
+        bool code = false, refresh = false;
+        if (len < 1 || len > 4) REFUSE(CB_OAUTH_REG_INVALID_CLIENT_METADATA, "grant_types must be an array of authorization_code and refresh_token");
+        for (int i = 0; i < len; i++) {
+            char path[32], g[24];
+            snprintf(path, sizeof path, "grant_types.%d", i);
+            if (oauth_reg_str(body, n, path, g, sizeof g, false) != 1) REFUSE(CB_OAUTH_REG_INVALID_CLIENT_METADATA, "grant_types must be an array of authorization_code and refresh_token");
+            if (strcmp(g, "authorization_code") == 0) code = true;
+            else if (strcmp(g, "refresh_token") == 0) refresh = true;
+            else REFUSE(CB_OAUTH_REG_INVALID_CLIENT_METADATA, "grant_types may hold only authorization_code and refresh_token");
+        }
+        if (!code) REFUSE(CB_OAUTH_REG_INVALID_CLIENT_METADATA, "grant_types must include authorization_code");
+        out->refresh_token = refresh;
+    }
+
+    cb_json_type rt = cb_json_find(body, n, "response_types", NULL);
+    if (rt != CB_JSON_MISSING) {
+        char c[8];
+        if (rt != CB_JSON_ARR || cb_json_array_len(body, n, "response_types") != 1 || oauth_reg_str(body, n, "response_types.0", c, sizeof c, false) != 1 ||
+            strcmp(c, "code") != 0)
+            REFUSE(CB_OAUTH_REG_INVALID_CLIENT_METADATA, "response_types must be [\"code\"]");
+    }
+#undef REFUSE
+    return CB_OAUTH_REG_OK;
+}
