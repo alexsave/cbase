@@ -97,6 +97,10 @@ void cb_https_response_free(cb_https_response *r) {
 
 // ---- the parser ---------------------------------------------------------------
 
+// The most a response head, or a chunked body's trailer section, may span: past it the peer is
+// refused (CB_E_IO) instead of waited on, so a hostile upstream cannot grow the input buffer.
+#define HEAD_MAX 65536
+
 // The end of the line starting at p (the CR of its CRLF), or NULL when no CRLF yet.
 static const uint8_t *line_end(const uint8_t *p, const uint8_t *end) {
     for (const uint8_t *q = p; q + 1 < end; q++)
@@ -157,12 +161,16 @@ static long chunked(const uint8_t *p, const uint8_t *end, cb_buf *out) {
         if (digits == 0 || (q < e && *q != ';' && *q != ' ' && *q != '\t')) return -1;
         s = e + 2;
         if (sz == 0) {
-            // Trailers: header lines until an empty one.
+            // Trailers: header lines until an empty one, within HEAD_MAX like a head: without the
+            // bound a peer that never sends the blank line keeps this "incomplete" while exchange()
+            // grows the buffer and parses it again, until the deadline.
+            const uint8_t *t0 = s;
             for (;;) {
                 const uint8_t *te = line_end(s, end);
-                if (!te) return 0;
+                if (!te) return (end - t0) > HEAD_MAX ? -1 : 0;
                 bool empty = te == s;
                 s = te + 2;
+                if ((s - t0) > HEAD_MAX) return -1;
                 if (empty) return (long)(s - p);
             }
         }
@@ -183,7 +191,7 @@ int cb_https_parse_response(const uint8_t *buf, size_t len, bool head_only, bool
         const uint8_t *he = NULL;
         for (const uint8_t *q = p; q + 3 < end; q++)
             if (q[0] == '\r' && q[1] == '\n' && q[2] == '\r' && q[3] == '\n') { he = q + 4; break; }
-        if (!he) return eof || (end - p) > 65536 ? CB_E_IO : 0;
+        if (!he) return eof || (end - p) > HEAD_MAX ? CB_E_IO : 0;
         int minor = -1, status = 0;
         if ((size_t)(he - p) < 12 || memcmp(p, "HTTP/1.", 7) != 0 || (p[7] != '0' && p[7] != '1') || p[8] != ' ')
             return CB_E_IO;
