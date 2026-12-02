@@ -354,6 +354,12 @@ static void metadata_headers_methods_and_cors(void) {
     T_EQ_INT(send_rq((rq){ .method = "GET", .path = "/.well-known/oauth-protected-resource", .origin = "https://other.example" }), 200);
     T_CHECK(has_header("Access-Control-Allow-Origin", "*"));
     T_CHECK(has_header("Cache-Control", "no-store"));
+    T_EQ_INT(send_rq((rq){ .method = "GET", .path = "/.well-known/oauth-protected-resource/mcp", .origin = "https://other.example" }), 200);
+    T_CHECK(has_header("Access-Control-Allow-Origin", "*"));
+    T_EQ_INT(send_rq((rq){ .method = "GET", .path = "/.well-known/oauth-authorization-server", .origin = "https://other.example" }), 200);
+    T_CHECK(has_header("Access-Control-Allow-Origin", "*"));   // the handler's own: no listed origin makes it
+    T_EQ_INT(send_rq((rq){ .method = "GET", .path = "/.well-known/oauth-authorization-server" }), 200);   // and with no Origin at all
+    T_CHECK(has_header("Access-Control-Allow-Origin", "*"));
     T_EQ_INT(send_rq((rq){ .method = "OPTIONS", .path = "/.well-known/oauth-protected-resource", .origin = "https://other.example" }), 403);
     T_CHECK(strstr(g_a.headers, "Access-Control-Allow-Origin") == NULL);
     T_EQ_INT(send_rq((rq){ .method = "OPTIONS", .path = "/.well-known/oauth-protected-resource", .origin = "https://listed.example" }), 200);
@@ -406,7 +412,7 @@ static void register_a_public_client(void) {
     T_CHECK(strncmp(id, "c_", 2) == 0);
     T_CHECK(cb_oauth_client_id_valid(id));
     T_CHECK(strstr(g_a.body, "\"client_secret\"") == NULL);          // a public client has none
-    T_CHECK(strstr(g_a.body, "\"client_id_issued_at\":1800000000") != NULL);   // seconds
+    T_CHECK(strstr(g_a.body, "\"client_id_issued_at\":1800000000,") != NULL);   // seconds, not ms
     T_CHECK(strstr(g_a.body, "\"redirect_uris\":[\"https://claude.ai/api/mcp/auth_callback\"]") != NULL);   // echoed exactly
     T_EQ_STR(member("client_name", v, sizeof v), "Claude");
     T_EQ_STR(member("token_endpoint_auth_method", v, sizeof v), "none");
@@ -546,10 +552,13 @@ static void register_is_limited_per_address(void) {
     // Another address has its own bucket.
     g_peer = "198.51.100.8";
     T_EQ_INT(reg("application/json", REG_OK), 201);
-    // An hour later the first address has its tokens back (burst per hour).
+    // The burst is per hour, refilled evenly: 3 an hour is a token every 20 minutes, so 10 minutes on there
+    // is none, and an hour on all three are back.
     g_peer = "198.51.100.7";
     T_EQ_INT(reg("application/json", REG_OK), 429);
-    g_now += 3600 * 1000LL;
+    g_now += 600 * 1000LL;
+    T_EQ_INT(reg("application/json", REG_OK), 429);
+    g_now += 3000 * 1000LL;
     T_EQ_INT(reg("application/json", REG_OK), 201);
     // A bad request costs its address one, like any other.
     g_peer = "198.51.100.9";
@@ -564,6 +573,13 @@ static void register_is_limited_per_address(void) {
     T_EQ_INT(reg("application/json", REG_OK), 429);
     g_peer = NULL;
     teardown();
+}
+
+// The rule's own numbers, read before any configuration touches them (main runs this first).
+static void register_limit_defaults(void) {
+    T_EQ_INT(cb_limit_rules[CB_LIMIT_REGISTER_IP].burst, 20);                 // CBASE_OAUTH_REGISTER_BURST's default
+    T_EQ_INT(cb_limit_rules[CB_LIMIT_REGISTER_IP].window_ms, 3600 * 1000LL);  // an hour
+    T_CHECK(CB_LIMIT_REGISTER_IP < CB_LIMIT_KINDS);
 }
 
 static int g_fail_rc;
@@ -811,6 +827,7 @@ static void require_quotes_are_escaped(void) {
 
 int main(void) {
     cb_log_init(CB_LOG_INFO, 512);
+    T_RUN(register_limit_defaults);
     T_RUN(oauth_off_changes_nothing);
     T_RUN(oauth_routes_exist_only_when_on);
     T_RUN(metadata_documents);
