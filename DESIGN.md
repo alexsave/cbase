@@ -130,7 +130,7 @@ Checkpoints never run inside a commit: the writer's automatic checkpoint is off,
 
 DynamoDB: one table, PROVISIONED (below), point-in-time recovery on, TTL on `expires_at` (epoch seconds).
 Two overloaded indexes, `gsi1` (`gsi1pk`, `gsi1sk`) and `gsi2` (`gsi2pk`, `gsi2sk`), all four keys String, both projecting ALL.
-`providers/aws/src/aws_json.h` owns these names and "THE ITEM LAYOUT", the item table of the platform's families (`USER#`, `EMAIL#`, `AUTHFAIL#`, `REFRESH#`, `SESSION#`), after which a product's own families follow; `providers/aws/test/unit_dynamo.c` reads `providers/aws/ops/cbase.yaml` and fails when the template disagrees.
+`providers/aws/src/aws_json.h` owns these names and "THE ITEM LAYOUT", the item table of the platform's families (`USER#`, `EMAIL#`, `AUTHFAIL#`, `REFRESH#`, `SESSION#`, and the OAuth server's `OAUTHCLIENT#`, `OAUTHCODE#`, `OAUTHGRANT#`), after which a product's own families follow; `providers/aws/test/unit_dynamo.c` reads `providers/aws/ops/cbase.yaml` and fails when the template disagrees.
 The request bodies are pure functions in `aws_json.c`; `store_dynamo.c` decides only which requests to send in which order, through `aws/aws_call.h` (the one signed-request step), and honours `AWS_ENDPOINT_URL_DYNAMODB`.
 
 `make check-dynamo` runs the store conformance suite (`core/test/conformance/`) and the product's own runs against Amazon's DynamoDB Local, with the table made from the template itself (`providers/aws/ops/dynamo_local.sh` and `dynamo_table.py`, which refuses any property it does not carry over, so the two cannot drift).

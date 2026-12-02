@@ -73,7 +73,7 @@ Not declared (NULL / 0), nothing is checked: a server behind an edge (CloudFront
 ### 2.2 The store, and the product's rows
 
 The store is one interface (`core/src/store/store.h`, a table of operations called through `CB_STORE_CALL`) with a backend per provider: SQLite under `local` (`providers/local/src/store/store_sqlite.c`), DynamoDB under `aws` (`providers/aws/src/store/store_dynamo.c`).
-The platform's own rows are the accounts and what authentication keeps: users, sessions, refresh tokens, failed sign-ins, linked identities and one-time claims.
+The platform's own rows are the accounts and what authentication keeps: users, sessions, refresh tokens, failed sign-ins, linked identities, one-time claims and the OAuth server's clients, authorization codes and grants (each expiring by its own `expires_at`: DynamoDB's TTL, or SQLite's sweep at the next write into the table).
 
 SQLite keeps them in plain tables (`providers/local/sql/schema.sql`, applied at every open in one transaction and stamped with `CB_SCHEMA_VERSION`; a newer database is refused).
 DynamoDB keeps them as items on one table through the item layer (`core/src/store/items.h`, which only that backend implements): a string pk and sk, typed attributes, two overloaded indexes, conditional writes, transactions of up to 100 writes, Query with paging, and TTL; the layout is in `providers/aws/src/aws_json.h` ("THE ITEM LAYOUT"), and `core/src/store/rows_auth.c` writes the session, refresh-token and sign-in-failure rows over it.

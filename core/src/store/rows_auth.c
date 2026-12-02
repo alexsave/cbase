@@ -537,3 +537,170 @@ int cb_rows_once_claim(cb_store *s, const char *k, int64_t expires_at, int64_t n
     w.cond[w.n_cond++] = (cb_iclause){ .check = CB_C_ABSENT_OR_LT, .v = CB_AVN(CB_ITEM_TTL_MS, now_ms + 1) };
     return s->ops->item_write(s, &w, NULL);
 }
+
+// ---- the OAuth server's rows (store.h cb_oauth_*_row; store_priv.h is the one validity rule) -----------
+//
+// Hashes and ids are the only secrets-adjacent values stored (a client's secret and a code only as their
+// SHA-256, the PKCE challenge being a hash itself), so the admin console may browse these families as they
+// stand. A user's delete does not reach them: each carries its TTL (the row's expires_at).
+
+// OAUTHCLIENT#<client_id> CLIENT; TTL the client's retention. A client in use is touched.
+int cb_rows_oauth_client_put(cb_store *s, const cb_oauth_client_row *r) {
+    if (!cb_oauth_client_ok(r)) return CB_E_INVALID;
+    char pk[KEY_MAX];
+    const char *uris[CB_OAUTH_REDIRECTS_MAX];
+    for (int i = 0; i < r->n_redirects; i++) uris[i] = r->redirect_uris[i];
+    cb_av a[11];
+    int n = 0;
+    a[n++] = CB_AVS("client_id", r->client_id);
+    a[n++] = CB_AVS("secret_hash", r->secret_hash);
+    a[n++] = CB_AVS("name", r->name);
+    if (r->n_redirects > 0) a[n++] = CB_AVSL("redirect_uris", uris, r->n_redirects);
+    a[n++] = CB_AVN("application_type", r->application_type);
+    a[n++] = CB_AVN("auth_method", r->auth_method);
+    a[n++] = CB_AVBOOL("refresh_token", r->refresh_token);
+    a[n++] = CB_AVS("scope", r->scope);
+    a[n++] = CB_AVN("created_at", r->created_at);
+    return put(s, (cb_ikey){ key(pk, sizeof pk, "OAUTHCLIENT#", r->client_id), "CLIENT" }, a, n, r->expires_at, false);
+}
+
+int cb_rows_oauth_client_get(cb_store *s, const char *id, int64_t now_ms, cb_oauth_client_row *out) {
+    memset(out, 0, sizeof *out);
+    if (!cb_store_client_id_ok(id)) return CB_E_NOT_FOUND;
+    char pk[KEY_MAX];
+    cb_item it;
+    cb_item_init(&it);
+    int rc = s->ops->item_get(s, (cb_ikey){ key(pk, sizeof pk, "OAUTHCLIENT#", id), "CLIENT" }, true, &it);
+    int64_t expires = 0;
+    if (rc == CB_OK && (!cb_item_n(&it, CB_ITEM_TTL_MS, &expires) || !cb_item_s(&it, "client_id", out->client_id, sizeof out->client_id)))
+        rc = CB_E_DB;
+    if (rc == CB_OK && expires <= now_ms) rc = CB_E_NOT_FOUND;   // TTL deletion lags by up to days: past its time reads as none
+    if (rc == CB_OK) {
+        cb_item_s(&it, "secret_hash", out->secret_hash, sizeof out->secret_hash);
+        cb_item_s(&it, "name", out->name, sizeof out->name);
+        cb_av l;
+        if (cb_item_get(&it, "redirect_uris", &l) && l.kind == CB_AV_SL)
+            for (int i = 0; i < l.n_list && out->n_redirects < CB_OAUTH_REDIRECTS_MAX; i++)
+                snprintf(out->redirect_uris[out->n_redirects++], CB_OAUTH_URI_MAX, "%s", l.list[i]);
+        out->application_type = (int)cb_item_n_or(&it, "application_type", 0);
+        out->auth_method = (int)cb_item_n_or(&it, "auth_method", 0);
+        cb_item_bool(&it, "refresh_token", &out->refresh_token);
+        cb_item_s(&it, "scope", out->scope, sizeof out->scope);
+        out->created_at = cb_item_n_or(&it, "created_at", 0);
+        out->expires_at = expires;
+    }
+    cb_item_free(&it);
+    if (rc != CB_OK) memset(out, 0, sizeof *out);
+    return rc;
+}
+
+// A present-only move of the TTL (CB_E_NOT_FOUND when the client is gone).
+int cb_rows_oauth_client_touch(cb_store *s, const char *id, int64_t expires_at) {
+    if (!cb_store_client_id_ok(id) || expires_at <= 0) return CB_E_INVALID;
+    char pk[KEY_MAX];
+    cb_iwrite w = { .op = CB_IW_UPDATE, .key = { key(pk, sizeof pk, "OAUTHCLIENT#", id), "CLIENT" }, .ttl_ms = expires_at,
+                    .ttl_how = CB_SET_TO };
+    w.cond[w.n_cond++] = CB_IF_EXISTS;
+    int rc = s->ops->item_write(s, &w, NULL);
+    return rc == CB_E_CONFLICT ? CB_E_NOT_FOUND : rc;
+}
+
+// OAUTHCODE#<code_hash> CODE; TTL the retention (valid_until and ten minutes).
+int cb_rows_oauth_code_put(cb_store *s, const cb_oauth_code_row *r) {
+    if (!cb_oauth_code_ok(r)) return CB_E_INVALID;
+    char pk[KEY_MAX];
+    cb_av a[11];
+    int n = 0;
+    a[n++] = CB_AVS("code_hash", r->code_hash);
+    a[n++] = CB_AVS("client_id", r->client_id);
+    a[n++] = CB_AVS("redirect_uri", r->redirect_uri);
+    a[n++] = CB_AVS("challenge", r->challenge);
+    a[n++] = CB_AVS("resource", r->resource);
+    a[n++] = CB_AVS("scope", r->scope);
+    a[n++] = CB_AVS("user_id", r->user_id);
+    if (r->session_id[0]) a[n++] = CB_AVS("session_id", r->session_id);
+    a[n++] = CB_AVN("created_at", r->created_at);
+    a[n++] = CB_AVN("valid_until", r->valid_until);
+    a[n++] = CB_AVBOOL("used", r->used);
+    return put(s, (cb_ikey){ key(pk, sizeof pk, "OAUTHCODE#", r->code_hash), "CODE" }, a, n, r->expires_at, true);
+}
+
+// The row as it was, and used = true in the same write: ONE conditional UpdateItem (the item exists and is not
+// past its retention) returning the old item, so of several takes at once exactly one reads used = false. A
+// refusal is a row that is none or past its time, and nothing is changed.
+int cb_rows_oauth_code_take(cb_store *s, const char *hash, int64_t now_ms, cb_oauth_code_row *out) {
+    memset(out, 0, sizeof *out);
+    if (!cb_store_hash_ok(hash)) return CB_E_NOT_FOUND;
+    char pk[KEY_MAX];
+    const cb_iset sets[] = { { CB_AVBOOL("used", true), CB_SET_TO } };
+    cb_iwrite w = { .op = CB_IW_UPDATE, .key = { key(pk, sizeof pk, "OAUTHCODE#", hash), "CODE" }, .sets = sets, .n_sets = 1,
+                    .cond = { CB_IF_EXISTS, { CB_C_ABSENT_OR_GT, CB_AVN(CB_ITEM_TTL_MS, now_ms) } }, .n_cond = 2 };
+    cb_item old;
+    cb_item_init(&old);
+    int rc = s->ops->item_write(s, &w, &old);
+    if (rc == CB_E_CONFLICT) rc = CB_E_NOT_FOUND;
+    if (rc == CB_OK) {
+        if (!cb_item_s(&old, "code_hash", out->code_hash, sizeof out->code_hash) ||
+            !cb_item_s(&old, "client_id", out->client_id, sizeof out->client_id) ||
+            !cb_item_s(&old, "user_id", out->user_id, sizeof out->user_id))
+            rc = CB_E_DB;
+        cb_item_s(&old, "redirect_uri", out->redirect_uri, sizeof out->redirect_uri);
+        cb_item_s(&old, "challenge", out->challenge, sizeof out->challenge);
+        cb_item_s(&old, "resource", out->resource, sizeof out->resource);
+        cb_item_s(&old, "scope", out->scope, sizeof out->scope);
+        cb_item_s(&old, "session_id", out->session_id, sizeof out->session_id);
+        out->created_at = cb_item_n_or(&old, "created_at", 0);
+        out->valid_until = cb_item_n_or(&old, "valid_until", 0);
+        cb_item_bool(&old, "used", &out->used);
+        out->expires_at = cb_item_n_or(&old, CB_ITEM_TTL_MS, 0);
+    }
+    cb_item_free(&old);
+    if (rc != CB_OK) memset(out, 0, sizeof *out);
+    return rc;
+}
+
+int cb_rows_oauth_code_bind(cb_store *s, const char *hash, const char *session_id) {
+    unsigned char b[CB_UUID_BYTES];
+    if (!cb_store_hash_ok(hash) || !session_id || !cb_uuid_pack(session_id, b)) return CB_E_INVALID;
+    char pk[KEY_MAX];
+    const cb_iset sets[] = { { CB_AVS("session_id", session_id), CB_SET_TO } };
+    cb_iwrite w = { .op = CB_IW_UPDATE, .key = { key(pk, sizeof pk, "OAUTHCODE#", hash), "CODE" }, .sets = sets, .n_sets = 1 };
+    w.cond[w.n_cond++] = CB_IF_EXISTS;
+    int rc = s->ops->item_write(s, &w, NULL);
+    return rc == CB_E_CONFLICT ? CB_E_NOT_FOUND : rc;
+}
+
+// OAUTHGRANT#<session_id> GRANT; TTL the session's end.
+int cb_rows_oauth_grant_put(cb_store *s, const cb_oauth_grant_row *r) {
+    if (!cb_oauth_grant_ok(r)) return CB_E_INVALID;
+    char pk[KEY_MAX];
+    const cb_av a[] = {
+        CB_AVS("session_id", r->session_id), CB_AVS("client_id", r->client_id), CB_AVS("resource", r->resource),
+        CB_AVS("scope", r->scope), CB_AVN("created_at", r->created_at),
+    };
+    return put(s, (cb_ikey){ key(pk, sizeof pk, "OAUTHGRANT#", r->session_id), "GRANT" }, a, 5, r->expires_at, false);
+}
+
+int cb_rows_oauth_grant_get(cb_store *s, const char *session_id, int64_t now_ms, cb_oauth_grant_row *out) {
+    memset(out, 0, sizeof *out);
+    unsigned char b[CB_UUID_BYTES];
+    if (!session_id || !cb_uuid_pack(session_id, b)) return CB_E_NOT_FOUND;
+    char pk[KEY_MAX];
+    cb_item it;
+    cb_item_init(&it);
+    int rc = s->ops->item_get(s, (cb_ikey){ key(pk, sizeof pk, "OAUTHGRANT#", session_id), "GRANT" }, true, &it);
+    int64_t expires = 0;
+    if (rc == CB_OK && (!cb_item_n(&it, CB_ITEM_TTL_MS, &expires) || !cb_item_s(&it, "session_id", out->session_id, sizeof out->session_id)))
+        rc = CB_E_DB;
+    if (rc == CB_OK && expires <= now_ms) rc = CB_E_NOT_FOUND;   // TTL deletion lags: past its time reads as none
+    if (rc == CB_OK) {
+        cb_item_s(&it, "client_id", out->client_id, sizeof out->client_id);
+        cb_item_s(&it, "resource", out->resource, sizeof out->resource);
+        cb_item_s(&it, "scope", out->scope, sizeof out->scope);
+        out->created_at = cb_item_n_or(&it, "created_at", 0);
+        out->expires_at = expires;
+    }
+    cb_item_free(&it);
+    if (rc != CB_OK) memset(out, 0, sizeof *out);
+    return rc;
+}

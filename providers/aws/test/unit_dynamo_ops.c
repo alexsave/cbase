@@ -406,6 +406,140 @@ static void identities_and_claims(void) {
     cb_store_close(s);
 }
 
+// ---- the OAuth server's rows (store.h cb_oauth_*_row): their keys, TTLs and conditions ------------------
+
+#define H1 "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+#define CLIENT_ITEM(exp) \
+    "{\"pk\":{\"S\":\"OAUTHCLIENT#c_abc\"},\"sk\":{\"S\":\"CLIENT\"},\"client_id\":{\"S\":\"c_abc\"},\"secret_hash\":{\"S\":\"\"}," \
+    "\"name\":{\"S\":\"A\"},\"redirect_uris\":{\"L\":[{\"S\":\"https://a.example/cb\"},{\"S\":\"https://b.example/cb\"}]}," \
+    "\"application_type\":{\"N\":\"1\"},\"auth_method\":{\"N\":\"2\"},\"refresh_token\":{\"BOOL\":true}," \
+    "\"scope\":{\"S\":\"profile\"},\"created_at\":{\"N\":\"7\"},\"expires_ms\":{\"N\":\"" exp "\"}}"
+#define CODE_ITEM(used) \
+    "{\"pk\":{\"S\":\"OAUTHCODE#" H1 "\"},\"sk\":{\"S\":\"CODE\"},\"code_hash\":{\"S\":\"" H1 "\"},\"client_id\":{\"S\":\"c_abc\"}," \
+    "\"redirect_uri\":{\"S\":\"https://a.example/cb\"},\"challenge\":{\"S\":\"ch\"},\"resource\":{\"S\":\"r\"}," \
+    "\"scope\":{\"S\":\"s\"},\"user_id\":{\"S\":\"" U1 "\"},\"created_at\":{\"N\":\"10\"},\"valid_until\":{\"N\":\"70\"}," \
+    "\"used\":{\"BOOL\":" used "},\"expires_ms\":{\"N\":\"600070\"}}"
+
+static void oauth_rows(void) {
+    static const step steps[] = {
+        // client put: replaces (no condition), the TTL in ms and in seconds, the URIs a list
+        { "PutItem", "\"OAUTHCLIENT#c_abc\"", 200, "{}" },
+        // client get: strongly consistent; live, past its time, none
+        { "GetItem", "\"ConsistentRead\":true", 200, "{\"Item\":" CLIENT_ITEM("9000") "}" },
+        { "GetItem", "\"OAUTHCLIENT#c_abc\"", 200, "{\"Item\":" CLIENT_ITEM("9000") "}" },
+        { "GetItem", NULL, 200, NOITEM },
+        // touch: a present-only move of the TTL
+        { "UpdateItem", "attribute_exists(pk)", 200, "{}" },
+        { "UpdateItem", NULL, 400, COND_NO_ITEM },
+        // code put: fresh
+        { "PutItem", "attribute_not_exists", 200, "{}" },
+        { "PutItem", NULL, 400, COND_NO_ITEM },
+        // take: ONE conditional update, the old item back; refused when none or past its retention
+        { "UpdateItem", "attribute_exists(pk) AND (attribute_not_exists(#expires_ms) OR #expires_ms > :c1)", 200,
+          "{\"Attributes\":" CODE_ITEM("false") "}" },
+        { "UpdateItem", NULL, 200, "{\"Attributes\":" CODE_ITEM("true") "}" },
+        { "UpdateItem", NULL, 400, COND_NO_ITEM },
+        { "UpdateItem", NULL, 200, "{\"Attributes\":{\"pk\":{\"S\":\"OAUTHCODE#" H1 "\"}}}" },   // not a code
+        { "UpdateItem", NULL, 400, VALIDATION },
+        // bind: a present-only set
+        { "UpdateItem", "attribute_exists(pk)", 200, "{}" },
+        { "UpdateItem", NULL, 400, COND_NO_ITEM },
+        // grant put and get
+        { "PutItem", "\"OAUTHGRANT#" U1 "\"", 200, "{}" },
+        { "GetItem", "\"OAUTHGRANT#" U1 "\"", 200,
+          "{\"Item\":{\"pk\":{\"S\":\"OAUTHGRANT#" U1 "\"},\"sk\":{\"S\":\"GRANT\"},\"session_id\":{\"S\":\"" U1 "\"},"
+          "\"client_id\":{\"S\":\"c_abc\"},\"resource\":{\"S\":\"r\"},\"scope\":{\"S\":\"s\"},\"created_at\":{\"N\":\"3\"},"
+          "\"expires_ms\":{\"N\":\"9000\"}}}" },
+        { "GetItem", NULL, 200, "{\"Item\":{\"pk\":{\"S\":\"OAUTHGRANT#" U1 "\"},\"session_id\":{\"S\":\"" U1 "\"},\"expires_ms\":{\"N\":\"100\"}}}" },
+    };
+    RUN(steps, s);
+    cb_oauth_client_row c;
+    memset(&c, 0, sizeof c);
+    strcpy(c.client_id, "c_abc");
+    strcpy(c.name, "A");
+    c.n_redirects = 2;
+    strcpy(c.redirect_uris[0], "https://a.example/cb");
+    strcpy(c.redirect_uris[1], "https://b.example/cb");
+    c.created_at = 7;
+    c.expires_at = 9000000;
+    T_EQ_INT(CB_STORE_CALL(s, oauth_client_put, &c), CB_OK);
+    T_CHECK(strstr(sc_.bodies[0], "attribute_not_exists") == NULL);
+    T_CHECK(strstr(sc_.bodies[0], "\"expires_ms\":{\"N\":\"9000000\"}") != NULL);
+    T_CHECK(strstr(sc_.bodies[0], "\"expires_at\":{\"N\":\"9000\"}") != NULL);   // seconds
+    T_CHECK(strstr(sc_.bodies[0], "\"redirect_uris\":{\"L\":[{\"S\":\"https://a.example/cb\"},{\"S\":\"https://b.example/cb\"}]}") != NULL);
+    cb_oauth_client_row g;
+    T_EQ_INT(CB_STORE_CALL(s, oauth_client_get, "c_abc", 8999, &g), CB_OK);
+    T_EQ_INT(g.n_redirects, 2);
+    T_EQ_STR(g.redirect_uris[1], "https://b.example/cb");
+    T_EQ_INT(g.application_type, 1);
+    T_EQ_INT(g.auth_method, 2);
+    T_CHECK(g.refresh_token);
+    T_EQ_STR(g.scope, "profile");
+    T_EQ_INT(g.expires_at, 9000);
+    T_EQ_INT(CB_STORE_CALL(s, oauth_client_get, "c_abc", 9000, &g), CB_E_NOT_FOUND);   // at its end: gone
+    T_EQ_STR(g.client_id, "");
+    T_EQ_INT(CB_STORE_CALL(s, oauth_client_get, "c_none", 1, &g), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(s, oauth_client_get, "c#", 1, &g), CB_E_NOT_FOUND);   // asks nothing
+    T_EQ_INT(CB_STORE_CALL(s, oauth_client_touch, "c_abc", 77000), CB_OK);
+    T_CHECK(strstr(sc_.bodies[4], "\":expires_ms\":{\"N\":\"77000\"}") != NULL);
+    T_CHECK(strstr(sc_.bodies[4], "\":expires_at\":{\"N\":\"77\"}") != NULL);
+    T_EQ_INT(CB_STORE_CALL(s, oauth_client_touch, "c_abc", 77000), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(s, oauth_client_touch, "c_abc", 0), CB_E_INVALID);   // asks nothing
+    cb_oauth_code_row k;
+    memset(&k, 0, sizeof k);
+    strcpy(k.code_hash, H1);
+    strcpy(k.client_id, "c_abc");
+    strcpy(k.user_id, U1);
+    k.valid_until = 70;
+    k.expires_at = 600070;
+    T_EQ_INT(CB_STORE_CALL(s, oauth_code_put, &k), CB_OK);
+    T_CHECK(strstr(sc_.bodies[6], "\"OAUTHCODE#" H1 "\"") != NULL && strstr(sc_.bodies[6], "\"CODE\"") != NULL);
+    T_CHECK(strstr(sc_.bodies[6], "\"session_id\"") == NULL);   // none until bound
+    T_EQ_INT(CB_STORE_CALL(s, oauth_code_put, &k), CB_E_CONFLICT);
+    cb_oauth_code_row t;
+    T_EQ_INT(CB_STORE_CALL(s, oauth_code_take, H1, 50, &t), CB_OK);
+    T_CHECK(!t.used);
+    T_EQ_STR(t.client_id, "c_abc");
+    T_EQ_STR(t.redirect_uri, "https://a.example/cb");
+    T_EQ_STR(t.challenge, "ch");
+    T_EQ_STR(t.user_id, U1);
+    T_EQ_STR(t.session_id, "");
+    T_EQ_INT(t.valid_until, 70);
+    T_EQ_INT(t.expires_at, 600070);
+    T_CHECK(strstr(sc_.bodies[8], "\"ReturnValues\":\"ALL_OLD\"") != NULL);
+    T_CHECK(strstr(sc_.bodies[8], "\":used\":{\"BOOL\":true}") != NULL);
+    T_CHECK(strstr(sc_.bodies[8], "\":c1\":{\"N\":\"50\"}") != NULL);
+    T_CHECK(strstr(sc_.bodies[8], "expires_at") == NULL);   // the take leaves the TTL alone
+    T_EQ_INT(CB_STORE_CALL(s, oauth_code_take, H1, 51, &t), CB_OK);
+    T_CHECK(t.used);
+    T_EQ_INT(CB_STORE_CALL(s, oauth_code_take, H1, 600070, &t), CB_E_NOT_FOUND);
+    T_EQ_STR(t.user_id, "");
+    T_EQ_INT(CB_STORE_CALL(s, oauth_code_take, H1, 50, &t), CB_E_DB);
+    T_EQ_INT(CB_STORE_CALL(s, oauth_code_take, H1, 50, &t), CB_E_DB);
+    T_EQ_INT(CB_STORE_CALL(s, oauth_code_take, "short", 50, &t), CB_E_NOT_FOUND);   // asks nothing
+    T_EQ_INT(CB_STORE_CALL(s, oauth_code_bind, H1, U2), CB_OK);
+    T_CHECK(strstr(sc_.bodies[13], "\":session_id\":{\"S\":\"" U2 "\"}") != NULL);
+    T_EQ_INT(CB_STORE_CALL(s, oauth_code_bind, H1, U2), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(s, oauth_code_bind, H1, "x"), CB_E_INVALID);   // asks nothing
+    cb_oauth_grant_row gr;
+    memset(&gr, 0, sizeof gr);
+    strcpy(gr.session_id, U1);
+    strcpy(gr.client_id, "c_abc");
+    gr.expires_at = 9000;
+    T_EQ_INT(CB_STORE_CALL(s, oauth_grant_put, &gr), CB_OK);
+    T_CHECK(strstr(sc_.bodies[15], "\"GRANT\"") != NULL && strstr(sc_.bodies[15], "\"expires_at\":{\"N\":\"9\"}") != NULL);
+    cb_oauth_grant_row gg;
+    T_EQ_INT(CB_STORE_CALL(s, oauth_grant_get, U1, 8999, &gg), CB_OK);
+    T_EQ_STR(gg.client_id, "c_abc");
+    T_EQ_STR(gg.resource, "r");
+    T_EQ_INT(gg.created_at, 3);
+    T_EQ_INT(gg.expires_at, 9000);
+    T_EQ_INT(CB_STORE_CALL(s, oauth_grant_get, U1, 101, &gg), CB_E_NOT_FOUND);   // past its time
+    T_EQ_INT(CB_STORE_CALL(s, oauth_grant_get, "x", 1, &gg), CB_E_NOT_FOUND);    // asks nothing
+    T_EQ_INT(sc_.at, sc_.n);
+    cb_store_close(s);
+}
+
 // ---- games ---------------------------------------------------------------------------------------
 
 
@@ -422,7 +556,7 @@ static bool see_name(const char *name, void *ud) {
     names_seen *w = ud;
     if (w->n < 8) snprintf(w->names[w->n], sizeof w->names[0], "%s", name);
     w->n++;
-    return w->n < 3;
+    return w->n < 6;
 }
 
 static void admin_collections_are_the_families(void) {
@@ -431,18 +565,22 @@ static void admin_collections_are_the_families(void) {
     cb_store *s = NULL;
     T_EQ_INT(cb_store_open_dynamo_with("cbase", fake_send, &sc_, &s), CB_OK);
     names_seen w = { 0 };
-    T_EQ_INT(CB_STORE_CALL(s, admin_collections, see_name, &w), 3);   // stopped after three
+    T_EQ_INT(CB_STORE_CALL(s, admin_collections, see_name, &w), 6);   // stopped after six
     T_EQ_STR(w.names[0], "USER");
     T_EQ_STR(w.names[1], "EMAIL");
     T_EQ_STR(w.names[2], "REFRESH");
+    T_EQ_STR(w.names[3], "OAUTHCLIENT");
+    T_EQ_STR(w.names[4], "OAUTHCODE");
+    T_EQ_STR(w.names[5], "OAUTHGRANT");
     T_CHECK(dw_collection(NULL, -1) == NULL);
-    T_CHECK(dw_collection(NULL, 3) == NULL);   // the platform's three, with no product
+    T_CHECK(dw_collection(NULL, 6) == NULL);   // the platform's six, with no product
+    T_CHECK(dw_collection_valid(NULL, "OAUTHCODE"));
     T_CHECK(!dw_collection_valid(NULL, "ORDER"));
     T_EQ_INT(sc_.at, 0);
     cb_store_close(s);
 }
 
-// A PRODUCT'S FAMILIES (cbase/app.h, store.h cb_store_app families): after the platform's three,
+// A PRODUCT'S FAMILIES (cbase/app.h, store.h cb_store_app families): after the platform's six,
 // browsed by "<FAMILY>#prefix", a whole family by its own name, an alias as its family; the store's
 // own product, never a global one.
 static const cb_store_family FX_FAMILIES[] = { { "ORDER", false }, { "QUEUE", true } };
@@ -450,10 +588,10 @@ static const cb_store_alias FX_ALIASES[] = { { "orders", "ORDER" } };
 static const cb_store_app FX = { .families = FX_FAMILIES, .n_families = 2, .family_aliases = FX_ALIASES, .n_family_aliases = 1 };
 
 static void a_products_families_follow_the_platforms(void) {
-    T_EQ_STR(dw_collection(&FX, 2), "REFRESH");
-    T_EQ_STR(dw_collection(&FX, 3), "ORDER");
-    T_EQ_STR(dw_collection(&FX, 4), "QUEUE");
-    T_CHECK(dw_collection(&FX, 5) == NULL);
+    T_EQ_STR(dw_collection(&FX, 5), "OAUTHGRANT");
+    T_EQ_STR(dw_collection(&FX, 6), "ORDER");
+    T_EQ_STR(dw_collection(&FX, 7), "QUEUE");
+    T_CHECK(dw_collection(&FX, 8) == NULL);
     T_CHECK(dw_collection_valid(&FX, "orders") && dw_collection_valid(&FX, "QUEUE"));
     T_CHECK(!dw_collection_valid(&FX, "queue") && !dw_collection_valid(NULL, "ORDER"));
     static const step steps[] = {
@@ -482,6 +620,7 @@ int main(void) {
     T_RUN(refresh_put_and_revoke_session);
     T_RUN(refresh_take_once);
     T_RUN(identities_and_claims);
+    T_RUN(oauth_rows);
     T_RUN(admin_collections_are_the_families);
     T_RUN(a_products_families_follow_the_platforms);
     return T_DONE();

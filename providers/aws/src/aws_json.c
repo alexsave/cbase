@@ -355,8 +355,9 @@ static bool attr(cb_span item, const char *name, const char *type, cb_span *tok)
 // rows_auth.c) are here; the store's product adds its own (store.h
 // cb_store_app key_templates).
 static const char *const KEY_TEMPLATES[][8] = {
-    /* pk */     { "USER#{}", "EMAIL#{}", "REFRESH#{}", "SESSION#{}", "AUTHFAIL#{}" },
-    /* sk */     { "PROFILE", "USER", "TOKEN", "SESSION", "FAILS" },
+    /* pk */     { "USER#{}", "EMAIL#{}", "REFRESH#{}", "SESSION#{}", "AUTHFAIL#{}", "OAUTHCLIENT#{}", "OAUTHCODE#{}",
+                   "OAUTHGRANT#{}" },
+    /* sk */     { "PROFILE", "USER", "TOKEN", "SESSION", "FAILS", "CLIENT", "CODE", "GRANT" },
     /* gsi1pk */ { "USERREFRESH#{}" },
     /* gsi1sk */ { "{}#{}", "{}" },
     /* gsi2pk */ { "USERS" },

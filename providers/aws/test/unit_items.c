@@ -91,6 +91,17 @@ static void dynamo_txn_and_query(void) {
              &shape);
     T_EQ_STR(cb_buf_cstr(&shape), "BatchGet key=pk:S=USER#{},sk:S=PROFILE\n");
     cb_buf_free(&shape);
+    // The OAuth server's families are the platform's: each key normalizes to its template, never to "?".
+    cb_buf_init(&shape);
+    dw_shape(NULL, "DynamoDB_20120810.BatchGetItem",
+             CB_SPAN_LIT("{\"RequestItems\":{\"cbase\":{\"Keys\":[{\"pk\":{\"S\":\"OAUTHCLIENT#c_abc\"},\"sk\":{\"S\":\"CLIENT\"}},"
+                         "{\"pk\":{\"S\":\"OAUTHCODE#0123abcd\"},\"sk\":{\"S\":\"CODE\"}},"
+                         "{\"pk\":{\"S\":\"OAUTHGRANT#aaaaaaaa-0000-4000-8000-000000000001\"},\"sk\":{\"S\":\"GRANT\"}}]}}}"),
+             &shape);
+    T_EQ_STR(cb_buf_cstr(&shape), "BatchGet key=pk:S=OAUTHCLIENT#{},sk:S=CLIENT\n"
+                                  "BatchGet key=pk:S=OAUTHCODE#{},sk:S=CODE\n"
+                                  "BatchGet key=pk:S=OAUTHGRANT#{},sk:S=GRANT\n");
+    cb_buf_free(&shape);
     cb_store_close(s);
     cb_buf_free(&g_body);
 }
