@@ -555,6 +555,7 @@ static int dy_admin_browse(cb_store *s, const char *collection, const char *pref
     dyn *d = D(s);
     size_t clen = cursor ? strlen(cursor) : 0;
     uint8_t *start = clen ? malloc(clen / 2 + 1) : NULL;
+    if (clen && !start) return CB_E_NOMEM;   // hex_decode below writes into it
     int sn = clen ? hex_decode(cursor, clen, start, clen / 2 + 1) : 0;
     if (sn < 0) { free(start); return CB_E_INVALID; }
     dw_req r;
