@@ -378,7 +378,7 @@ $(foreach d,build build/asan build/cov,$(eval $(call FAKE_AWS_RULE,$(d))))
 # of nothing in cbase.mk, so a product that does not take payments never builds it. It names no product,
 # listens on loopback only, and never reaches stripe.com.
 FAKE_STRIPE_SRC := $(CB)tools/fake_stripe/fake_stripe.c $(CB)core/test/fake_stripe_host.c
-FAKE_STRIPE_CORE := $(addprefix $(CB)core/src/net/,server.c loop.c poller.c uring.c http.c router.c ws.c viewer_addr.c) \
+FAKE_STRIPE_CORE := $(addprefix $(CB)core/src/net/,server.c loop.c poller.c uring.c http.c router.c ws.c viewer_addr.c trusted_proxy.c) \
                     $(addprefix $(CB)core/src/,handler.c config.c env_file.c rate_limits.c) \
                     $(addprefix $(CB)core/src/util/,str.c err.c log.c clock.c pool.c random.c affinity.c) $(CB)lib/b64/b64.c
 FAKE_STRIPE_LIBS = $(OPENSSL_LDFLAGS) -lcrypto -lpthread $(SERVER_LDFLAGS) $(LTO_LDFLAGS)
