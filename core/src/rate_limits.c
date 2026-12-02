@@ -30,6 +30,7 @@ cb_limit_rule cb_limit_rules[CB_LIMIT_KINDS] = {
     [CB_LIMIT_BUMP_USER]     = { "bump per account", 30, MIN_MS },
     [CB_LIMIT_ID_MISS_IP]    = { "id miss per address", 30, 5 * MIN_MS },
     [CB_LIMIT_ADMIN_FAIL_IP] = { "wrong admin token per address", 10, 60 * MIN_MS },
+    [CB_LIMIT_REGISTER_IP]   = { "oauth client registration per address", 20, 60 * MIN_MS },
 };
 
 // An open-addressed table of buckets. A key's slot is found within PROBE
@@ -62,10 +63,15 @@ void cb_limits_configure(const cb_config *cfg) {
     for (int i = 0; i < CB_CONFIG_LIMITS; i++)
         if (cfg->limit_burst[i] > 0) cb_limit_rules[i].burst = cfg->limit_burst[i];
     cb_limit_set_admin_fail_burst(cfg->admin_fail_limit);
+    cb_limit_set_register_burst(cfg->oauth_register_burst);
 }
 
 void cb_limit_set_admin_fail_burst(int burst) {
     if (burst > 0) cb_limit_rules[CB_LIMIT_ADMIN_FAIL_IP].burst = burst;
+}
+
+void cb_limit_set_register_burst(int burst) {
+    if (burst > 0) cb_limit_rules[CB_LIMIT_REGISTER_IP].burst = burst;
 }
 
 bool cb_limit_take(cb_limit_kind kind, const char *key, int64_t now_ms, int *retry_s) {
