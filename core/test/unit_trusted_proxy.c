@@ -171,6 +171,9 @@ static void forwarded_header(void) {
     T_EQ_STR(client("for=\"[2001:db8:cafe::17]\", for=10.1.1.1", NULL, &l), "2001:db8:cafe::17");
     // A comma or semicolon inside a quoted string is not a separator.
     T_EQ_STR(client("for=\"[2001:db8::1]:80\";by=\"a,b;c\", for=10.0.0.2", NULL, &l), "2001:db8::1");
+    // A for= inside a quoted string of another parameter is that string's text, not a hop.
+    T_EQ_STR(client("for=203.0.113.7;by=\"x, for=6.6.6.6\", for=10.0.0.5", NULL, &l), "203.0.113.7");
+    T_EQ_STR(client("for=203.0.113.7;by=\"x;for=6.6.6.6\"", NULL, &l), "203.0.113.7");
     // Forwarded wins over X-Forwarded-For when it has a for=; an element with none is passed over.
     T_EQ_STR(client("for=203.0.113.7", "198.51.100.1", &l), "203.0.113.7");
     T_EQ_STR(client("proto=https", "198.51.100.1", &l), "198.51.100.1");
@@ -220,6 +223,10 @@ static void the_chain_refuses(void) {
     for (int i = 0; i < 65; i++) strcat(many, i ? ",1.1.1.1" : "1.1.1.1");
     T_EQ_STR(client(NULL, many, &l), "-");
     T_EQ_STR(client(NULL, many + 8, &l), "1.1.1.1");                  // 64 are taken
+    char manyfor[900] = "";
+    for (int i = 0; i < 65; i++) strcat(manyfor, i ? ",for=1.1.1.1" : "for=1.1.1.1");
+    T_EQ_STR(client(manyfor, NULL, &l), "-");                         // the same bound on Forwarded
+    T_EQ_STR(client(manyfor + 11, NULL, &l), "1.1.1.1");
     // A cap too small for the address.
     char tiny[4];
     T_CHECK(!cb_forwarded_client(NULL, "203.0.113.7", &l, tiny, sizeof tiny));

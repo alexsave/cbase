@@ -1840,3 +1840,42 @@ Each mutant was one edit, the file restored by rewriting it with its objects del
 - core_json.c: `iat` read with `cb_json_get_i64` again -> `claim_times_bounded_where_read` `got == CASES[i].ok` red (three cases), then UBSan `oidc.c:364:50`; replay of `repro-iat-skew-overflow` the same.
 - core_json.c: `exp` read with `cb_json_get_i64` again -> `claim_times_bounded_where_read` `got == CASES[i].ok` red (five cases), then UBSan `oidc.c:364:32`; replay of `repro-exp-ms-overflow` and `repro-exp-ms-overflow-large` FZ_CHECK `id->exp >= 0 && id->exp <= CB_OIDC_TIME_MAX`, of `repro-exp-skew-overflow` UBSan `oidc.c:364:32`; the mode 1 input FZ_CHECK at fz_oidc.c:99.
 - auth.c: `oidc_claim` holds the token until 0 -> `a_far_exp_signs_in_at_the_bound_only` `oidc(...) == 400` and `refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_BAD_IDENTITY)` red, and `new_identity_asks_a_name_then_signs_in` and `link_rules` behind it.
+
+## OAuth server step 1 (2026-12-01: CBASE_TRUSTED_PROXIES, CBASE_OAUTH_*, oauth_server boot rules, forwarded viewer address)
+
+Each mutant was one edit, built and run as `build/test/unit_trusted_proxy` or `build/test/unit_config` (the fuzz mutants as `build/asan/fuzz/<target>` on `core/fuzz/corpus/<target>`), and the file restored by rewriting it with its objects rebuilt after a whole-second wait.
+`core/src/net/trusted_proxy.c`, `matcher and list parse`:
+- trusted_proxy.c: `bits_equal` returns true once the whole bytes agree (the leftover bits ignored) -> `the_matcher` `172.31.255.255` in, `172.32.0.0` out, for `172.16.5.9/12`.
+- trusted_proxy.c: `cb_proxy_list_has` without the family compare -> `the_matcher` `0.0.0.0/0` holds no IPv6 and `::/0` no IPv4 (lines 114 and 115).
+- trusted_proxy.c: the prefix bound always 128 -> `the_list_refuses` `10.0.0.0/33` taken (`!ok`, `l.n == 0`, the sentence).
+- trusted_proxy.c: IPv4-mapped detection never true -> `the_list_takes` (`2001:db8::/32` and the mapped `/104` entry refused: `ok`) and the mixed list.
+- trusted_proxy.c: the empty-entry check off -> `the_list_refuses` sentence lacks "empty entry" (three entries).
+- trusted_proxy.c: `cb_proxy_list_has` true for the empty list -> `the_matcher` `!cb_proxy_list_has(&empty, "10.0.0.1")` and `the_chain_right_to_left` with no proxies (the right-most entry skipped).
+`cb_forwarded_client`:
+- trusted_proxy.c: the walk takes the right-most entry whatever the list says -> `the_chain_right_to_left` `203.0.113.7, 10.0.0.5` and the spoofed-leftmost case.
+- trusted_proxy.c: the leftmost-when-all-trusted rule dropped -> `the_chain_right_to_left` `10.0.0.9, 10.0.0.5` == `10.0.0.9`, `forwarded_header` the same for `for=`.
+- trusted_proxy.c: an unbracketed IPv6 taken in Forwarded -> `the_chain_refuses` `for=2001:db8::1` and the quoted form.
+- trusted_proxy.c: an entry that is no address skipped instead of ending the walk -> `the_chain_refuses` `203.0.113.7, garbage`, the empty right-most entry and `for=203.0.113.7, for=unknown`.
+- trusted_proxy.c: X-Forwarded-For read before Forwarded's for= is tried -> `forwarded_header` Forwarded over X-Forwarded-For, `the_chain_refuses` `for=unknown` with a good X-Forwarded-For, and the `Forwarded` case of `viewer_key_behind_a_proxy`.
+- trusted_proxy.c: a second `for=` in one element no longer voids it -> `the_chain_refuses` `for=203.0.113.7;for=198.51.100.1`.
+- trusted_proxy.c: the element split ignores quotes -> `forwarded_header` `by="x, for=6.6.6.6"`.
+- trusted_proxy.c: the pair split ignores quotes -> `forwarded_header` `by="x;for=6.6.6.6"`.
+- trusted_proxy.c: the Forwarded chain bound one past 64 -> `the_chain_refuses` 65 `for=` elements taken.
+- trusted_proxy.c: the X-Forwarded-For chain bound one past 64 -> `the_chain_refuses` 65 entries taken.
+- trusted_proxy.c: the walk starts at the left (`i` from 0) -> fz_forwarded replay FZ_CHECK `strcmp(out2, out3) == 0` (the spoofed entry added at the left of X-Forwarded-For changes the answer).
+`cb_viewer_key`:
+- rate_limits.c: a request's repeated X-Forwarded-For lines not joined (the first only) -> `viewer_key_behind_a_proxy` the two-line case == `203.0.113.7`.
+- rate_limits.c: the peer's membership in the list not checked -> `viewer_key_behind_a_proxy` the three untrusted-peer cases (`198.51.100.9`).
+- rate_limits.c: the peer read as a bare address only (no `ip:port`) -> `viewer_key_behind_a_proxy` the `10.0.0.5:5555` and bracketed-peer cases.
+- rate_limits.c: the peer check on a trusted peer made always true -> fz_viewer_key replay FZ_CHECK `cap == 0 || from_proxy || strcmp(out, base) == 0` (seed `untrusted-peer`).
+- rate_limits.c: the `trusted_proxies.n > 0` guard removed -> unit_trusted_proxy green: an equivalent mutant, kept as a fast path (the empty list matches nothing, and the matcher mutant above is what the empty-list cases catch).
+`core/src/config.c` and `core/src/boot.c`:
+- config.c: `CBASE_OAUTH_CODE_TTL_S` lower bound 9 -> `proxy_and_oauth_settings` `9` taken (`rc == CB_E_INVALID`).
+- config.c: `CBASE_OAUTH_REGISTER_BURST` lower bound 0 -> `proxy_and_oauth_settings` `0` taken.
+- config.c: the resource path's `?` and `#` check removed -> `proxy_and_oauth_settings` `/mcp?x=1` and `/mcp#frag` taken.
+- config.c: the resource path length bound 129 -> `proxy_and_oauth_settings` the 129-byte path taken.
+- config.c: the redirect allowlist's blank check removed -> `proxy_and_oauth_settings` `https://a.example/cb, https://b.example/cb` taken.
+- config.c: the trusted proxy text not parsed -> `proxy_and_oauth_settings` `c.trusted_proxies.n == 2` and every list refusal.
+- boot.c: the `CBASE_PUBLIC_URL` refusal for `oauth_server` off -> `oauth_server_boot_rules` `cb_boot == CB_E_INVALID`.
+- boot.c: the storeless refusal for `oauth_server` off -> `oauth_server_boot_rules` both storeless cases (`cb_boot == CB_E_INVALID`, then the sentence).
+Found by the fuzz target, not by a unit test: fz_viewer_key (libFuzzer, 11 M runs after the fixes) first disagreed with `peer_host` on a peer `[10.0.0.55` with no closing bracket (the old cut-at-the-bracket reading took it for `10.0.0.55`); `peer_host` now takes a bare address or the strict `ip:port` only.
