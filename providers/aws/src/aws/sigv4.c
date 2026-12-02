@@ -128,14 +128,28 @@ static _Thread_local uint64_t t_derived;
 
 uint64_t cb_sigv4_keys_derived(void) { return t_derived; }
 
+// derive takes a secret of any length. HMAC (RFC 2104, and hmac() above)
+// hashes a key longer than its 64-byte block to SHA-256 first, so "AWS4"+secret
+// is held in a block-sized buffer when it fits and is hashed from its two
+// parts, with no copy of the secret, when it does not: the same key either way.
 static bool derive(const char *secret, const char *date, const char *region, const char *service, uint8_t out[32]) {
-    char k0[4 + sizeof(((cb_aws_creds *)0)->secret_key)];
+    uint8_t k0[64];
+    size_t k0len;
     size_t sl = strlen(secret);
-    memcpy(k0, "AWS4", 4);
-    memcpy(k0 + 4, secret, sl);
+    bool ok = true;
+    if (4 + sl <= sizeof k0) {
+        memcpy(k0, "AWS4", 4);
+        memcpy(k0 + 4, secret, sl);
+        k0len = 4 + sl;
+    } else {
+        const void *p[2] = { "AWS4", secret };
+        size_t n[2] = { 4, sl };
+        ok = sha256_parts(p, n, 2, k0);
+        k0len = 32;
+    }
     uint8_t kd[32], kr[32], ks[32];
-    bool ok = hmac(k0, 4 + sl, date, 8, kd) && hmac(kd, 32, region, strlen(region), kr) &&
-              hmac(kr, 32, service, strlen(service), ks) && hmac(ks, 32, "aws4_request", 12, out);
+    ok = ok && hmac(k0, k0len, date, 8, kd) && hmac(kd, 32, region, strlen(region), kr) &&
+         hmac(kr, 32, service, strlen(service), ks) && hmac(ks, 32, "aws4_request", 12, out);
     OPENSSL_cleanse(k0, sizeof k0);
     OPENSSL_cleanse(kd, sizeof kd);
     OPENSSL_cleanse(kr, sizeof kr);

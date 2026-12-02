@@ -400,6 +400,35 @@ static void hmac_long_key_boundaries(void) {
     }
 }
 
+// cb_sigv4_signing_key takes a secret of any length: past the cache's 128
+// bytes it is derived on every call, and past 60 bytes "AWS4"+secret is
+// longer than HMAC's 64-byte block (so it is hashed first). Each is held
+// against OpenSSL's one-shot HMAC chain.
+static void signing_key_any_length(void) {
+    static const size_t lens[] = { 59, 60, 61, 127, 128, 129, 300 };
+    for (size_t i = 0; i < sizeof lens / sizeof *lens; i++) {
+        size_t n = lens[i];
+        char *secret = malloc(n + 1);
+        char *k0 = malloc(n + 5);
+        T_CHECK(secret != NULL && k0 != NULL);
+        if (!secret || !k0) { free(secret); free(k0); return; }
+        for (size_t k = 0; k < n; k++) secret[k] = (char)('A' + (k * 7 + n) % 26);
+        secret[n] = 0;
+        memcpy(k0, "AWS4", 4);
+        memcpy(k0 + 4, secret, n);
+        uint8_t a[32], b[32], c[32], want[32], got[32];
+        unsigned int l = 0;
+        T_CHECK(HMAC(EVP_sha256(), k0, (int)(n + 4), (const unsigned char *)"20150830", 8, a, &l) != NULL);
+        T_CHECK(HMAC(EVP_sha256(), a, 32, (const unsigned char *)"us-east-1", 9, b, &l) != NULL);
+        T_CHECK(HMAC(EVP_sha256(), b, 32, (const unsigned char *)"dynamodb", 8, c, &l) != NULL);
+        T_CHECK(HMAC(EVP_sha256(), c, 32, (const unsigned char *)"aws4_request", 12, want, &l) != NULL);
+        T_CHECK(cb_sigv4_signing_key(secret, "20150830", "us-east-1", "dynamodb", got));
+        T_CHECK(memcmp(got, want, 32) == 0);
+        free(k0);
+        free(secret);
+    }
+}
+
 // The keys are per thread: a thread that signs derives its own.
 static void *sign_on_thread(void *arg) {
     uint64_t *d = arg;
@@ -460,6 +489,7 @@ int main(void) {
     T_RUN(creds_from_env);
     T_RUN(signing_key_kept);
     T_RUN(hmac_long_key_boundaries);
+    T_RUN(signing_key_any_length);
     T_RUN(signing_key_per_thread);
     T_RUN(sigv4_query_order);
     return T_DONE();
