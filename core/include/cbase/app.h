@@ -101,10 +101,15 @@ struct cb_app {
     // AUTH_ROUTES: the account routes, POST /v1/auth/oidc, signup, signin, refresh, signout and
     // password (auth/auth_http.h). Accounts live in the platform's store, so a storeless app that
     // declares them is refused at boot, with a sentence.
+    // OAUTH_SERVER: the OAuth authorization server (docs/history/OAUTH_PLAN.md; the CBASE_OAUTH_*
+    // settings, config.h): its accounts are the store's too, so a storeless app that declares it is
+    // refused at boot, and so is any run outside CBASE_DEV=1 without CBASE_PUBLIC_URL, the issuer
+    // the metadata names.
     bool                 health_route;
     bool                 ready_route;
     bool                 admin_routes;
     bool                 auth_routes;
+    bool                 oauth_server;
     // Runs once at boot, before anything is served: CB_OK, or a CB_E_* with
     // a sentence in err, and the process must not serve. NULL: none.
     int (*selftest)(char *err, size_t cap);

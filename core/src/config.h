@@ -12,6 +12,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "net/trusted_proxy.h"
+
 #define CB_CONFIG_LIMITS 10   // the settable rate limits (rate_limits.h, all but the admin one)
 extern const char *const cb_config_limit_names[CB_CONFIG_LIMITS];
 
@@ -83,6 +85,34 @@ typedef struct cb_config {
     // Only here may the JWT secret be a random one per process and the public
     // URL be defaulted from the listen address. Production gives both.
     bool dev;
+    // CBASE_TRUSTED_PROXIES: a comma list of IPv4 and IPv6 addresses and CIDRs ("10.0.0.0/8,
+    // 2001:db8::/32,192.0.2.1"), the reverse proxies in front of `cbase serve` that the operator
+    // runs. A request whose socket peer is in the list has its Forwarded (RFC 7239 for=) or
+    // X-Forwarded-For header read for the viewer's address (rate_limits.h cb_viewer_key), taking the
+    // right-most entry that is not itself in the list; a header from any other peer is ignored, since
+    // a client can write anything there. Default empty: no forwarded header is ever believed. At most
+    // CB_PROXY_MAX entries; a bad entry refuses the configuration with a sentence naming it.
+    // The text is kept for display and the parsed list is what cb_viewer_key matches.
+    char          trusted_proxies_text[512];
+    cb_proxy_list trusted_proxies;
+    // THE OAUTH AUTHORIZATION SERVER (cbase/app.h oauth_server; docs/history/OAUTH_PLAN.md). Read and
+    // checked now, used by the endpoints when they are registered:
+    //   CBASE_OAUTH_RESOURCE_PATH  default "/mcp": the protected resource's path on this host. Starts
+    //                              with "/", no query or fragment, at most 128 bytes
+    //   CBASE_OAUTH_REDIRECT_ALLOW comma list of the redirect URI prefixes a client may register,
+    //                              default "https://claude.ai/api/mcp/auth_callback,
+    //                              https://claude.com/api/mcp/auth_callback,http://localhost,
+    //                              http://127.0.0.1" (no blanks); at most 1024 bytes
+    //   CBASE_OAUTH_SCOPES         space-separated scopes the server grants, default "mcp"
+    //   CBASE_OAUTH_ALLOW_SIGNUP   0 or 1, default 0: the login page may create an account
+    //   CBASE_OAUTH_CODE_TTL_S     default 60, 10..600: an authorization code's life in seconds
+    //   CBASE_OAUTH_REGISTER_BURST default 20, 1..10000: client registrations per address an hour
+    char oauth_resource_path[132];
+    char oauth_redirect_allow[1028];
+    char oauth_scopes[256];
+    bool oauth_allow_signup;
+    int  oauth_code_ttl_s;
+    int  oauth_register_burst;
     // Tunables, each CBASE_<NAME> with these defaults:
     int  req_workers;     // CBASE_REQ_WORKERS 1, or the app's (cbase/app.h req_workers): serve's request pool (config.c THE THREADS)
     int  job_workers;     // CBASE_JOB_WORKERS 1: serve's job pool (an app's jobs, cbase/app.h cb_job)

@@ -8,6 +8,7 @@
 
 #include "boot.h"
 #include "cbase/app.h"
+#include "net/trusted_proxy.h"
 #include "metrics.h"
 #include "config.h"
 #include "ctx.h"
@@ -449,6 +450,155 @@ static void the_apps_log_level_under_the_environment(void) {
     unsetenv("CBASE_LOG_LEVEL");
 }
 
+// CBASE_TRUSTED_PROXIES and CBASE_OAUTH_* (config.h): defaults, what each takes and refuses, and what
+// cb_config_each shows. A refusal names the variable and, for the list, the entry.
+static const char *const PROXY_OAUTH_VARS[] = {
+    "CBASE_TRUSTED_PROXIES", "CBASE_OAUTH_RESOURCE_PATH", "CBASE_OAUTH_REDIRECT_ALLOW", "CBASE_OAUTH_SCOPES",
+    "CBASE_OAUTH_ALLOW_SIGNUP", "CBASE_OAUTH_CODE_TTL_S", "CBASE_OAUTH_REGISTER_BURST",
+};
+static void clear_proxy_oauth(void) {
+    for (size_t i = 0; i < sizeof PROXY_OAUTH_VARS / sizeof PROXY_OAUTH_VARS[0]; i++) unsetenv(PROXY_OAUTH_VARS[i]);
+}
+
+// One variable set to `v`: the load is refused with a sentence holding `words`; or, when words is
+// NULL, taken.
+static void refuses_with(const char *name, const char *v, const char *words) {
+    cb_config c;
+    char err[300] = "";
+    clear_proxy_oauth();
+    setenv(name, v, 1);
+    int rc = cb_config_from_env(&c, err, sizeof err);
+    if (words) {
+        T_EQ_INT(rc, CB_E_INVALID);
+        if (!strstr(err, words)) fprintf(stderr, "     %s=%s: sentence [%s] lacks [%s]\n", name, v, err, words);
+        T_CHECK(strstr(err, words) != NULL);
+        T_CHECK(strstr(err, name) != NULL || strstr(err, "CBASE_TRUSTED_PROXIES") != NULL);
+    } else {
+        if (rc != CB_OK) fprintf(stderr, "     %s=%s refused: %s\n", name, v, err);
+        T_EQ_INT(rc, CB_OK);
+    }
+    clear_proxy_oauth();
+}
+
+static void proxy_and_oauth_settings(void) {
+    cb_config c;
+    char err[300];
+    clear_env();
+    clear_proxy_oauth();
+    T_EQ_INT(cb_config_from_env(&c, err, sizeof err), CB_OK);
+    T_EQ_INT(c.trusted_proxies.n, 0);
+    T_EQ_STR(c.oauth_resource_path, "/mcp");
+    T_EQ_STR(c.oauth_redirect_allow,
+             "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,http://localhost,http://127.0.0.1");
+    T_EQ_STR(c.oauth_scopes, "mcp");
+    T_CHECK(!c.oauth_allow_signup);
+    T_EQ_INT(c.oauth_code_ttl_s, 60);
+    T_EQ_INT(c.oauth_register_burst, 20);
+    T_EQ_STR(shown(&c, "CBASE_TRUSTED_PROXIES"), "(unset: no forwarded header is believed)");
+    T_EQ_STR(shown(&c, "CBASE_OAUTH_RESOURCE_PATH"), "/mcp");
+    T_EQ_STR(shown(&c, "CBASE_OAUTH_ALLOW_SIGNUP"), "0");
+    T_EQ_STR(shown(&c, "CBASE_OAUTH_CODE_TTL_S"), "60");
+    T_EQ_STR(shown(&c, "CBASE_OAUTH_REGISTER_BURST"), "20");
+    T_EQ_STR(shown(&c, "CBASE_OAUTH_SCOPES"), "mcp");
+
+    setenv("CBASE_TRUSTED_PROXIES", "10.0.0.0/8, 2001:db8::/32", 1);
+    setenv("CBASE_OAUTH_RESOURCE_PATH", "/api/mcp", 1);
+    setenv("CBASE_OAUTH_REDIRECT_ALLOW", "https://app.example/cb", 1);
+    setenv("CBASE_OAUTH_SCOPES", "mcp read write", 1);
+    setenv("CBASE_OAUTH_ALLOW_SIGNUP", "1", 1);
+    setenv("CBASE_OAUTH_CODE_TTL_S", "600", 1);
+    setenv("CBASE_OAUTH_REGISTER_BURST", "10000", 1);
+    T_EQ_INT(cb_config_from_env(&c, err, sizeof err), CB_OK);
+    T_EQ_INT(c.trusted_proxies.n, 2);
+    T_CHECK(cb_proxy_list_has(&c.trusted_proxies, "10.9.9.9") && !cb_proxy_list_has(&c.trusted_proxies, "11.0.0.1"));
+    T_EQ_STR(c.oauth_resource_path, "/api/mcp");
+    T_EQ_STR(c.oauth_redirect_allow, "https://app.example/cb");
+    T_EQ_STR(c.oauth_scopes, "mcp read write");
+    T_CHECK(c.oauth_allow_signup);
+    T_EQ_INT(c.oauth_code_ttl_s, 600);
+    T_EQ_INT(c.oauth_register_burst, 10000);
+    T_EQ_STR(shown(&c, "CBASE_TRUSTED_PROXIES"), "10.0.0.0/8, 2001:db8::/32");
+    T_EQ_STR(shown(&c, "CBASE_OAUTH_ALLOW_SIGNUP"), "1");
+    T_EQ_STR(shown(&c, "CBASE_OAUTH_CODE_TTL_S"), "600");
+    clear_proxy_oauth();
+
+    // The list: the refusal names the entry.
+    refuses_with("CBASE_TRUSTED_PROXIES", "10.0.0.1,nonsense", "nonsense");
+    refuses_with("CBASE_TRUSTED_PROXIES", "10.0.0.0/33", "10.0.0.0/33");
+    refuses_with("CBASE_TRUSTED_PROXIES", "10.0.0.1,,10.0.0.2", "empty entry");
+    refuses_with("CBASE_TRUSTED_PROXIES", "1.1.1.1,1.1.1.2,1.1.1.3,1.1.1.4,1.1.1.5,1.1.1.6,1.1.1.7,1.1.1.8,"
+                 "1.1.1.9,1.1.1.10,1.1.1.11,1.1.1.12,1.1.1.13,1.1.1.14,1.1.1.15,1.1.1.16,1.1.1.17", "more than 16");
+    refuses_with("CBASE_TRUSTED_PROXIES", "::1/128", NULL);
+    // The resource path.
+    refuses_with("CBASE_OAUTH_RESOURCE_PATH", "mcp", "starts with /");
+    refuses_with("CBASE_OAUTH_RESOURCE_PATH", "/mcp?x=1", "starts with /");
+    refuses_with("CBASE_OAUTH_RESOURCE_PATH", "/mcp#frag", "starts with /");
+    refuses_with("CBASE_OAUTH_RESOURCE_PATH", "/m cp", "starts with /");
+    refuses_with("CBASE_OAUTH_RESOURCE_PATH", "https://x.example/mcp", "starts with /");
+    char path129[140];
+    memset(path129, 'a', sizeof path129);
+    path129[0] = '/';
+    path129[129] = 0;
+    refuses_with("CBASE_OAUTH_RESOURCE_PATH", path129, "128");
+    path129[128] = 0;                                   // 128 bytes exactly
+    refuses_with("CBASE_OAUTH_RESOURCE_PATH", path129, NULL);
+    // The redirect allowlist.
+    refuses_with("CBASE_OAUTH_REDIRECT_ALLOW", "https://a.example/cb, https://b.example/cb", "blank or a quote");
+    refuses_with("CBASE_OAUTH_REDIRECT_ALLOW", "https://a.example/\"cb", "blank or a quote");
+    char allow[1100];
+    memset(allow, 'a', sizeof allow);
+    allow[1025] = 0;
+    refuses_with("CBASE_OAUTH_REDIRECT_ALLOW", allow, "1024");
+    allow[1024] = 0;
+    refuses_with("CBASE_OAUTH_REDIRECT_ALLOW", allow, NULL);
+    // The scopes.
+    refuses_with("CBASE_OAUTH_SCOPES", "mcp \"read\"", "scope");
+    // The numbers, with the one integer parser's range sentence.
+    refuses_with("CBASE_OAUTH_ALLOW_SIGNUP", "2", "0..1");
+    refuses_with("CBASE_OAUTH_ALLOW_SIGNUP", "yes", "0..1");
+    refuses_with("CBASE_OAUTH_CODE_TTL_S", "9", "10..600");
+    refuses_with("CBASE_OAUTH_CODE_TTL_S", "601", "10..600");
+    refuses_with("CBASE_OAUTH_CODE_TTL_S", "10", NULL);
+    refuses_with("CBASE_OAUTH_CODE_TTL_S", "1e2", "10..600");
+    refuses_with("CBASE_OAUTH_REGISTER_BURST", "0", "1..10000");
+    refuses_with("CBASE_OAUTH_REGISTER_BURST", "10001", "1..10000");
+    refuses_with("CBASE_OAUTH_REGISTER_BURST", "1", NULL);
+    clear_proxy_oauth();
+}
+
+// cb_app.oauth_server: refused at boot on a storeless app, and outside dev mode without a given
+// CBASE_PUBLIC_URL, each with a sentence, before anything is opened.
+static void oauth_server_boot_rules(void) {
+    static const cb_app OAUTH = { .name = "oauthy", .oauth_server = true };
+    static const cb_app OAUTH_STORELESS = { .name = "oauthless", .oauth_server = true, .storeless = true };
+    cb_config c;
+    char err[300] = "";
+    clear_env();
+    clear_proxy_oauth();
+    unsetenv("CBASE_PUBLIC_URL");
+    T_EQ_INT(cb_config_from_env(&c, err, sizeof err), CB_OK);
+    strcpy(c.jwt_secret, "a-unit-test-secret-with-enough-bytes");
+    static cb_ctx ctx;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.cfg = &c;
+    ctx.prov = &cb_provider_local;
+    ctx.app = &OAUTH;
+    c.dev = false;
+    T_CHECK(!c.public_url_given);
+    T_EQ_INT(cb_boot(&ctx, err, sizeof err), CB_E_INVALID);
+    T_CHECK(strstr(err, "oauth_server") != NULL && strstr(err, "CBASE_PUBLIC_URL") != NULL);
+    c.dev = true;                                       // dev mode allows the default URL, so the next rule is the one reached
+    ctx.app = &OAUTH_STORELESS;
+    err[0] = 0;
+    T_EQ_INT(cb_boot(&ctx, err, sizeof err), CB_E_INVALID);
+    T_CHECK(strstr(err, "oauth_server") != NULL && strstr(err, "platform's store") != NULL);
+    c.dev = false;
+    c.public_url_given = true;                          // given and storeless: still the store rule
+    err[0] = 0;
+    T_EQ_INT(cb_boot(&ctx, err, sizeof err), CB_E_INVALID);
+    T_CHECK(strstr(err, "oauth_server") != NULL && strstr(err, "platform's store") != NULL);
+}
+
 int main(void) {
     T_RUN(secrets_rule);
     T_RUN(storeless_needs_no_token_secrets);
@@ -457,6 +607,8 @@ int main(void) {
     T_RUN(the_apps_pool_under_the_environment);
     T_RUN(the_apps_slow_pool_under_the_environment);
     T_RUN(the_apps_log_level_under_the_environment);
+    T_RUN(proxy_and_oauth_settings);
+    T_RUN(oauth_server_boot_rules);
     T_RUN(secrets_never_shown);
     T_RUN(the_cpu_knob);
     T_RUN(one_instance_per_database);
