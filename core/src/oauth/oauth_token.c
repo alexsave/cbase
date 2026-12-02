@@ -193,6 +193,12 @@ static void send_tokens(cb_http_res *res, const cb_session *s) {
     cb_buf_free(&b);
 }
 
+// The client is in use: its retention moves on, so a client that is used never expires.
+static void touch_client(cb_ctx *ctx, const cb_oauth_client_row *client) {
+    int rc = CB_STORE_CALL(ctx->store, oauth_client_touch, client->client_id, cb_auth_now() + CB_OAUTH_CLIENT_KEEP_MS);
+    if (rc != CB_OK) CB_WARN("oauth", "oauth token: client %s: its retention was not extended: %s", client->client_id, cb_strerror(rc));
+}
+
 static void grant_code(cb_ctx *ctx, cb_http_res *res, const cb_oauth_params *p, const cb_oauth_client_row *client) {
     if (!p->code[0] || !p->redirect_uri[0] || !p->code_verifier[0]) {
         refuse(res, 400, "invalid_request", "code, redirect_uri and code_verifier are required");
@@ -242,6 +248,7 @@ static void grant_code(cb_ctx *ctx, cb_http_res *res, const cb_oauth_params *p, 
     rc = CB_STORE_CALL(ctx->store, oauth_code_bind, hash, s.user.session_id);
     if (rc != CB_OK) CB_WARN("oauth", "oauth token: client %s: the code's session was not recorded: %s", client->client_id, cb_strerror(rc));
     CB_INFO("oauth", "oauth token: client %s: code exchanged", client->client_id);
+    touch_client(ctx, client);
     send_tokens(res, &s);
     OPENSSL_cleanse(&s, sizeof s);
 }
@@ -267,6 +274,7 @@ static void grant_refresh(cb_ctx *ctx, cb_http_res *res, const cb_oauth_params *
     switch (rc) {
     case CB_OK:
         CB_INFO("oauth", "oauth token: client %s: refreshed", client->client_id);
+        touch_client(ctx, client);
         send_tokens(res, &s);
         OPENSSL_cleanse(&s, sizeof s);
         return;
