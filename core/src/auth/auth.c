@@ -218,19 +218,30 @@ static void ended(cb_auth *a, const char *user_id, const char *id, const char *k
 
 static bool session_over(const cb_session_row *s, const cb_user_row *u);
 
-int cb_auth_verify_token(cb_auth *a, const char *jwt, cb_user *out) {
+// THE AUDIENCE RULE, one owner (jwt.h: a first-party token has an empty aud, an OAuth token a
+// non-empty one): a token is accepted by the first-party entries (cb_auth_verify_token and
+// _bearer) only with an empty aud, and by the OAuth entries (cb_auth_verify_oauth_token and
+// _bearer) only with a non-empty one. Every verification of a token or a socket's user goes
+// through verify_as, so no path takes a token of the wrong kind.
+static int verify_as(cb_auth *a, const char *jwt, bool oauth, cb_user *out) {
     if (!a || !jwt) return CB_E_AUTH;
     cb_jwt_claims c;
     int rc = cb_jwt_verify(a->secret, jwt, cb_auth_now() / 1000, &c);
     if (rc != CB_OK) return rc == CB_E_NOMEM ? rc : CB_E_AUTH;
+    if ((c.aud[0] != 0) != oauth) return CB_E_AUTH;
     memset(out, 0, sizeof *out);
     memcpy(out->id, c.sub, sizeof out->id);
     memcpy(out->email, c.email, sizeof out->email);
     memcpy(out->username, c.username, sizeof out->username);
     memcpy(out->session_id, c.session_id, sizeof out->session_id);
+    memcpy(out->aud, c.aud, sizeof out->aud);
+    memcpy(out->scope, c.scope, sizeof out->scope);
     out->expires_at = c.exp;
     return cb_auth_session_live(a, out);
 }
+
+int cb_auth_verify_token(cb_auth *a, const char *jwt, cb_user *out) { return verify_as(a, jwt, false, out); }
+int cb_auth_verify_oauth_token(cb_auth *a, const char *jwt, cb_user *out) { return verify_as(a, jwt, true, out); }
 
 int cb_auth_session_live(cb_auth *a, const cb_user *u) {
     if (!a->store) return CB_OK;   // only verification works (cb_auth_new before the store)
@@ -263,15 +274,21 @@ int cb_auth_session_live(cb_auth *a, const cb_user *u) {
     return CB_OK;
 }
 
-int cb_auth_verify_bearer(cb_auth *a, const cb_http_req *req, cb_user *out) {
+static int bearer_as(cb_auth *a, const cb_http_req *req, bool oauth, cb_user *out) {
     if (req->auth_user) {   // a socket's request: authenticated at HELLO, ended with its session
-        *out = *(const cb_user *)req->auth_user;
+        // A socket's user is first-party (its aud is empty), so only the first-party entry takes it.
+        const cb_user *u = req->auth_user;
+        if ((u->aud[0] != 0) != oauth) return CB_E_AUTH;
+        *out = *u;
         return CB_OK;
     }
     const char *tok = cb_http_bearer(req);
     if (!tok || !tok[0]) return CB_E_AUTH;
-    return cb_auth_verify_token(a, tok, out);
+    return verify_as(a, tok, oauth, out);
 }
+
+int cb_auth_verify_bearer(cb_auth *a, const cb_http_req *req, cb_user *out) { return bearer_as(a, req, false, out); }
+int cb_auth_verify_oauth_bearer(cb_auth *a, const cb_http_req *req, cb_user *out) { return bearer_as(a, req, true, out); }
 
 // ---- rules -----------------------------------------------------------------------
 

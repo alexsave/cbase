@@ -425,6 +425,106 @@ static void signin_lockout(void) {
     teardown();
 }
 
+// THE AUDIENCE RULE (auth.h): the first-party entries take only a token with an empty audience,
+// the OAuth entries only one with an audience, with the same live-session checks behind both.
+static int oauth_token_for(const cb_session *s, const char *aud, const char *scope, int64_t exp_off, const char *secret,
+                           char *tok, size_t cap) {
+    cb_jwt_claims c;
+    memset(&c, 0, sizeof c);
+    memcpy(c.sub, s->user.id, sizeof c.sub);
+    memcpy(c.session_id, s->user.session_id, sizeof c.session_id);
+    memcpy(c.email, s->user.email, sizeof c.email);
+    memcpy(c.username, s->user.username, sizeof c.username);
+    snprintf(c.aud, sizeof c.aud, "%s", aud);
+    snprintf(c.scope, sizeof c.scope, "%s", scope);
+    c.iat = cb_now_ms() / 1000;
+    c.exp = c.iat + exp_off;
+    return cb_jwt_mint(secret, &c, tok, cap);
+}
+
+static void bearer_req(cb_http_req *req, char *raw, size_t cap, const char *tok) {
+    snprintf(raw, cap, "GET /x HTTP/1.1\r\nAuthorization: Bearer %s\r\n\r\n", tok);
+    T_CHECK(cb_http_parse(raw, strlen(raw), 1024, req) > 0);
+}
+
+static void audience_rule(void) {
+    setup();
+    cb_session s;
+    T_EQ_INT(cb_auth_signup(ctx.auth, "o@foolish.cards", "secret-11", "OAUTH", &s), CB_OK);
+    char ot[CB_JWT_MAX];
+    T_CHECK(oauth_token_for(&s, "https://mcp.example/mcp", "read write", 3600, cfg.jwt_secret, ot, sizeof ot) > 0);
+    cb_user u;
+    // The first-party token: the first-party entry, never the OAuth one.
+    memset(&u, 0x55, sizeof u);
+    T_EQ_INT(cb_auth_verify_token(ctx.auth, s.access_token, &u), CB_OK);
+    T_EQ_STR(u.aud, "");
+    T_EQ_STR(u.scope, "");
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, s.access_token, &u), CB_E_AUTH);
+    // The OAuth token: the OAuth entry, never the first-party one.
+    T_EQ_INT(cb_auth_verify_token(ctx.auth, ot, &u), CB_E_AUTH);
+    memset(&u, 0x55, sizeof u);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, ot, &u), CB_OK);
+    T_EQ_STR(u.id, s.user.id);
+    T_EQ_STR(u.session_id, s.user.session_id);
+    T_EQ_STR(u.email, "o@foolish.cards");
+    T_EQ_STR(u.username, "OAUTH");
+    T_EQ_STR(u.aud, "https://mcp.example/mcp");
+    T_EQ_STR(u.scope, "read write");
+    T_CHECK(u.expires_at > cb_now_ms() / 1000);
+    // Through the Authorization header.
+    char raw[4096];
+    cb_http_req req;
+    bearer_req(&req, raw, sizeof raw, ot);
+    T_EQ_INT(cb_auth_verify_bearer(ctx.auth, &req, &u), CB_E_AUTH);
+    T_EQ_INT(cb_auth_verify_oauth_bearer(ctx.auth, &req, &u), CB_OK);
+    T_EQ_STR(u.aud, "https://mcp.example/mcp");
+    bearer_req(&req, raw, sizeof raw, s.access_token);
+    T_EQ_INT(cb_auth_verify_bearer(ctx.auth, &req, &u), CB_OK);
+    T_EQ_INT(cb_auth_verify_oauth_bearer(ctx.auth, &req, &u), CB_E_AUTH);
+    char none[] = "GET /x HTTP/1.1\r\n\r\n", none2[] = "GET /x HTTP/1.1\r\n\r\n";   // the parse edits its buffer
+    T_CHECK(cb_http_parse(none, strlen(none), 1024, &req) > 0);
+    T_EQ_INT(cb_auth_verify_oauth_bearer(ctx.auth, &req, &u), CB_E_AUTH);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, NULL, &u), CB_E_AUTH);
+    T_EQ_INT(cb_auth_verify_oauth_token(NULL, ot, &u), CB_E_AUTH);
+
+    // A socket's request (http.h auth_user: a first-party user made at connect) is the first-party
+    // entry's, and the OAuth entry refuses it; a user with an audience is refused by the first-party one.
+    cb_user sock;
+    T_EQ_INT(cb_auth_verify_token(ctx.auth, s.access_token, &sock), CB_OK);
+    T_CHECK(cb_http_parse(none2, strlen(none2), 1024, &req) > 0);
+    req.auth_user = &sock;
+    T_EQ_INT(cb_auth_verify_bearer(ctx.auth, &req, &u), CB_OK);
+    T_EQ_STR(u.id, s.user.id);
+    T_EQ_INT(cb_auth_verify_oauth_bearer(ctx.auth, &req, &u), CB_E_AUTH);
+    cb_user withaud = sock;
+    strcpy(withaud.aud, "https://mcp.example/mcp");
+    req.auth_user = &withaud;
+    T_EQ_INT(cb_auth_verify_bearer(ctx.auth, &req, &u), CB_E_AUTH);
+    T_EQ_INT(cb_auth_verify_oauth_bearer(ctx.auth, &req, &u), CB_OK);
+
+    // The OAuth entry has the same checks: a bad signature, an expired token, then the session
+    // ending (logout) and the account going.
+    char bad[CB_JWT_MAX];
+    T_CHECK(oauth_token_for(&s, "https://mcp.example/mcp", "", 3600, "not-the-secret", bad, sizeof bad) > 0);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, bad, &u), CB_E_AUTH);
+    T_CHECK(oauth_token_for(&s, "https://mcp.example/mcp", "", -3600, cfg.jwt_secret, bad, sizeof bad) > 0);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, bad, &u), CB_E_AUTH);
+    T_CHECK(oauth_token_for(&s, "https://mcp.example/mcp", "", 3600, cfg.jwt_secret, bad, sizeof bad) > 0);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, bad, &u), CB_OK);   // empty scope is fine
+    T_EQ_STR(u.scope, "");
+    cb_user who;
+    T_EQ_INT(cb_auth_verify_token(ctx.auth, s.access_token, &who), CB_OK);
+    T_EQ_INT(cb_auth_logout(ctx.auth, &who, CB_LOGOUT_LOCAL), CB_OK);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, ot, &u), CB_E_AUTH);
+    cb_session s2;
+    T_EQ_INT(cb_auth_signin(ctx.auth, "o@foolish.cards", "secret-11", &s2), CB_OK);
+    T_CHECK(oauth_token_for(&s2, "https://mcp.example/mcp", "read", 3600, cfg.jwt_secret, ot, sizeof ot) > 0);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, ot, &u), CB_OK);
+    T_EQ_INT(cb_auth_delete_user(ctx.auth, s2.user.id), CB_OK);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, ot, &u), CB_E_AUTH);
+    teardown();
+}
+
 // ---- the live sessions held in memory (cb_auth_hold_sessions, cbase serve) -----------------
 
 // The fake store's operations with session_get counted, and a write slipped in right after it reads.
@@ -501,5 +601,6 @@ int main(void) {
     T_RUN(sessions_and_tokens_expire);
     T_RUN(a_session_from_before_sessions);
     T_RUN(verify_bearer_and_expiry);
+    T_RUN(audience_rule);
     return T_DONE();
 }
