@@ -1056,8 +1056,9 @@ static void sweep(cb_loop *l, void *ud) {
             if (quiet > s->o.ws_idle_ms && (c->ping_sent || c->closing)) cb_ws_close(c, 1001);
             else if (!c->ping_sent && !c->closing && (quiet > s->o.ws_ping_ms || quiet > s->o.ws_idle_ms)) {
                 c->ping_sent = true;
-                queue_frame(c, CB_WS_OP_PING, "", 0);
-                flush(c);
+                int rc = queue_frame(c, CB_WS_OP_PING, "", 0);
+                if (rc == CB_OK) flush(c);
+                else if (rc != CB_E_FULL) conn_close(c);   // out of memory; CB_E_FULL: closed with 1008 already
             }
         } else if (c->started && now - c->started > s->o.head_ms) {
             respond_now(c, 408, "Request Timeout");
