@@ -175,3 +175,181 @@ cbase's own CI (`.github/workflows/ci.yml`) builds and tests, and deploys nothin
 A product deploys from its own workflow with its own role, through GitHub's OIDC provider: on each push to main it builds the binary and runs `vm_release.sh` (local) or `lambda_deploy.sh` (aws).
 `providers/aws/ops/role_covers_release.sh SCRIPT ROLE.yaml` fails when the script makes an AWS call the product's role template does not grant, so the two cannot drift; template changes stay hand steps with an operator's credentials.
 Give the deploying workflow one concurrency group per ref with `cancel-in-progress: false` on main: `require_main.sh` lets the first attempt of a run on main deploy its own commit even when main has moved on (the run queued behind it deploys the newer one), and refuses a re-run, which would roll main back.
+
+## 6. Running an MCP server with OAuth on your own machine
+
+This is the steps to put an app that serves MCP behind HTTPS on a machine you own and add it to Claude as a custom connector.
+The app is one with `cb_app.oauth_server` (docs/OAUTH.md section 4); the examples use `example/mcp_todo`, a todo list at `POST /mcp`, and `mcp.example.com` stands for your hostname.
+Every shell command below was run against that example on a laptop, with `127.0.0.1` for the proxy; Caddy and Claude's own screens were not available there, and each place that depends on them says so.
+
+### Quick start
+
+1. Build the server on the machine: `make -C example/mcp_todo` (it makes `example/mcp_todo/build/cbase`).
+2. Make the env file:
+
+   ```
+   umask 077
+   printf 'CBASE_PUBLIC_URL=https://mcp.example.com\nCBASE_LISTEN=127.0.0.1:8642\nCBASE_TRUSTED_PROXIES=127.0.0.1\nCBASE_DB=/var/lib/mcp/data.sqlite\nCBASE_JWT_SECRET=%s\n' "$(openssl rand -hex 32)" > /etc/mcp.env
+   ```
+
+3. Start the server on loopback: `CBASE_ENV_FILE=/etc/mcp.env example/mcp_todo/build/cbase serve`.
+4. Make the owner account, from the same machine, with the script of "Creating the owner account" saved as `signup.sh`:
+
+   ```
+   ./signup.sh http://127.0.0.1:8642 owner '<a password of your own>'
+   ```
+
+5. Put the Caddyfile of "TLS in front" in `/etc/caddy/Caddyfile` and start Caddy.
+6. Check it: `curl -si -X POST https://mcp.example.com/mcp` answers `401` with a `WWW-Authenticate` that names `https://mcp.example.com/.well-known/oauth-protected-resource/mcp`.
+7. In Claude: Settings, Connectors, Add custom connector, the URL `https://mcp.example.com/mcp`, and leave Advanced empty.
+
+### The machine and its name
+
+The machine needs a public hostname that resolves to it, and ports 80 and 443 open to the internet (the proxy gets its certificate over them).
+`CBASE_PUBLIC_URL` is that name written the way a person types it into Claude, minus the path: `https://mcp.example.com`.
+It is the OAuth issuer, every URL in the metadata is built from it, and a client compares it with the URL it was given, so it must be `https`, spell the host exactly as the connector's URL does, and be the origin alone (a trailing slash is dropped).
+`CBASE_LISTEN=127.0.0.1:8642` keeps serve on loopback, where only the proxy reaches it.
+
+### TLS in front
+
+`cbase serve` speaks plain HTTP, so TLS is terminated in front of it, by a reverse proxy on the same machine or by a relay.
+Caddy is the proxy used here: it gets and renews the certificate itself.
+This is the whole Caddyfile (`/etc/caddy/Caddyfile`):
+
+```
+mcp.example.com {
+    reverse_proxy 127.0.0.1:8642 {
+        header_up -Forwarded
+        header_up X-Forwarded-For {remote_host}
+    }
+}
+```
+
+Caddy is not installed on the machine this section was written on, so this Caddyfile was not run through `caddy validate`, and the two `header_up` lines were not tested against Caddy itself.
+Run `caddy validate --config /etc/caddy/Caddyfile` before starting it.
+
+The two `header_up` lines matter because every rate limit and lockout is per client address, and serve takes that address from a forwarded header.
+`CBASE_TRUSTED_PROXIES=127.0.0.1` makes serve believe the `Forwarded` (`for=`) or `X-Forwarded-For` header of a request that arrives from the proxy on this host (a header from any other peer is ignored).
+Serve reads `Forwarded` first when it has a `for=`, else `X-Forwarded-For`, and takes the right-most entry that is not itself a trusted proxy.
+So the proxy must overwrite whatever a client sent, and must never append to it, or a client writes its own address into the header and gets a limit of its own for every request.
+Serve was run with `CBASE_TRUSTED_PROXIES=127.0.0.1` and `CBASE_OAUTH_REGISTER_BURST=2`, and sent `POST /register` requests from the same address with three header shapes:
+
+```
+a different Forwarded: for=203.0.113.N per request     201 201 201 201
+a different X-Forwarded-For per request                201 201 201
+one constant X-Forwarded-For (what the Caddyfile makes of one client)   201 201 429
+```
+
+The first two rows are what a proxy that passes client headers through allows, and the last is the Caddyfile's.
+`header_up -Forwarded` deletes a client's `Forwarded` header, which Caddy would otherwise pass through and serve would read first, and `header_up X-Forwarded-For {remote_host}` sets the header to the connecting address, replacing any value the client sent.
+
+A relay on another host (a tunnel or a load balancer) connects to serve from its own address.
+List that address, or the small private range it comes from, in `CBASE_TRUSTED_PROXIES` (a comma list of addresses and CIDRs, for example `10.0.0.5` or `10.0.0.0/28`), and bind serve to the interface it reaches (`CBASE_LISTEN=10.0.0.7:8642`) instead of loopback.
+The relay must write one of the two headers with the connecting client's address only, replacing the client's.
+List only what you run: every address in the list is trusted to name any client.
+
+### The env file and secrets
+
+Settings come from the environment or from a file named by `CBASE_ENV_FILE` (docs/PLATFORM.md section 2.10), `KEY=VALUE` lines, and a variable already in the environment wins.
+`CBASE_JWT_SECRET` is at least 32 characters; `openssl rand -hex 32` makes 64.
+Keep the file mode 0600 (the `umask 077` in the quick start) and owned by the user that runs serve, outside any repository.
+The same value must be in the file on every start: a new one signs everyone out (see "Rotating the secret").
+The database is the SQLite file `CBASE_DB` names, its directory must be writable by that user, and a second `cbase serve` on the same file refuses to start.
+
+### Creating the owner account
+
+Accounts are made at `POST /v1/auth/signup`, whose body is binary (`client/include/cbase/auth_wire.h`): the byte 1 (`CBW_V`), the byte 1 (`CBW_SIGNUP`), a length byte and the username, a length byte and the password.
+The script `signup.sh` builds those bytes with `printf` and posts them with `curl --data-binary`:
+
+```
+#!/bin/bash
+# usage: signup.sh <base url> <name> <password>
+set -eu
+url=$1; name=$2; pw=$3
+body() { printf '\001\001'; printf "\\$(printf '%03o' "${#name}")%s" "$name"; printf "\\$(printf '%03o' "${#pw}")%s" "$pw"; }
+body | curl -sS -o /dev/null -w '%{http_code}\n' --data-binary @- -H 'Content-Type: application/octet-stream' "$url/v1/auth/signup"
+```
+
+Run it against `http://127.0.0.1:8642` before the proxy is up, so the server is not yet reachable from outside.
+The answer is `200` for an account made, `409` for a name already taken, `429` after 5 sign-ups from one address in an hour, and `400` for a refusal.
+The password rules are the platform's: at least 8 characters, at most 72 bytes, not one of the most common passwords (`password` is refused), and not the username.
+The username is at most 64 bytes.
+Both lengths are one byte and the script counts characters, so it is for names and passwords of ASCII text.
+Sign in to the connector with the same name and password.
+
+The other way is `CBASE_OAUTH_ALLOW_SIGNUP=1` for the first run only.
+The login page then offers "Create account", and the first person to connect makes the owner account on the page itself.
+That works with `auth_routes` off, and was run so.
+Remove the setting, and restart, as soon as the account exists: while it is on, anyone who reaches the login page can make an account (limited to 5 an hour from one address and 60 an hour in all).
+
+### Closing public signup
+
+While the app sets `auth_routes`, anyone who reaches `/v1/auth/signup` can make an account (rate limited as above), and an account is all the login page asks for.
+For a server that has one owner, make the owner first and then turn the account routes off.
+The OAuth login does not need them: `cb_app.oauth_server` is enough, and the account module is built whenever the app keeps the platform's store.
+This was run: a build of `example/mcp_todo` with `.auth_routes = false`, on the database that already held the owner, answers `404` at `/v1/auth/signup`, and the owner's whole OAuth trip (registration, login, consent, token, a `tools/call` at `/mcp`) works.
+So the steps are: make the owner with `auth_routes` true, change the app's `.auth_routes = true` to `false` in its `cb_app`, rebuild and restart.
+An app that never needs signup leaves `auth_routes` out from the start and makes its owner with `CBASE_OAUTH_ALLOW_SIGNUP=1`.
+
+### Adding the connector in Claude
+
+In Claude: Settings, Connectors, Add custom connector.
+Enter the URL `https://mcp.example.com/mcp`, the `CBASE_PUBLIC_URL` and the resource path, and leave Advanced empty (it holds a client id and secret for a server that does not offer dynamic registration, and this one does).
+Claude's side of this was read from its documentation (docs/OAUTH.md section 8) and has not been run against a live connector.
+
+The person sees:
+1. A browser page from your server, "Sign in", naming the application that is asking.
+   They type the owner's username and password.
+2. A page, "Allow access?", that says who is signed in, names the application and the host it sends the browser back to, and lists what it can do.
+   They press Allow, and the browser returns to Claude, which now lists the connector's tools.
+
+Disconnecting is done in the same Connectors list in Claude.
+Whether Claude revokes the tokens at the server when it does is **unverified**, so treat the tokens as still live until they expire (an access token in an hour, the session in 180 days at most) and end them from the server side.
+
+To revoke every session (the OAuth ones and the first-party ones), stop serve and run, with the `sqlite3` command line tool:
+
+```
+sqlite3 /var/lib/mcp/data.sqlite 'UPDATE sessions SET revoked = 1;'
+```
+
+then start serve again.
+This was run: an access token that worked before answers `401` after it, and the refresh token answers `invalid_grant`, so each connector asks the person to sign in again.
+To end one person's sessions, add `WHERE user_id = (SELECT id FROM users WHERE username_key = 'OWNER')` (the name in capitals, for an ASCII name).
+A client that calls `POST /revoke` ends its own session the same way, at once.
+
+### Claude's outbound addresses
+
+Claude's connectors reach your server from `160.79.104.0/21` and `153.61.208.0/20` (IPv4 only), as Claude's documentation lists them.
+A firewall may admit only those ranges to `/mcp`, `/token`, `/register`, `/revoke` and the `/.well-known/` paths.
+The person's own browser calls `/authorize` from its own address, so that path stays open to everyone, and Claude Code calls from the machine it runs on, so a rule that lists Claude's ranges is for the cloud connector only.
+The server does not filter on any address.
+
+### Reading the logs
+
+Serve writes its log to stderr, one line per event; under a service manager the manager keeps it (`journalctl -u <your unit>` under systemd).
+The OAuth events, as written by the run of this section:
+
+```
+INFO  oauth: oauth register: client c_QH7g... (1 redirect URIs)
+INFO  oauth: oauth login: client c_QH7g...: password accepted      (or: refused, account locked)
+INFO  oauth: oauth consent: client c_QH7g...: allowed, code issued (or: denied)
+INFO  oauth: oauth token: client c_QH7g...: code exchanged         (or: refreshed, refresh token refused)
+INFO  oauth: oauth revoke: client c_QH7g...
+INFO  oauth: rate limit oauth login per address: <address>
+WARN  oauth: oauth code used twice: client c_QH7g...
+WARN  auth: session <id>: a consumed refresh token was presented; session revoked
+```
+
+The lines carry client ids and outcomes, never a code, a token or a password.
+The two `WARN` lines are the ones to read: a code used twice, and a refresh token replayed past its 10 second grace, each ended the session it belonged to.
+`CBASE_LOG_LEVEL=debug` lists every setting at the start, secrets redacted.
+A `rate limit` line names the address the limit counted, so after the proxy is set up it must be a client's address and never `127.0.0.1`.
+
+### Rotating the secret
+
+`CBASE_JWT_SECRET` signs the access tokens and, through a derived key, the login and consent forms.
+A new value ends every access token at once and every form that was open; a connector then asks `/token` for a new one with its refresh token, and the refresh tokens survive, because they are stored as plain hashes and the secret is not part of them.
+This was run: after a restart with another secret, the old access token answered `401` and the old refresh token was exchanged for a new pair.
+So a rotation signs nobody out of an OAuth connector, and a first-party client signs in again if it cannot refresh.
+Sign in with Apple's stored grants are sealed with a key derived from the secret, so with that feature on, a new secret makes them unrevocable (docs/AUTH_APPLE.md section 3.4).
+To end every session, as for a lost device, use the `UPDATE sessions` above, and rotate the secret as well when it itself may have leaked.
