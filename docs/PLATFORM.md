@@ -47,6 +47,7 @@ extern const cb_app *const cb_main_app;
 
 A table `{method, pattern, flags, handler}` (`cb_route`, `core/src/net/router.h`), registered after the platform routes the app declares (2.9, items 5 and 6) and the provider's own (the local hub's `/ws`).
 The platform refuses an app route that shadows one already registered (router `CB_E_CONFLICT`).
+
 The platform's own routes are the app's to declare (2.9, items 5 and 6), and `oauth_server` is one more: `.oauth_server = true` registers the OAuth 2.1 authorization server's routes (`GET /.well-known/oauth-protected-resource`, the same with the resource path, `GET /.well-known/oauth-authorization-server`, `POST /register`, `GET` and `POST /authorize`, `POST /token`, `POST /revoke`), and an app route of its own then calls `cb_oauth_require` (`core/src/oauth/oauth.h`) to take only a token this server issued.
 Left false, none of them is registered, so each is the app's own 404.
 Its accounts live in the platform's store, so a storeless app that declares it is refused at boot, and outside dev mode it needs `CBASE_PUBLIC_URL`, the issuer.
