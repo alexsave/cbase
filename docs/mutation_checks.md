@@ -2034,3 +2034,27 @@ The harness is a script that applies one exact-text edit, builds, runs, prints K
 - oauth.c: the kind not compared, the expiry not compared, `<` for `<=`, the MAC compared over 31 bytes and over 8, the user left out of the MAC, the binding replaced by zeros, the domain string changed or cut one byte, the MAC made straight under the secret, the empty-secret refusal off, the binding's separator `\n` as NUL -> `form_tokens_verify_only_for_what_they_were_made_for` (every position changed, the six fields, the pinned canonical string) and `form_tokens_use_a_derived_key` (the expected MAC rebuilt in the test).
 - oauth.c: the canonical re-encoding compare dropped -> survived until the unused bits of the last character and the standard-alphabet spelling were tried; both are now refused by it (the `+`, `/` and padded variants and the four last characters of one byte).
 - oauth.c: the decoded-length check dropped -> survives, and is kept: the re-encoding compare also refuses such a token, but without the count it would read bytes the decoder never wrote (a comment says so). The text-length check that stood beside it was a second owner of the same rule and was removed (it survived every case).
+
+### The endpoints (`core/test/unit_oauth_flow.c`)
+Each mutant below was one exact-text edit of the file named, built and run as `build/test/unit_oauth_flow` (or the unit named), then restored.
+`core/src/oauth/oauth_authorize.c`:
+- the redirect match made always true -> `redirect_and_client_are_judged_first` (eight near misses and an unregistered client must each be the same 400 page with no Location).
+- the S256 check, the challenge shape check and the response_type check each removed -> `later_errors_redirect`.
+- the login csrf check removed, the consent csrf check removed -> `csrf_is_required_and_bound`.
+- the consent token given the login lifetime, the login token given the consent lifetime -> `csrf_is_required_and_bound` (the last second of 15 minutes works and the next does not; 5 minutes for consent).
+- the authorize limit removed -> `authorize_is_rate_limited` (20 then 429, another address its own bucket, refilled after five minutes).
+- the decision check removed (anything not "deny" allowed) -> `consent_deny_and_signup`.
+- `iss` dropped from the redirect -> `the_whole_flow`, `later_errors_redirect`, `consent_deny_and_signup`.
+`core/src/oauth/oauth_token.c`:
+- the expiry `>=` as `>` -> `code_exchange_refusals` (valid_until is the first moment it no longer works).
+- the code's client, the code's redirect_uri and the PKCE check each removed -> `code_exchange_refusals`, `plain_never_works` (a row forged with the verifier as its challenge).
+- the replay branch removed, and the session revoke inside it removed -> `replay_revokes_the_session` (the first session's access token and refresh token die) and the log line check.
+- Pragma dropped from the token answers -> every JSON check (`check_json`) and `every_token_answer_is_no_store`.
+- the `WWW-Authenticate: Basic` challenge dropped, the secret compare made true -> `client_authentication`.
+- the refresh grant allowed to a client registered without it -> `refresh_needs_the_grant`.
+`core/src/oauth/oauth_pages.c`:
+- `<` and `"` left unescaped -> `pages_escape_and_carry_headers`.
+- X-Frame-Options, Pragma dropped, the CSP weakened, the state field not carried -> `check_page_headers` in every page test, and `the_whole_flow`.
+`core/src/auth/auth.c` (`cb_auth_oauth_revoke_token` with the client):
+- the grant's client not compared -> `revoke_rules` (flow) and `oauth_revocation` (unit_auth); a foreign refresh token not given back -> `oauth_revocation`.
+- Survivor, not caused by this step: the dummy bcrypt for an account with no password hash (`cb_auth_check_password`, auth.c) can be dropped and no test notices, because no test makes a password-less account. It is the timing path of an identity-provider account, outside the OAuth endpoints; noted for a later step.
