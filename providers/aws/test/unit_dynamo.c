@@ -371,6 +371,36 @@ static void response_top_level(void) {
     T_CHECK(!dw_unprocessed("{\"UnprocessedItems\":{}}", 23));
 }
 
+// A BatchGetItem answer that lists one key five times (a hostile or buggy
+// endpoint) names that key's index once, and never more indexes than keys
+// were asked: the caller's array holds exactly that many.
+static void batch_unprocessed_repeats(void) {
+    const cb_ikey keys[2] = { { "A#1", "ROW" }, { "B#2", "ROW" } };
+    const char *body =
+        "{\"UnprocessedKeys\":{\"t\":{\"Keys\":["
+        "{\"pk\":{\"S\":\"B#2\"},\"sk\":{\"S\":\"ROW\"}},{\"pk\":{\"S\":\"B#2\"},\"sk\":{\"S\":\"ROW\"}},"
+        "{\"pk\":{\"S\":\"B#2\"},\"sk\":{\"S\":\"ROW\"}},{\"pk\":{\"S\":\"B#2\"},\"sk\":{\"S\":\"ROW\"}},"
+        "{\"pk\":{\"S\":\"B#2\"},\"sk\":{\"S\":\"ROW\"}}]}}}";
+    int *out = malloc(2 * sizeof *out);
+    T_CHECK(out != NULL);
+    if (!out) return;
+    T_EQ_INT(dw_ibatch_unprocessed(body, strlen(body), "t", keys, 2, out), 1);
+    T_EQ_INT(out[0], 1);
+    free(out);
+    // Both keys, one of them twice: two entries, each once.
+    const char *both =
+        "{\"UnprocessedKeys\":{\"t\":{\"Keys\":["
+        "{\"pk\":{\"S\":\"A#1\"},\"sk\":{\"S\":\"ROW\"}},{\"pk\":{\"S\":\"B#2\"},\"sk\":{\"S\":\"ROW\"}},"
+        "{\"pk\":{\"S\":\"A#1\"},\"sk\":{\"S\":\"ROW\"}}]}}}";
+    out = malloc(2 * sizeof *out);
+    T_CHECK(out != NULL);
+    if (!out) return;
+    T_EQ_INT(dw_ibatch_unprocessed(both, strlen(both), "t", keys, 2, out), 2);
+    T_EQ_INT(out[0], 0);
+    T_EQ_INT(out[1], 1);
+    free(out);
+}
+
 int main(void) {
     T_RUN(the_template_matches_the_wire);
     T_RUN(numbers_are_digits);
@@ -382,5 +412,6 @@ int main(void) {
     T_RUN(consumed_capacity_read);
     T_RUN(strings_skipped_by_parity);
     T_RUN(response_top_level);
+    T_RUN(batch_unprocessed_repeats);
     return T_DONE();
 }

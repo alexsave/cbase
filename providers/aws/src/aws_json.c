@@ -1191,7 +1191,11 @@ int dw_ibatch_unprocessed(const char *body, size_t n, const char *table, const c
             if (!dw_get_s(it, "pk", pk, sizeof pk) || !dw_get_s(it, "sk", sk, sizeof sk)) continue;
             for (int i = 0; i < count; i++)
                 if (strcmp(keys[i].pk, pk) == 0 && strcmp(keys[i].sk, sk) == 0) {
-                    out[m++] = i;   // the first with this key: the one that was asked
+                    // The first with this key: the one that was asked. A key the answer lists
+                    // again is that same index, kept once, so m never passes count.
+                    bool listed = false;
+                    for (int j = 0; j < m && !listed; j++) listed = out[j] == i;
+                    if (!listed) out[m++] = i;
                     break;
                 }
         }
