@@ -39,6 +39,8 @@ typedef enum {
     // Past the admin one, so the settable kinds above stay the first CB_CONFIG_LIMITS (config.h): this
     // one's burst is CBASE_OAUTH_REGISTER_BURST, set by cb_limit_set_register_burst.
     CB_LIMIT_REGISTER_IP,    // OAuth client registrations from one address (oauth/oauth_http.h POST /register)
+    CB_LIMIT_AUTHORIZE_IP,   // OAuth login attempts (POST /authorize) from one address
+    CB_LIMIT_TOKEN_IP,       // OAuth token endpoint calls (POST /token, /revoke) from one address
     CB_LIMIT_KINDS
 } cb_limit_kind;
 

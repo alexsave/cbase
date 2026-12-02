@@ -2026,3 +2026,6 @@ The harness is a script that applies one exact-text edit, builds, runs, prints K
 - store_sqlite.c: the `revoked_at = ?2` condition dropped (a stamp that is not the take's undid it), the end not restored (`expires_at` kept), the `?2 > 0` guard dropped (survived until the migrated spent row with no stamp was added) -> the conformance case.
 `core/src/store/rows_auth.c` (`unit_dynamo_ops`, `refresh_unspend_once`; DynamoDB Local was not available here, so the item layer's conformance run was skipped and the scripted transport is the proof):
 - rows_auth.c: the stamp condition (`#revoked_at = :c1`) dropped, `revoked_at` not set back to 0 -> `refresh_unspend_once` (the request lacks what the script expects, and the body checks).
+
+### The two limits (`core/src/rate_limits.{h,c}`, `unit_oauth_http`, `register_limit_defaults`)
+- rate_limits.c: the login burst 20 as 21, the token window five minutes as ten, the two kinds in the other order -> `register_limit_defaults` (the numbers, the 21st login refused, the last-two positions).
