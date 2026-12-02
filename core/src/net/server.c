@@ -708,7 +708,17 @@ static void become_ws(conn *c) {
     c->viewer = NULL;
 }
 
+// Queues one frame. THE CAP ON WHAT A PEER OWES LIVES HERE, for every sender (an app's cb_ws_send, a
+// PONG answering the peer's PING, the sweep's PING): a frame that would take what is queued past
+// CB_WS_MAX_QUEUED closes the connection with 1008 and answers CB_E_FULL, so a client that sends
+// PINGs and never reads cannot grow `out` without bound. A CLOSE is exempt: it is 2 bytes and is how
+// the cap itself closes. CB_E_NOMEM: the buffer could not grow (the caller closes the connection).
 static int queue_frame(conn *c, int opcode, const void *data, size_t len) {
+    if (opcode != CB_WS_OP_CLOSE && c->out.len + c->wbuf.len + len > CB_WS_MAX_QUEUED) {
+        CB_WARN("ws", "conn %llu owes %zu bytes: closing it", (unsigned long long)c->id, c->out.len);
+        cb_ws_close(c, 1008);
+        return CB_E_FULL;
+    }
     uint8_t hdr[14];
     size_t hn = cb_ws_frame_header(hdr, true, opcode, len, NULL);
     buf_take(c, &c->out);
@@ -719,11 +729,6 @@ static int queue_frame(conn *c, int opcode, const void *data, size_t len) {
 
 int cb_ws_send(cb_ws *c, int opcode, const void *data, size_t len) {
     if (c->state != C_WS || c->closing || c->dead) return CB_E_STATE;
-    if (c->out.len + c->wbuf.len + len > CB_WS_MAX_QUEUED) {
-        CB_WARN("ws", "conn %llu owes %zu bytes: closing it", (unsigned long long)c->id, c->out.len);
-        cb_ws_close(c, 1008);
-        return CB_E_FULL;
-    }
     int rc = queue_frame(c, opcode, data, len);
     if (rc == CB_OK) mark_dirty(c);
     return rc;
@@ -757,7 +762,11 @@ static bool ws_frames(conn *c) {
         uint8_t *payload = c->in.p + f.header_len;
         cb_ws_unmask(payload, (size_t)f.len, f.mask);
         if (f.opcode == CB_WS_OP_PING) {
-            if (!c->closing) queue_frame(c, CB_WS_OP_PONG, payload, (size_t)f.len);
+            if (!c->closing) {
+                int rc = queue_frame(c, CB_WS_OP_PONG, payload, (size_t)f.len);
+                if (rc == CB_E_FULL) return false;   // queue_frame closed it with 1008
+                if (rc != CB_OK) { conn_close(c); return false; }   // out of memory, as conn_io's
+            }
         } else if (f.opcode == CB_WS_OP_CLOSE) {
             if (!c->closing) {
                 uint8_t p[2] = { 0x03, 0xE8 };   // 1000
