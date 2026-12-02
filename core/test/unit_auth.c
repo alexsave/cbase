@@ -1019,33 +1019,57 @@ static void oauth_revocation(void) {
     T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, a.refresh_token, CLIENT, NULL, NULL, &x), CB_AUTH_E_REFRESH_USED);
     // By an access token: its session ends; the others and the first-party one stand.
     T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, b.access_token, &u), CB_OK);
-    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, b.access_token), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, b.access_token, NULL), CB_OK);
     T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, b.access_token, &u), CB_E_AUTH);
     T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, b.refresh_token, CLIENT, NULL, NULL, &x), CB_AUTH_E_REFRESH_USED);
     T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, c.access_token, &u), CB_OK);
     T_EQ_INT(cb_auth_verify_token(ctx.auth, fp.access_token, &u), CB_OK);
     // By a refresh token: its session ends, access token and all.
-    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, c.refresh_token), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, c.refresh_token, NULL), CB_OK);
     T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, c.access_token, &u), CB_E_AUTH);
     T_EQ_INT(cb_auth_oauth_refresh(ctx.auth, c.refresh_token, CLIENT, NULL, NULL, &x), CB_AUTH_E_REFRESH_USED);
     // Anything else is a success that revokes nothing (RFC 7009): a first-party access token, a first-party
     // refresh token, an unknown "o1." token, garbage, an access token already revoked, NULL and "".
     cb_session d;
     T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "mcp", &d), CB_OK);
-    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, fp.access_token), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, fp.access_token, NULL), CB_OK);
     T_EQ_INT(cb_auth_verify_token(ctx.auth, fp.access_token, &u), CB_OK);
-    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, fp.refresh_token), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, fp.refresh_token, NULL), CB_OK);
     T_EQ_INT(cb_auth_refresh(ctx.auth, fp.refresh_token, &x), CB_OK);   // not spent, not revoked
     char fake[47];
     memcpy(fake, "o1.", 3);
     memset(fake + 3, 'B', 43);
     fake[46] = 0;
-    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, fake), CB_OK);
-    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, "garbage"), CB_OK);
-    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, b.access_token), CB_OK);
-    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, NULL), CB_OK);
-    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, ""), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, fake, NULL), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, "garbage", NULL), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, b.access_token, NULL), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, NULL, NULL), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, "", NULL), CB_OK);
     T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, d.access_token, &u), CB_OK);   // d stood through all of it
+    // With the client given, another client's tokens are none of its to revoke: nothing ends, and a refresh token
+    // looked at to find out is given back, not spent. The right client ends the session by either token.
+    cb_session e, e2;
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "mcp", &e), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, e.access_token, OTHER_CLIENT), CB_OK);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, e.access_token, &u), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, e.refresh_token, OTHER_CLIENT), CB_OK);
+    int spent = -1;
+    T_EQ_INT(auth_fakestore_session_tokens(ctx.store, e.user.session_id, &spent), 1);
+    T_EQ_INT(spent, 0);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, e.access_token, &u), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, e.access_token, CLIENT), CB_OK);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, e.access_token, &u), CB_E_AUTH);
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "mcp", &e2), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, e2.refresh_token, CLIENT), CB_OK);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, e2.access_token, &u), CB_E_AUTH);
+    // A session whose grant is gone belongs to no client: only the unconditioned revoke (NULL) ends it.
+    cb_session g;
+    T_EQ_INT(cb_auth_oauth_begin(ctx.auth, &row, CLIENT, RES, "mcp", &g), CB_OK);
+    auth_fakestore_drop_grant(ctx.store, g.user.session_id);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, g.access_token, CLIENT), CB_OK);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, g.access_token, &u), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(ctx.auth, g.access_token, NULL), CB_OK);
+    T_EQ_INT(cb_auth_verify_oauth_token(ctx.auth, g.access_token, &u), CB_E_AUTH);
     // A revoked session's id and a user, as the revoke by id takes them: NULLs are refused.
     T_EQ_INT(cb_auth_oauth_revoke_session(ctx.auth, NULL, fp.user.id), CB_E_INVALID);
     T_EQ_INT(cb_auth_oauth_revoke_session(ctx.auth, d.user.session_id, NULL), CB_E_INVALID);

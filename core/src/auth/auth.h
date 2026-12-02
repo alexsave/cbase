@@ -167,8 +167,10 @@ int cb_auth_oauth_refresh(cb_auth *a, const char *refresh_token, const char *cli
 int cb_auth_oauth_revoke_session(cb_auth *a, const char *session_id, const char *user_id);
 // RFC 7009: the session of the token ended. An "o1." refresh token names its session by its row; an access
 // token (an OAuth one that verifies) by its claims. Any other token, an unknown one, an expired one: CB_OK, and
-// nothing is revoked, so a caller answers 200 for any. The store's failure otherwise.
-int cb_auth_oauth_revoke_token(cb_auth *a, const char *token);
+// nothing is revoked, so a caller answers 200 for any. The store's failure otherwise. With `client_id` (NULL: any
+// client's), a token whose session was issued to another client is none of that client's to revoke: CB_OK, nothing
+// revoked, and a refresh token looked at to find out is given back (refresh_unspend), not spent.
+int cb_auth_oauth_revoke_token(cb_auth *a, const char *token, const char *client_id);
 
 // Logout (NW_SIGNOUT's scope): LOCAL ends this session, GLOBAL every session
 // of the user, each in one write that every refresh reads consistently. The

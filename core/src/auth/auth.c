@@ -688,18 +688,40 @@ int cb_auth_oauth_revoke_session(cb_auth *a, const char *session_id, const char 
     return end_session(a, session_id, user_id);
 }
 
-int cb_auth_oauth_revoke_token(cb_auth *a, const char *token) {
+// Does the session belong to `client_id` (its grant row says so)? NULL `client_id` is every client's. A session with
+// no grant belongs to none.
+static int session_of_client(cb_auth *a, const char *session_id, const char *client_id, bool *yes) {
+    *yes = true;
+    if (!client_id) return CB_OK;
+    cb_oauth_grant_row g;
+    int rc = CB_STORE_CALL(a->store, oauth_grant_get, session_id, cb_auth_now(), &g);
+    if (rc == CB_E_NOT_FOUND) { *yes = false; return CB_OK; }
+    if (rc != CB_OK) return rc;
+    *yes = strcmp(g.client_id, client_id) == 0;
+    return CB_OK;
+}
+
+int cb_auth_oauth_revoke_token(cb_auth *a, const char *token, const char *client_id) {
     if (!a->store) return CB_E_STATE;
     if (!token) return CB_OK;
+    bool mine;
     if (token_kind(token) == 2) {
         // A refresh token: its row names the session. Taking it marks it spent, which a revoked session makes
         // no difference to. An unknown (or expired) one is no row: nothing to revoke.
         char h[65];
         token_hash(token, h);
         cb_refresh_row r;
-        int rc = CB_STORE_CALL(a->store, refresh_take, h, cb_auth_now(), CB_AUTH_SPENT_TOKEN_MS, &r);
+        int64_t now = cb_auth_now();
+        int rc = CB_STORE_CALL(a->store, refresh_take, h, now, CB_AUTH_SPENT_TOKEN_MS, &r);
         if (rc == CB_E_NOT_FOUND) return CB_OK;
         if (rc != CB_OK) return rc;
+        rc = session_of_client(a, r.session_id, client_id, &mine);
+        if (rc != CB_OK) return rc;
+        if (!mine) {
+            // Another client's token: not this one's to end, and not to be spent by asking.
+            unspend(a, h, &r, now);
+            return CB_OK;
+        }
         return end_session(a, r.session_id, r.user_id);
     }
     // An access token (the OAuth verification only: a first-party token, a bad one, one of an ended session
@@ -708,7 +730,9 @@ int cb_auth_oauth_revoke_token(cb_auth *a, const char *token) {
     int rc = cb_auth_verify_oauth_token(a, token, &u);
     if (rc == CB_E_AUTH) return CB_OK;
     if (rc != CB_OK) return rc;
-    return end_session(a, u.session_id, u.id);
+    rc = session_of_client(a, u.session_id, client_id, &mine);
+    if (rc != CB_OK) return rc;
+    return mine ? end_session(a, u.session_id, u.id) : CB_OK;
 }
 
 int cb_auth_logout(cb_auth *a, const cb_user *u, cb_logout_scope scope) {

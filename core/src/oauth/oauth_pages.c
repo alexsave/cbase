@@ -1,0 +1,209 @@
+// oauth_pages.c - the authorization endpoint's pages (oauth_pages.h).
+#include "oauth/oauth_pages.h"
+
+#include <string.h>
+
+// ---- the one escape -------------------------------------------------------------------------
+
+void cb_page_escape(cb_buf *b, const char *s) {
+    if (!s) return;
+    for (; *s; s++) {
+        switch (*s) {
+        case '&': cb_buf_puts(b, "&amp;"); break;
+        case '<': cb_buf_puts(b, "&lt;"); break;
+        case '>': cb_buf_puts(b, "&gt;"); break;
+        case '"': cb_buf_puts(b, "&quot;"); break;
+        case '\'': cb_buf_puts(b, "&#39;"); break;
+        default: cb_buf_putc(b, *s);
+        }
+    }
+}
+
+// ---- the shared parts -----------------------------------------------------------------------
+
+// One stylesheet for every page: the system font, a centered card, 48 px controls (16 px text, so a phone does not
+// zoom into a field), light and dark by the person's setting, and a card that fills a phone's width.
+static const char STYLE[] =
+    ":root{color-scheme:light dark;--bg:#f3f4f7;--card:#fff;--text:#1a1d23;--muted:#555e6b;--line:#cfd4dc;"
+    "--accent:#2152d1;--on-accent:#fff;--error:#b3261e;--error-bg:#fdecea;--warn:#7a4a00;--warn-bg:#fff4d6;--warn-line:#e8c26a}"
+    "@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#1a1d24;--text:#eceff4;--muted:#a5aebb;--line:#363c47;"
+    "--accent:#7ca3ff;--on-accent:#0b1226;--error:#ff9a91;--error-bg:#3a1b19;--warn:#ffd98a;--warn-bg:#3a2d10;--warn-line:#7a5a1a}}"
+    "*{box-sizing:border-box}"
+    "body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--bg);"
+    "color:var(--text);font:16px/1.5 system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif}"
+    "main{width:100%;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:28px 24px}"
+    "h1{margin:0 0 6px;font-size:1.5rem;line-height:1.25}"
+    "p{margin:0 0 16px}.sub,.muted{color:var(--muted)}"
+    "label{display:block;margin:0 0 6px;font-weight:600}"
+    "input[type=text],input[type=password]{display:block;width:100%;min-height:48px;margin:0 0 16px;padding:10px 14px;"
+    "font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:10px}"
+    "input:focus{outline:3px solid var(--accent);outline-offset:1px}"
+    "button{display:block;width:100%;min-height:48px;margin:0 0 10px;padding:10px 16px;font:inherit;font-weight:600;"
+    "color:var(--on-accent);background:var(--accent);border:1px solid var(--accent);border-radius:10px;cursor:pointer}"
+    "button.secondary{color:var(--text);background:transparent;border-color:var(--line)}"
+    "button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}"
+    ".error{margin:0 0 16px;padding:10px 14px;color:var(--error);background:var(--error-bg);border-radius:10px;font-weight:600}"
+    ".app{margin:0 0 16px;padding:14px;border:1px solid var(--line);border-radius:10px}"
+    ".app-name{font-size:1.2rem;font-weight:700;overflow-wrap:anywhere}"
+    ".app-host{margin-top:4px;color:var(--muted);overflow-wrap:anywhere}"
+    ".app-host strong{color:var(--text)}"
+    ".note{margin:0 0 16px;padding:12px 14px;color:var(--warn);background:var(--warn-bg);border:1px solid var(--warn-line);"
+    "border-radius:10px}"
+    "ul{margin:0 0 20px;padding-left:22px}li{margin:0 0 4px;overflow-wrap:anywhere}"
+    ".row{display:flex;gap:10px}.row button{margin:0}"
+    "@media (max-width:360px){.row{flex-direction:column-reverse}.row button{margin:0 0 10px}}";
+
+static void head(cb_buf *b, const char *title) {
+    cb_buf_puts(b, "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+                   "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+                   "<meta name=\"color-scheme\" content=\"light dark\"><meta name=\"robots\" content=\"noindex\">"
+                   "<title>");
+    cb_page_escape(b, title);
+    cb_buf_puts(b, "</title><style>");
+    cb_buf_puts(b, STYLE);
+    cb_buf_puts(b, "</style></head><body><main>\n");
+}
+
+static void tail(cb_buf *b) { cb_buf_puts(b, "</main></body></html>\n"); }
+
+// <input type="hidden" name="..." value="...">: the name is fixed text, the value goes through the escape.
+static void hidden(cb_buf *b, const char *name, const char *value) {
+    cb_buf_puts(b, "<input type=\"hidden\" name=\"");
+    cb_buf_puts(b, name);
+    cb_buf_puts(b, "\" value=\"");
+    cb_page_escape(b, value);
+    cb_buf_puts(b, "\">\n");
+}
+
+// The authorization request's fields, as the form carries them back (response_type and the method are the only
+// values this server takes, written here so the endpoint reads a POST with the code it reads a GET with).
+static void request_fields(cb_buf *b, const cb_page_view *v) {
+    hidden(b, "response_type", "code");
+    hidden(b, "client_id", v->client_id);
+    hidden(b, "redirect_uri", v->redirect_uri);
+    hidden(b, "code_challenge", v->code_challenge);
+    hidden(b, "code_challenge_method", "S256");
+    hidden(b, "resource", v->resource);
+    hidden(b, "scope", v->scope);
+    hidden(b, "state", v->state);
+    hidden(b, "csrf", v->csrf);
+}
+
+static void client_name(cb_buf *b, const cb_page_view *v) {
+    if (v->client_name && v->client_name[0]) cb_page_escape(b, v->client_name);
+    else cb_buf_puts(b, "An application");
+}
+
+// ---- the login page -------------------------------------------------------------------------
+
+void cb_page_login(cb_buf *out, const cb_page_view *v) {
+    head(out, "Sign in");
+    cb_buf_puts(out, "<h1>Sign in</h1>\n<p class=\"sub\"><strong>");
+    client_name(out, v);
+    cb_buf_puts(out, "</strong> is asking to use your account.</p>\n");
+    if (v->error && v->error[0]) {
+        cb_buf_puts(out, "<p class=\"error\" role=\"alert\">");
+        cb_page_escape(out, v->error);
+        cb_buf_puts(out, "</p>\n");
+    }
+    cb_buf_puts(out, "<form method=\"post\" action=\"/authorize\">\n");
+    request_fields(out, v);
+    cb_buf_puts(out,
+                "<label for=\"username\">Username</label>\n"
+                "<input id=\"username\" name=\"username\" type=\"text\" autocomplete=\"username\" autocapitalize=\"none\" "
+                "autocorrect=\"off\" spellcheck=\"false\" required autofocus>\n"
+                "<label for=\"password\">Password</label>\n"
+                "<input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" required>\n"
+                "<button type=\"submit\" name=\"step\" value=\"login\">Sign in</button>\n");
+    if (v->offer_signup)
+        cb_buf_puts(out, "<button type=\"submit\" name=\"step\" value=\"signup\" class=\"secondary\">Create account</button>\n");
+    cb_buf_puts(out, "</form>\n");
+    tail(out);
+}
+
+// ---- the consent page -----------------------------------------------------------------------
+
+typedef struct {
+    const char *scope;
+    const char *words;
+} scope_words;
+
+// What a scope means to the person, in plain words. A scope this server was configured with and has no sentence
+// for is shown by its name.
+static const scope_words WORDS[] = {
+    { "mcp", "Use this service's tools on your behalf" },
+};
+
+static void permission_list(cb_buf *b, const char *scope) {
+    cb_buf_puts(b, "<ul>\n");
+    for (const char *p = scope ? scope : ""; *p;) {
+        while (*p == ' ') p++;
+        size_t n = strcspn(p, " ");
+        if (n == 0) break;
+        const char *words = NULL;
+        for (size_t i = 0; i < sizeof WORDS / sizeof WORDS[0]; i++)
+            if (strlen(WORDS[i].scope) == n && memcmp(WORDS[i].scope, p, n) == 0) words = WORDS[i].words;
+        char tok[260];
+        size_t m = n < sizeof tok - 1 ? n : sizeof tok - 1;
+        memcpy(tok, p, m);
+        tok[m] = 0;
+        cb_buf_puts(b, "<li>");
+        if (words) cb_page_escape(b, words);
+        else {
+            cb_buf_puts(b, "Permission: ");
+            cb_page_escape(b, tok);
+        }
+        cb_buf_puts(b, "</li>\n");
+        p += n;
+    }
+    cb_buf_puts(b, "<li>Stay signed in until you take this access away</li>\n</ul>\n");
+}
+
+void cb_page_consent(cb_buf *out, const cb_page_view *v) {
+    head(out, "Allow access?");
+    cb_buf_puts(out, "<h1>Allow access?</h1>\n<p class=\"sub\">Signed in as <strong>");
+    cb_page_escape(out, v->username);
+    cb_buf_puts(out, "</strong></p>\n<div class=\"app\"><div class=\"app-name\">");
+    client_name(out, v);
+    cb_buf_puts(out, "</div><div class=\"app-host\">Sends you back to <strong>");
+    cb_page_escape(out, v->redirect_host);
+    cb_buf_puts(out, "</strong></div></div>\n");
+    if (v->localhost)
+        cb_buf_puts(out, "<p class=\"note\" role=\"note\"><strong>This application runs on your own computer.</strong> "
+                         "Continue only if you started it yourself.</p>\n");
+    cb_buf_puts(out, "<p class=\"muted\">It will be able to:</p>\n");
+    permission_list(out, v->scope);
+    cb_buf_puts(out, "<form method=\"post\" action=\"/authorize\">\n");
+    request_fields(out, v);
+    hidden(out, "step", "consent");
+    hidden(out, "user", v->user_id);
+    cb_buf_puts(out, "<div class=\"row\">"
+                     "<button type=\"submit\" name=\"decision\" value=\"deny\" class=\"secondary\">Deny</button>"
+                     "<button type=\"submit\" name=\"decision\" value=\"allow\">Allow</button></div>\n"
+                     "</form>\n");
+    tail(out);
+}
+
+// ---- the error page -------------------------------------------------------------------------
+
+void cb_page_error(cb_buf *out, const char *heading, const char *text) {
+    head(out, heading);
+    cb_buf_puts(out, "<h1>");
+    cb_page_escape(out, heading);
+    cb_buf_puts(out, "</h1>\n<p>");
+    cb_page_escape(out, text);
+    cb_buf_puts(out, "</p>\n");
+    tail(out);
+}
+
+// ---- the answer -----------------------------------------------------------------------------
+
+void cb_page_send(cb_http_res *res, int status, const cb_buf *html) {
+    cb_res_send(res, status, "text/html; charset=utf-8", html->p, html->len);
+    cb_res_header(res, "Cache-Control", "no-store");
+    cb_res_header(res, "Pragma", "no-cache");
+    cb_res_header(res, "Content-Security-Policy", CB_PAGE_CSP);
+    cb_res_header(res, "X-Frame-Options", "DENY");
+    cb_res_header(res, "Referrer-Policy", "no-referrer");
+    cb_res_header(res, "X-Content-Type-Options", "nosniff");
+}
