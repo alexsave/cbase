@@ -170,15 +170,9 @@
     install -m 644 -o root -g wheel "$HERE/mac_sshlog.plist" /Library/LaunchDaemons/com.cbase.mac-sshlog.plist
     reload_job system com.cbase.mac-sshlog /Library/LaunchDaemons/com.cbase.mac-sshlog.plist
 
-    step "Passwordless sudo for routine fixes (mac_sudoers: exact Apple commands only)"
-    SUDOERS_NEW=$(mktemp)
-    sed "s/__USER__/$SUDO_USER/g" "$HERE/mac_sudoers" > "$SUDOERS_NEW"
-    if visudo -cf "$SUDOERS_NEW" > /dev/null; then
-        install -m 440 -o root -g wheel "$SUDOERS_NEW" /etc/sudoers.d/cbase-mac
-    else
-        warn "visudo rejected mac_sudoers; /etc/sudoers.d/cbase-mac left as it was"
-    fi
-    rm -f "$SUDOERS_NEW"
+    step "Root asks for a password: any sudoers file this script once installed is removed"
+    rm -f /etc/sudoers.d/cbase-mac
+    visudo -c > /dev/null || warn "visudo -c rejects the sudoers files; fix them by hand"
 
     step "macOS firewall: on, Apple's own services allowed, anything else only by name"
     # pf limits ports; this limits programs: a server a session starts on every interface stays off the home
@@ -283,7 +277,7 @@
     check "SSH password login is off (port 22 may face the internet)" "/usr/sbin/sshd -T | grep -qix 'passwordauthentication no'"
     check "a refused SSH login is written to /var/log/cbase-mac-ssh.log" "ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 cbase-verify@127.0.0.1 true; sleep 2; grep -q 'Invalid user cbase-verify' /var/log/cbase-mac-ssh.log"
     check "pf on, SSH rate limit loaded" "pfctl -a com.apple/250.cbase-mac -s rules | grep -q 'port = 22'"
-    check "passwordless sudo for routine fixes" "sudo -n -l -U $SUDO_USER | grep -q 'NOPASSWD: /sbin/shutdown -r now'"
+    check "sudo asks $SUDO_USER for a password every time (no NOPASSWD rule)" "! sudo -n -l -U $SUDO_USER | grep -q NOPASSWD"
     check "macOS firewall on" "/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate | grep -q enabled"
     check "the firewall lets Caddy in" "/usr/libexec/ApplicationFirewall/socketfilterfw --getappblocked \$(realpath /opt/homebrew/bin/caddy) | grep -q permitted"
     check "Screen Sharing listens on Tailscale (pf turns the rest away; viewers also need the by-hand switch below)" "nc -z -G 2 \$($TAILSCALE ip -4) 5900"
