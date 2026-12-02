@@ -9,6 +9,7 @@
 #include "net/loop.h"
 #include "net/router.h"
 #include "net/server.h"
+#include "net/tls.h"
 #include "util/clock.h"
 #include "util/err.h"
 #include "util/log.h"
@@ -16,7 +17,10 @@
 
 #include <pthread.h>
 #include <stdatomic.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <stdlib.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 static cb_ctx g_ctx;
@@ -212,6 +216,20 @@ static void websocket_echo_and_broadcast(void) {
 
 static void drain_post(cb_loop *l, void *ud) { cb_server_drain(g_ctx.server, 2000); }
 
+// An outbound dial sets TCP_NODELAY, as the server does for accepted sockets: the h2 client writes its
+// small frames in separate writes, which Nagle plus delayed ACK would stall for ~40 ms.
+static void dial_sets_tcp_nodelay(void) {
+    for (int nb = 0; nb < 2; nb++) {
+        int fd = cb_net_dial("127.0.0.1", g_port, cb_mono_ms() + 2000, nb != 0);
+        T_CHECK(fd >= 0);
+        int v = 0;
+        socklen_t vl = sizeof v;
+        T_EQ_INT(getsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &v, &vl), 0);
+        T_CHECK(v != 0);
+        close(fd);
+    }
+}
+
 static void shutdown_cleanly(void) {
     int fd = tc_ws_open(g_port, "/ws", NULL);
     cb_buf m;
@@ -237,6 +255,7 @@ int main(void) {
     T_RUN(keep_alive_and_pipelining);
     T_RUN(slow_handler_does_not_block_the_loop);
     T_RUN(websocket_echo_and_broadcast);
+    T_RUN(dial_sets_tcp_nodelay);
     T_RUN(shutdown_cleanly);
     return T_DONE();
 }

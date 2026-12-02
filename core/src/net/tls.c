@@ -11,6 +11,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,10 +93,13 @@ int cb_net_dial(const char *host, int port, int64_t deadline_ms, bool nonblockin
     for (struct addrinfo *a = ai; a && fd < 0 && left(deadline_ms) > 0; a = a->ai_next) {
         fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
         if (fd < 0) continue;
-#ifdef SO_NOSIGPIPE
         int one = 1;
+#ifdef SO_NOSIGPIPE
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
+        // As server.c does for accepted sockets: the h2 client writes its small frames in separate
+        // writes, and Nagle plus the peer's delayed ACK would stall the second one by ~40 ms.
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
         int fl = fcntl(fd, F_GETFL, 0);
         fcntl(fd, F_SETFL, fl | O_NONBLOCK);
         int rc = connect(fd, a->ai_addr, a->ai_addrlen);
