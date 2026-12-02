@@ -40,7 +40,7 @@ typedef enum {
     CB_OP_RESPONSE_TYPE, CB_OP_CLIENT_ID, CB_OP_REDIRECT_URI, CB_OP_CODE_CHALLENGE, CB_OP_CODE_CHALLENGE_METHOD,
     CB_OP_STATE, CB_OP_SCOPE, CB_OP_RESOURCE, CB_OP_GRANT_TYPE, CB_OP_CODE, CB_OP_CODE_VERIFIER,
     CB_OP_REFRESH_TOKEN, CB_OP_CLIENT_SECRET, CB_OP_TOKEN, CB_OP_TOKEN_TYPE_HINT, CB_OP_USERNAME,
-    CB_OP_PASSWORD, CB_OP_CSRF, CB_OP_STEP, CB_OP_DECISION, CB_OP_NONCE_TOKEN,
+    CB_OP_PASSWORD, CB_OP_CSRF, CB_OP_STEP, CB_OP_DECISION, CB_OP_NONCE_TOKEN, CB_OP_USER,
     CB_OP_COUNT
 } cb_oauth_param;
 
@@ -69,6 +69,7 @@ typedef struct {
     char step[16];
     char decision[16];
     char nonce_token[512];
+    char user[48];      // the consent form's account id (a UUID: 36 characters)
     uint32_t present;   // bit (1 << CB_OP_x) set for each key that appeared, even with an empty value
 } cb_oauth_params;
 

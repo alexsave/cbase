@@ -63,6 +63,7 @@ static const struct {
     F(CB_OP_STEP, "step", step),
     F(CB_OP_DECISION, "decision", decision),
     F(CB_OP_NONCE_TOKEN, "nonce_token", nonce_token),
+    F(CB_OP_USER, "user", user),
 #undef F
 };
 

@@ -68,6 +68,10 @@ typedef struct {
 // store's failure. The redirect URIs are NOT judged here (redirect.h, the route's rule).
 int cb_oauth_register_client(cb_ctx *ctx, const cb_oauth_register_req *q, cb_oauth_registered *out);
 
+// SHA-256 of the NUL-ended text, lowercase hex, into out (65 bytes): how a client secret, a code and a refresh
+// token are kept and compared (store.h), so every one is hashed in this place.
+void cb_oauth_sha256_hex(const char *s, char out[65]);
+
 // Is `id` shaped like a client id this server draws: "c_" and 22 base64url characters.
 bool cb_oauth_client_id_valid(const char *id);
 

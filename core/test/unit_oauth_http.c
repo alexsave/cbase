@@ -185,10 +185,11 @@ static const probe OAUTH_PROBES[] = {
     { "POST", "/.well-known/oauth-authorization-server", true },
     { "POST", "/register", true },
     { "GET", "/register", true },
-    { "GET", "/authorize", false },   // /authorize, /token and /revoke are the next step's
-    { "POST", "/authorize", false },
-    { "POST", "/token", false },
-    { "POST", "/revoke", false },
+    { "GET", "/authorize", true },
+    { "POST", "/authorize", true },
+    { "POST", "/token", true },
+    { "GET", "/token", true },     // POST only: the path is known, so the answer is the wrong-method one, not a 404
+    { "POST", "/revoke", true },
     { "GET", "/.well-known/openid-configuration", false },   // never served (OAUTH_PLAN.md section 3)
 };
 typedef struct { const char *method, *path; } plain;
@@ -280,7 +281,22 @@ static void oauth_routes_exist_only_when_on(void) {
     bool known = false;
     T_CHECK(cb_router_match(g_ctx.router, CB_M_GET, "/register", &known) == NULL);   // POST only
     T_CHECK(known);
-    T_CHECK(cb_router_match(g_ctx.router, CB_M_GET, "/authorize", &known) == NULL);  // 5b
+    // The authorization endpoint (GET: the page; POST: the forms, up to 8 KiB), the token endpoint and the
+    // revocation endpoint (POST, up to 4 KiB): each on the pool, since each reads or writes the store.
+    const cb_route *r = cb_router_match(g_ctx.router, CB_M_GET, "/authorize", &known);
+    T_CHECK(r != NULL && r->flags == CB_ROUTE_POOL);
+    r = cb_router_match(g_ctx.router, CB_M_POST, "/authorize", &known);
+    T_CHECK(r != NULL && r->flags == CB_ROUTE_POOL);
+    if (r) T_EQ_INT(r->max_body, 8192);
+    r = cb_router_match(g_ctx.router, CB_M_POST, "/token", &known);
+    T_CHECK(r != NULL && r->flags == CB_ROUTE_POOL);
+    if (r) T_EQ_INT(r->max_body, 4096);
+    r = cb_router_match(g_ctx.router, CB_M_POST, "/revoke", &known);
+    T_CHECK(r != NULL && r->flags == CB_ROUTE_POOL);
+    if (r) T_EQ_INT(r->max_body, 4096);
+    T_CHECK(cb_router_match(g_ctx.router, CB_M_GET, "/token", &known) == NULL);
+    T_CHECK(known);
+    T_CHECK(cb_router_match(g_ctx.router, CB_M_GET, "/nope", &known) == NULL);
     T_CHECK(!known);
     teardown();
 }
@@ -743,7 +759,7 @@ static void require_refuses_what_is_not_a_token_for_this_resource(void) {
     T_CHECK(challenge_is(invalid));
     // Revoked: the session ended.
     T_EQ_INT(mcp("/mcp", good.access_token), 200);
-    T_EQ_INT(cb_auth_oauth_revoke_token(g_ctx.auth, good.refresh_token), CB_OK);
+    T_EQ_INT(cb_auth_oauth_revoke_token(g_ctx.auth, good.refresh_token, NULL), CB_OK);
     T_EQ_INT(mcp("/mcp", good.access_token), 401);
     T_CHECK(challenge_is(invalid));
     // Expired: past the token's life and the skew.

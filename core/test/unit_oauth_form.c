@@ -150,7 +150,7 @@ static void params_known(void) {
     T_EQ_STR(p.code, "");
     T_EQ_INT(parse("grant_type=authorization_code&code=c1&code_verifier=v1&refresh_token=r1&client_secret=s1&token=t1"
                    "&token_type_hint=refresh_token&username=a%40b.example&password=p%26w%3D&csrf=cs&step=login"
-                   "&decision=allow&nonce_token=n.t", &p), CB_OK);
+                   "&decision=allow&nonce_token=n.t&user=0b9d1f2e-aaaa-4bbb-8ccc-000000000001", &p), CB_OK);
     T_EQ_STR(p.grant_type, "authorization_code");
     T_EQ_STR(p.code, "c1");
     T_EQ_STR(p.code_verifier, "v1");
@@ -164,6 +164,7 @@ static void params_known(void) {
     T_EQ_STR(p.step, "login");
     T_EQ_STR(p.decision, "allow");
     T_EQ_STR(p.nonce_token, "n.t");
+    T_EQ_STR(p.user, "0b9d1f2e-aaaa-4bbb-8ccc-000000000001");
     for (int i = 0; i < CB_OP_COUNT; i++) {                      // every key is reachable by name, with its cap
         T_CHECK(cb_oauth_params_has(&p, (cb_oauth_param)i) == (i >= CB_OP_GRANT_TYPE));
         T_CHECK(cb_oauth_param_name((cb_oauth_param)i) != NULL);

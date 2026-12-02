@@ -217,7 +217,7 @@ int cb_oauth_client_find(cb_ctx *ctx, const char *client_id, cb_oauth_client_row
     return CB_STORE_CALL(ctx->store, oauth_client_get, client_id, cb_auth_now(), out);
 }
 
-static void sha256_hex(const char *s, char out[65]) {
+void cb_oauth_sha256_hex(const char *s, char out[65]) {
     unsigned char d[SHA256_DIGEST_LENGTH];
     SHA256((const unsigned char *)s, strlen(s), d);
     hex_encode(d, sizeof d, out, 65);
@@ -247,7 +247,7 @@ int cb_oauth_register_client(cb_ctx *ctx, const cb_oauth_register_req *q, cb_oau
     if (r->auth_method != 0) {
         cb_random_bytes(raw, SECRET_RAW);
         b64url_encode(raw, SECRET_RAW, out->secret, sizeof out->secret);
-        sha256_hex(out->secret, r->secret_hash);
+        cb_oauth_sha256_hex(out->secret, r->secret_hash);
     }
     OPENSSL_cleanse(raw, sizeof raw);
     int rc = CB_STORE_CALL(ctx->store, oauth_client_put, r);

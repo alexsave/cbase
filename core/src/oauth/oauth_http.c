@@ -7,6 +7,7 @@
 #include "core_json.h"
 #include "net/router.h"
 #include "oauth/oauth.h"
+#include "oauth/oauth_internal.h"
 #include "oauth/redirect.h"
 #include "rate_limits.h"
 #include "util/err.h"
@@ -20,19 +21,29 @@
 
 // ---- answers -----------------------------------------------------------------------------
 
-// A JSON body from a writer that appended to b: 200-ish `status`, no-store.
-static void send_json(cb_http_res *res, int status, cb_buf *b) {
+void cb_oauth_send_json(cb_http_res *res, int status, cb_buf *b) {
     cb_res_send(res, status, "application/json", b->p, b->len);
     cb_res_header(res, "Cache-Control", "no-store");
 }
 
-// The OAuth error body (RFC 6749 5.2) with `status`.
-static void oauth_error(cb_http_res *res, int status, const char *error, const char *description) {
+void cb_oauth_error(cb_http_res *res, int status, const char *error, const char *description) {
     cb_buf b;
     cb_buf_init(&b);
     if (cb_js_oauth_error(&b, error, description) != CB_OK) cb_auth_http_failed(res, CB_E_NOMEM);
-    else send_json(res, status, &b);
+    else cb_oauth_send_json(res, status, &b);
     cb_buf_free(&b);
+}
+
+void cb_oauth_server_failed(cb_http_res *res, int rc) {
+    if (rc == CB_E_BUSY) {
+        cb_oauth_error(res, 503, "temporarily_unavailable", "the server is busy, try again");
+        cb_res_header(res, "Retry-After", "1");
+    } else if (rc == CB_E_STATE || rc == CB_E_NOTIMPL) {
+        cb_oauth_error(res, 503, "temporarily_unavailable", "the server cannot answer now");
+    } else {
+        CB_ERROR("oauth", "request failed: %s", cb_strerror(rc));
+        cb_oauth_error(res, 500, "server_error", "the server failed");
+    }
 }
 
 // ---- the metadata ------------------------------------------------------------------------
@@ -49,7 +60,7 @@ static void h_resource_metadata(cb_ctx *ctx, const cb_http_req *req, cb_http_res
     cb_buf_init(&b);
     if (cb_js_oauth_resource_metadata(&b, resource, issuer, ctx->cfg->oauth_scopes) != CB_OK) cb_auth_http_failed(res, CB_E_NOMEM);
     else {
-        send_json(res, 200, &b);
+        cb_oauth_send_json(res, 200, &b);
         cb_res_header(res, "Access-Control-Allow-Origin", "*");
     }
     cb_buf_free(&b);
@@ -77,7 +88,7 @@ static void h_server_metadata(cb_ctx *ctx, const cb_http_req *req, cb_http_res *
     cb_buf_init(&b);
     if (cb_js_oauth_server_metadata(&b, &m) != CB_OK) cb_auth_http_failed(res, CB_E_NOMEM);
     else {
-        send_json(res, 200, &b);
+        cb_oauth_send_json(res, 200, &b);
         cb_res_header(res, "Access-Control-Allow-Origin", "*");
     }
     cb_buf_free(&b);
@@ -102,25 +113,25 @@ static void h_register(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
     int retry = 0;
     if (!cb_limit_take(CB_LIMIT_REGISTER_IP, ip, cb_auth_now(), &retry)) {
         CB_INFO("oauth", "rate limit %s: %s", cb_limit_rules[CB_LIMIT_REGISTER_IP].name, ip);
-        oauth_error(res, 429, "temporarily_unavailable", "too many registrations from this address");
+        cb_oauth_error(res, 429, "temporarily_unavailable", "too many registrations from this address");
         char s[16];
         snprintf(s, sizeof s, "%d", retry < 1 ? 1 : retry);
         cb_res_header(res, "Retry-After", s);
         return;
     }
     if (!is_json(req)) {
-        oauth_error(res, 400, "invalid_client_metadata", "the content type must be application/json");
+        cb_oauth_error(res, 400, "invalid_client_metadata", "the content type must be application/json");
         return;
     }
     cb_oauth_register_req q;
     cb_oauth_reg_err e = cb_js_oauth_register((const char *)req->body, req->body_len, &q);
     if (e != CB_OAUTH_REG_OK) {
-        oauth_error(res, 400, cb_oauth_reg_err_name(e), q.why);
+        cb_oauth_error(res, 400, cb_oauth_reg_err_name(e), q.why);
         return;
     }
     for (int i = 0; i < q.n_redirect_uris; i++) {
         if (!cb_redirect_registerable(q.redirect_uris[i], ctx->cfg->oauth_redirect_allow)) {
-            oauth_error(res, 400, "invalid_redirect_uri", "a redirect URI is not one this server allows");
+            cb_oauth_error(res, 400, "invalid_redirect_uri", "a redirect URI is not one this server allows");
             return;
         }
     }
@@ -138,7 +149,7 @@ static void h_register(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
     cb_buf b;
     cb_buf_init(&b);
     if (cb_js_oauth_registration(&b, &c) != CB_OK) cb_auth_http_failed(res, CB_E_NOMEM);
-    else send_json(res, 201, &b);
+    else cb_oauth_send_json(res, 201, &b);
     OPENSSL_cleanse(b.p, b.len);   // it may hold the secret
     cb_buf_free(&b);
     OPENSSL_cleanse(&reg, sizeof reg);
@@ -159,6 +170,10 @@ int cb_oauth_routes(cb_ctx *ctx) {
         { "GET", g_prm_path, CB_ROUTE_INLINE, h_resource_metadata, 0, 0 },
         { "GET", "/.well-known/oauth-authorization-server", CB_ROUTE_INLINE, h_server_metadata, 0, 0 },
         { "POST", "/register", CB_ROUTE_POOL, h_register, 0, CB_OAUTH_REGISTER_BODY_MAX },
+        { "GET", "/authorize", CB_ROUTE_POOL, cb_oauth_h_authorize_get, 0, 0 },
+        { "POST", "/authorize", CB_ROUTE_POOL, cb_oauth_h_authorize_post, 0, CB_OAUTH_AUTHORIZE_BODY_MAX },
+        { "POST", "/token", CB_ROUTE_POOL, cb_oauth_h_token, 0, CB_OAUTH_TOKEN_BODY_MAX },
+        { "POST", "/revoke", CB_ROUTE_POOL, cb_oauth_h_revoke, 0, CB_OAUTH_TOKEN_BODY_MAX },
     };
     return cb_router_add_all(ctx->router, routes, (int)(sizeof routes / sizeof routes[0]));
 }
