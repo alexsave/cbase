@@ -11,6 +11,8 @@
 #include "util/uuid.h"
 
 #include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
 #include <openssl/sha.h>
 #include <stdio.h>
 #include <string.h>
@@ -123,6 +125,76 @@ bool cb_oauth_scope_has_all(const char *have, const char *need) {
         p += n;
     }
     return true;
+}
+
+// ---- the signed form tokens ------------------------------------------------------------------
+
+#define FORM_BODY  (1 + 8)                 // kind | expires
+#define FORM_RAW   (FORM_BODY + 32)        // ... | MAC
+static const char FORM_DOMAIN[] = "cbase oauth form v1";
+
+void cb_oauth_form_bind(const char *client_id, const char *redirect_uri, const char *challenge, const char *resource,
+                        const char *scope, const char *state, uint8_t out[32]) {
+    cb_buf b;
+    cb_buf_init(&b);
+    const char *f[6] = { client_id, redirect_uri, challenge, resource, scope, state };
+    for (int i = 0; i < 6; i++) {
+        if (f[i]) cb_buf_puts(&b, f[i]);
+        if (i < 5) cb_buf_putc(&b, '\n');
+    }
+    SHA256((const unsigned char *)b.p, b.len, out);
+    cb_buf_free(&b);
+}
+
+// The MAC of (kind, expires, bind, user) under the derived key.
+static bool form_mac(const cb_ctx *ctx, const uint8_t body[FORM_BODY], const uint8_t bind[32], const char *user_id, uint8_t mac[32]) {
+    if (!ctx || !ctx->cfg || !ctx->cfg->jwt_secret[0]) return false;
+    unsigned int n = 0;
+    uint8_t key[32];
+    if (!HMAC(EVP_sha256(), ctx->cfg->jwt_secret, (int)strlen(ctx->cfg->jwt_secret), (const unsigned char *)FORM_DOMAIN,
+              sizeof FORM_DOMAIN - 1, key, &n) || n != 32)
+        return false;
+    uint8_t msg[FORM_BODY + 32 + 64];
+    size_t ul = user_id ? strlen(user_id) : 0;
+    if (ul > 64) { OPENSSL_cleanse(key, sizeof key); return false; }
+    memcpy(msg, body, FORM_BODY);
+    memcpy(msg + FORM_BODY, bind, 32);
+    if (ul) memcpy(msg + FORM_BODY + 32, user_id, ul);
+    bool ok = HMAC(EVP_sha256(), key, 32, msg, FORM_BODY + 32 + ul, mac, &n) && n == 32;
+    OPENSSL_cleanse(key, sizeof key);
+    return ok;
+}
+
+bool cb_oauth_form_token(const cb_ctx *ctx, cb_oauth_form_kind kind, const uint8_t bind[32], const char *user_id,
+                         int64_t expires_s, char *out, size_t cap) {
+    if (cap) out[0] = 0;
+    if (kind != CB_OAUTH_FORM_LOGIN && kind != CB_OAUTH_FORM_CONSENT) return false;
+    uint8_t raw[FORM_RAW];
+    raw[0] = (uint8_t)kind;
+    for (int i = 0; i < 8; i++) raw[1 + i] = (uint8_t)((uint64_t)expires_s >> (56 - 8 * i));
+    if (!form_mac(ctx, raw, bind, user_id, raw + FORM_BODY)) return false;
+    return cap && b64url_encode(raw, sizeof raw, out, cap) > 0;
+}
+
+bool cb_oauth_form_verify(const cb_ctx *ctx, cb_oauth_form_kind kind, const char *token, const uint8_t bind[32],
+                          const char *user_id, int64_t now_s) {
+    if (!token) return false;
+    uint8_t raw[FORM_RAW + 3];
+    // Exactly FORM_RAW bytes, and written the one way cb_oauth_form_token writes them (base64url, unpadded, the unused
+    // bits of the last character zero): the decoder also reads the other alphabet and padding, which are other texts
+    // of the same bytes, and no byte of a token may be changed without the MAC noticing.
+    size_t tl = strlen(token);
+    // (The count also keeps the re-encoding below from reading bytes the decoder never wrote: not a second spelling check.)
+    if (b64_decode(token, tl, raw, sizeof raw) != FORM_RAW) return false;
+    char again[64];
+    if (b64url_encode(raw, FORM_RAW, again, sizeof again) != 55 || strcmp(again, token) != 0) return false;
+    uint8_t mac[32];
+    if (!form_mac(ctx, raw, bind, user_id, mac)) return false;
+    // The MAC first and for every token alike, then what it says: nothing about a refusal depends on the secret's bytes.
+    bool mac_ok = CRYPTO_memcmp(mac, raw + FORM_BODY, 32) == 0;
+    int64_t expires = 0;
+    for (int i = 0; i < 8; i++) expires = (int64_t)(((uint64_t)expires << 8) | raw[1 + i]);
+    return mac_ok && raw[0] == (uint8_t)kind && now_s <= expires;
 }
 
 // ---- clients -----------------------------------------------------------------------------------

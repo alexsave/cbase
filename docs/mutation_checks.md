@@ -2029,3 +2029,8 @@ The harness is a script that applies one exact-text edit, builds, runs, prints K
 
 ### The two limits (`core/src/rate_limits.{h,c}`, `unit_oauth_http`, `register_limit_defaults`)
 - rate_limits.c: the login burst 20 as 21, the token window five minutes as ten, the two kinds in the other order -> `register_limit_defaults` (the numbers, the 21st login refused, the last-two positions).
+
+### The signed form tokens (`core/src/oauth/oauth.c`, `unit_oauth`, `form_tokens_*`)
+- oauth.c: the kind not compared, the expiry not compared, `<` for `<=`, the MAC compared over 31 bytes and over 8, the user left out of the MAC, the binding replaced by zeros, the domain string changed or cut one byte, the MAC made straight under the secret, the empty-secret refusal off, the binding's separator `\n` as NUL -> `form_tokens_verify_only_for_what_they_were_made_for` (every position changed, the six fields, the pinned canonical string) and `form_tokens_use_a_derived_key` (the expected MAC rebuilt in the test).
+- oauth.c: the canonical re-encoding compare dropped -> survived until the unused bits of the last character and the standard-alphabet spelling were tried; both are now refused by it (the `+`, `/` and padded variants and the four last characters of one byte).
+- oauth.c: the decoded-length check dropped -> survives, and is kept: the re-encoding compare also refuses such a token, but without the count it would read bytes the decoder never wrote (a comment says so). The text-length check that stood beside it was a second owner of the same rule and was removed (it survived every case).

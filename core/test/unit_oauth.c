@@ -4,6 +4,7 @@
 #include "t.h"
 
 #include "auth/auth.h"
+#include "b64/b64.h"
 #include "config.h"
 #include "ctx.h"
 #include "hex/hex.h"
@@ -14,6 +15,8 @@
 #include "util/log.h"
 #include "util/str.h"
 
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
 #include <openssl/sha.h>
 #include <string.h>
 
@@ -300,8 +303,169 @@ static void a_store_failure_is_returned_and_leaves_no_secret(void) {
     g_ctx.store = NULL;
 }
 
+// ---- the signed form tokens -----------------------------------------------------------------------------
+
+#define UID_A "0b9d1f2e-aaaa-4bbb-8ccc-000000000001"
+#define UID_B "0b9d1f2e-aaaa-4bbb-8ccc-000000000002"
+
+static void bind_of(const char *c, const char *r, const char *ch, const char *res, const char *sc, const char *st, uint8_t out[32]) {
+    cb_oauth_form_bind(c, r, ch, res, sc, st, out);
+}
+
+static void form_tokens_verify_only_for_what_they_were_made_for(void) {
+    setup("https://api.example", "/mcp");
+    strcpy(g_cfg.jwt_secret, "form-token-secret-of-enough-bytes");
+    uint8_t b[32];
+    bind_of("c_x", "https://app.example/cb", "chal", "https://api.example/mcp", "mcp", "st", b);
+    char t[CB_OAUTH_FORM_TOKEN_MAX];
+    T_CHECK(cb_oauth_form_token(&g_ctx, CB_OAUTH_FORM_LOGIN, b, "", 1000, t, sizeof t));
+    T_EQ_INT(strlen(t), 55);
+    T_CHECK(cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, t, b, "", 500));
+    T_CHECK(cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, t, b, NULL, 500));   // NULL is "none" too
+    // The expiry: good through its second, refused one past it.
+    T_CHECK(cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, t, b, "", 1000));
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, t, b, "", 1001));
+    // The kind: a LOGIN token is no CONSENT token, and the other way round.
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_CONSENT, t, b, "", 500));
+    char c[CB_OAUTH_FORM_TOKEN_MAX];
+    T_CHECK(cb_oauth_form_token(&g_ctx, CB_OAUTH_FORM_CONSENT, b, UID_A, 1000, c, sizeof c));
+    T_CHECK(cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_CONSENT, c, b, UID_A, 500));
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, c, b, UID_A, 500));
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, c, b, "", 500));
+    // The user: another account's, none, or a prefix of it.
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_CONSENT, c, b, UID_B, 500));
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_CONSENT, c, b, "", 500));
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_CONSENT, c, b, NULL, 500));
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_CONSENT, c, b, "0b9d1f2e-aaaa-4bbb-8ccc-00000000000", 500));
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, t, b, UID_A, 500));   // a login token never names a user
+    // The binding: each of the six fields, changed, is another request.
+    const char *f[6] = { "c_x", "https://app.example/cb", "chal", "https://api.example/mcp", "mcp", "st" };
+    for (int i = 0; i < 6; i++) {
+        const char *g[6];
+        memcpy(g, f, sizeof g);
+        g[i] = "other";
+        uint8_t o[32];
+        bind_of(g[0], g[1], g[2], g[3], g[4], g[5], o);
+        T_CHECK(memcmp(o, b, 32) != 0);
+        T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, t, o, "", 500));
+        T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_CONSENT, c, o, UID_A, 500));
+        g[i] = "";   // an empty one is not an absent separator: it moves nothing but its own field
+        bind_of(g[0], g[1], g[2], g[3], g[4], g[5], o);
+        T_CHECK(memcmp(o, b, 32) != 0);
+    }
+    // The canonical string, pinned: client_id\nredirect_uri\nchallenge\nresource\nscope\nstate.
+    uint8_t m1[32], m2[32], pin[32];
+    bind_of("c", "r", "h", "u", "s", "t", m1);
+    SHA256((const unsigned char *)"c\nr\nh\nu\ns\nt", 11, pin);
+    T_CHECK(memcmp(m1, pin, 32) == 0);
+    bind_of("a", "b", "", "", "", "", m1);
+    bind_of("a", "b", NULL, NULL, NULL, NULL, m2);
+    T_CHECK(memcmp(m1, m2, 32) == 0);   // NULL is the empty string
+    bind_of("a", "", "b", "", "", "", m2);
+    T_CHECK(memcmp(m1, m2, 32) != 0);   // the same text in another field is another request
+    // Any byte changed: every position of the text, replaced by another character of the alphabet.
+    for (size_t i = 0; i < 55; i++) {
+        char x[CB_OAUTH_FORM_TOKEN_MAX];
+        strcpy(x, t);
+        x[i] = x[i] == 'A' ? 'B' : 'A';
+        T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, x, b, "", 500));
+    }
+    // The same bytes in another spelling are another text: the last character's unused bits, the standard alphabet,
+    // and padding. (A token with a '-' or '_' is found by trying expiries.)
+    {
+        char x[CB_OAUTH_FORM_TOKEN_MAX];
+        static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        strcpy(x, t);
+        int hi = (int)(strchr(B64, x[54]) - B64) & ~3;   // the 4 characters that decode to the same bytes
+        int same = 0;
+        for (int k = 0; k < 4; k++) {
+            x[54] = B64[hi + k];
+            if (strcmp(x, t) != 0) T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, x, b, "", 500));
+            else same++;
+        }
+        T_EQ_INT(same, 1);
+        bool swapped = false;
+        for (int64_t e = 1000; e < 1400 && !swapped; e++) {
+            char y[CB_OAUTH_FORM_TOKEN_MAX];
+            T_CHECK(cb_oauth_form_token(&g_ctx, CB_OAUTH_FORM_LOGIN, b, "", e, y, sizeof y));
+            if (!strpbrk(y, "-_")) continue;
+            T_CHECK(cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, y, b, "", 500));
+            for (char *p = y; *p; p++) *p = *p == '-' ? '+' : *p == '_' ? '/' : *p;
+            T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, y, b, "", 500));
+            swapped = true;
+        }
+        T_CHECK(swapped);
+    }
+    // Cut short, and with something added or padded.
+    for (size_t n = 0; n < 55; n++) {
+        char x[CB_OAUTH_FORM_TOKEN_MAX];
+        memcpy(x, t, n);
+        x[n] = 0;
+        T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, x, b, "", 500));
+    }
+    char longer[CB_OAUTH_FORM_TOKEN_MAX + 8];
+    snprintf(longer, sizeof longer, "%sA", t);
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, longer, b, "", 500));
+    snprintf(longer, sizeof longer, "%s=", t);
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, longer, b, "", 500));
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, NULL, b, "", 500));
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, "", b, "", 500));
+    // Another secret makes another key; an empty secret makes no token at all.
+    strcpy(g_cfg.jwt_secret, "another-secret-of-enough-bytes-xx");
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, t, b, "", 500));
+    g_cfg.jwt_secret[0] = 0;
+    char none[CB_OAUTH_FORM_TOKEN_MAX];
+    T_CHECK(!cb_oauth_form_token(&g_ctx, CB_OAUTH_FORM_LOGIN, b, "", 1000, none, sizeof none));
+    T_EQ_STR(none, "");
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, t, b, "", 500));
+    // An unknown kind and a buffer too small make no token.
+    strcpy(g_cfg.jwt_secret, "form-token-secret-of-enough-bytes");
+    T_CHECK(!cb_oauth_form_token(&g_ctx, (cb_oauth_form_kind)0, b, "", 1000, none, sizeof none));
+    T_CHECK(!cb_oauth_form_token(&g_ctx, (cb_oauth_form_kind)3, b, "", 1000, none, sizeof none));
+    T_CHECK(!cb_oauth_form_token(&g_ctx, CB_OAUTH_FORM_LOGIN, b, "", 1000, none, 55));
+    T_CHECK(cb_oauth_form_token(&g_ctx, CB_OAUTH_FORM_LOGIN, b, "", 1000, none, 56));
+}
+
+// The key is derived (HMAC of a domain string under the secret), never the secret itself: a MAC made straight
+// under the secret, and one under another domain string, are no form token.
+static void form_tokens_use_a_derived_key(void) {
+    setup("https://api.example", "/mcp");
+    strcpy(g_cfg.jwt_secret, "form-token-secret-of-enough-bytes");
+    uint8_t b[32];
+    bind_of("c_x", "r", "c", "res", "mcp", "", b);
+    char t[CB_OAUTH_FORM_TOKEN_MAX];
+    T_CHECK(cb_oauth_form_token(&g_ctx, CB_OAUTH_FORM_LOGIN, b, "", 1000, t, sizeof t));
+    uint8_t raw[41], want[32];
+    T_EQ_INT(b64_decode(t, 55, raw, sizeof raw), 41);
+    // The expected MAC, rebuilt here: key = HMAC(secret, "cbase oauth form v1"), MAC = HMAC(key, kind|expires|bind|user).
+    unsigned int n = 0;
+    uint8_t key[32];
+    HMAC(EVP_sha256(), g_cfg.jwt_secret, (int)strlen(g_cfg.jwt_secret), (const unsigned char *)"cbase oauth form v1", 19, key, &n);
+    uint8_t msg[9 + 32];
+    memcpy(msg, raw, 9);
+    memcpy(msg + 9, b, 32);
+    HMAC(EVP_sha256(), key, 32, msg, sizeof msg, want, &n);
+    T_CHECK(memcmp(want, raw + 9, 32) == 0);
+    // A token whose MAC is made under the secret itself, or under another domain, is refused.
+    uint8_t forged[41], tag[32];
+    memcpy(forged, raw, 9);
+    HMAC(EVP_sha256(), g_cfg.jwt_secret, (int)strlen(g_cfg.jwt_secret), msg, sizeof msg, tag, &n);
+    memcpy(forged + 9, tag, 32);
+    char ft[64];
+    b64url_encode(forged, 41, ft, sizeof ft);
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, ft, b, "", 500));
+    HMAC(EVP_sha256(), g_cfg.jwt_secret, (int)strlen(g_cfg.jwt_secret), (const unsigned char *)"cbase oauth form v2", 19, key, &n);
+    HMAC(EVP_sha256(), key, 32, msg, sizeof msg, tag, &n);
+    memcpy(forged + 9, tag, 32);
+    b64url_encode(forged, 41, ft, sizeof ft);
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, ft, b, "", 500));
+    T_CHECK(cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_LOGIN, t, b, "", 500));
+}
+
 int main(void) {
     cb_log_init(CB_LOG_ERROR, 0);
+    T_RUN(form_tokens_verify_only_for_what_they_were_made_for);
+    T_RUN(form_tokens_use_a_derived_key);
     T_RUN(issuer_drops_trailing_slashes);
     T_RUN(canonical_form);
     T_RUN(resource_is_issuer_plus_path);
