@@ -181,10 +181,18 @@ static void h_refresh(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
     cb_aw_request q;
     if (!request_of(req, res, CBW_REFRESH, &q)) return;
     char tok[CBW_REFRESH_MAX + 1];
-    if (!cstr(q.refresh, q.refresh_len, tok, sizeof tok)) { cb_refuse(res, 400, CBW_WHY_MALFORMED, 0); return; }
+    if (!cstr(q.refresh, q.refresh_len, tok, sizeof tok)) {
+        OPENSSL_cleanse(&q, sizeof q);   // q holds a copy of the refresh token
+        cb_refuse(res, 400, CBW_WHY_MALFORMED, 0);
+        return;
+    }
+    OPENSSL_cleanse(&q, sizeof q);   // tok is the copy from here on
     char ip[96];
     cb_viewer_key(ctx, req, ip, sizeof ip);
-    if (!within(res, CB_LIMIT_REFRESH_IP, ip)) return;
+    if (!within(res, CB_LIMIT_REFRESH_IP, ip)) {
+        OPENSSL_cleanse(tok, sizeof tok);
+        return;
+    }
     cb_session s;
     int rc = cb_auth_refresh(ctx->auth, tok, &s);
     OPENSSL_cleanse(tok, sizeof tok);
