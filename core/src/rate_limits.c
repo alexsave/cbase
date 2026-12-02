@@ -99,6 +99,13 @@ static bool take_or_peek(cb_limit_kind kind, const char *key, int64_t now_ms, in
         else if (!oldest || c->last_ms < oldest->last_ms) oldest = c;
     }
     if (!b) {
+        // A peek of a key with no bucket answers what a fresh full one would (allowed) and keeps no
+        // slot: the console gate peeks on every request, and an inserted bucket would use a slot and
+        // could evict another key's bucket (the eviction policy above is about takes).
+        if (!take) {
+            pthread_mutex_unlock(&g_mu);
+            return true;
+        }
         b = empty ? empty : oldest;
         b->h = h;
         b->tokens = r->burst;
