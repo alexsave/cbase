@@ -295,8 +295,10 @@ int  cb_event_encode_none(cb_buf *out);
 int  cb_event_job_payload(const char *job, const char *key, char *out, size_t cap);
 // The first `max` bytes of an event with every secret string cut to
 // "REDACTED <n>": the values of authorization, apikey, cookie(s), body,
-// password and token keys (any case), and the apikey and token parameters of
-// rawQueryString. For the log when an event does not decode.
+// password, token and x-cbase-origin keys (any case, in a header, a query
+// parameter map or an event member such as the IoT authorizer's "token"), and
+// the same parameters of rawQueryString and of queryString (the IoT
+// authorizer's, which starts with "?"). For the log when an event does not decode.
 int  cb_event_redact(const char *json, size_t len, size_t max, cb_buf *out);
 
 // =====================================================================================
