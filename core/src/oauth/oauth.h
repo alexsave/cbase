@@ -19,6 +19,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 // How long a registered client is kept unused (store.h cb_oauth_client_row expires_at): every use
 // moves it on (oauth_client_touch, by /authorize and /token).
@@ -69,6 +70,37 @@ int cb_oauth_register_client(cb_ctx *ctx, const cb_oauth_register_req *q, cb_oau
 
 // Is `id` shaped like a client id this server draws: "c_" and 22 base64url characters.
 bool cb_oauth_client_id_valid(const char *id);
+
+// ---- the signed form tokens (no cookie, no server state) ------------------------------------------------
+//
+// The login page and the consent page each carry one hidden `csrf` field: base64url(kind u8 | expires i64 big
+// endian (seconds) | HMAC-SHA256(key, kind | expires | bind | user)). The key is HMAC-SHA256(jwt_secret,
+// "cbase oauth form v1"), never the secret itself, so a form token and an access token cannot stand for each
+// other. `bind` is the SHA-256 of the authorization request (cb_oauth_form_bind), so a token shown for one
+// request is no token for another; `user` is "" for a login form and the signed-in account's id for the consent
+// form, so a consent token made for one account is no token for another.
+typedef enum {
+    CB_OAUTH_FORM_LOGIN = 1,     // the login (and sign-up) form; valid CB_OAUTH_FORM_LOGIN_S
+    CB_OAUTH_FORM_CONSENT = 2,   // the consent form, after a password check; valid CB_OAUTH_FORM_CONSENT_S
+} cb_oauth_form_kind;
+#define CB_OAUTH_FORM_LOGIN_S   (15 * 60)
+#define CB_OAUTH_FORM_CONSENT_S (5 * 60)
+#define CB_OAUTH_FORM_TOKEN_MAX 64   // the characters of a token (55), with the NUL and room
+
+// The binding of an authorization request: SHA-256 of "client_id\nredirect_uri\nchallenge\nresource\nscope\nstate"
+// (each as the request carries it, "" for an absent one).
+void cb_oauth_form_bind(const char *client_id, const char *redirect_uri, const char *challenge, const char *resource,
+                        const char *scope, const char *state, uint8_t out[32]);
+// A token of `kind` for `bind` and `user_id` ("" or NULL: none), good until expires_s (seconds since the epoch),
+// into out (a NUL-ended string of at most CB_OAUTH_FORM_TOKEN_MAX - 1 characters). false when the secret is
+// empty, `kind` is unknown or out is too small.
+bool cb_oauth_form_token(const cb_ctx *ctx, cb_oauth_form_kind kind, const uint8_t bind[32], const char *user_id,
+                         int64_t expires_s, char *out, size_t cap);
+// Is `token` one of `kind`, for exactly this `bind` and `user_id`, not past its expiry at now_s? The compare of the
+// MAC is constant time; a token that is not the canonical text of its bytes, is truncated or padded, or has any
+// byte changed is refused. false for NULL.
+bool cb_oauth_form_verify(const cb_ctx *ctx, cb_oauth_form_kind kind, const char *token, const uint8_t bind[32],
+                          const char *user_id, int64_t now_s);
 
 // FOR AN APP'S OWN ROUTE (an MCP endpoint at the resource path): call it first, and go on only when it
 // answers true (RFC 6750, RFC 9728 section 5.1, the MCP authorization spec). `scope` is the scopes the
