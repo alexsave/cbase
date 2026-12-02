@@ -34,6 +34,7 @@ LIB_DIR ?= $(CB)lib
 LIB_TEST_SRC_le_bytes_test     := le_bytes_test.c
 LIB_TEST_SRC_rng_test          := rng_test.c
 LIB_TEST_SRC_fnv_test          := fnv_test.c
+LIB_TEST_SRC_siphash_test      := siphash_test.c
 LIB_TEST_SRC_clock_test        := clock_test.c
 LIB_TEST_SRC_percentile_test   := stats/percentile_test.c
 LIB_TEST_SRC_sha256_test       := sha256_test.c sha256.c
@@ -46,7 +47,7 @@ LIB_TEST_SRC_stream_frame_test := stream_frame_test.c
 LIB_TEST_SRC_tz_test           := tz/tz.c tz/tz_test.c
 LIB_TEST_SRC_ics_test          := tz/tz.c ics/ics.c ics/gcal.c ics/ics_test.c
 
-LIB_TEST_NAMES := le_bytes_test rng_test fnv_test clock_test percentile_test sha256_test sha256_openssl_test \
+LIB_TEST_NAMES := le_bytes_test rng_test fnv_test siphash_test clock_test percentile_test sha256_test sha256_openssl_test \
                   b64_test hex_test hist_test proc_test stream_frame_test tz_test ics_test
 LIB_TESTS ?= $(LIB_TEST_NAMES)
 
