@@ -337,9 +337,51 @@ static void redact_secrets(void) {
     cb_buf_free(&r);
 }
 
+// A token travels in the query (a WebSocket upgrade cannot set headers) and in
+// the IoT custom authorizer's event, whose query is protocolData.http.queryString
+// (a leading "?") and whose headers carry the origin secret: none reaches the log.
+static void redact_tokens_and_iot_event(void) {
+    static const char JWT[] = "eyJhbGciOi.PAYLOAD9.SIG9";
+    static const char APIGW[] =
+        "{\"version\":\"2.0\",\"rawPath\":\"/ws\",\"rawQueryString\":\"a=1&token=eyJhbGciOi.PAYLOAD9.SIG9&b=2\","
+        "\"queryStringParameters\":{\"a\":\"1\",\"token\":\"eyJhbGciOi.PAYLOAD9.SIG9\"},"
+        "\"multiValueQueryStringParameters\":{\"token\":[\"eyJhbGciOi.PAYLOAD9.SIG9\"]},"
+        "\"headers\":{\"host\":\"h.example\",\"x-cbase-origin\":\"s3cr3t\"}}";
+    cb_buf r;
+    cb_buf_init(&r);
+    T_EQ_INT(cb_event_redact(APIGW, strlen(APIGW), 4096, &r), CB_OK);
+    const char *s = cb_buf_cstr(&r);
+    T_CHECK(strstr(s, JWT) == NULL);
+    T_CHECK(strstr(s, "PAYLOAD9") == NULL);
+    T_CHECK(strstr(s, "s3cr3t") == NULL);
+    T_CHECK(strstr(s, "\"rawQueryString\":\"a=1&token=REDACTED&b=2\"") != NULL);
+    T_CHECK(strstr(s, "\"a\":\"1\"") != NULL);
+    T_CHECK(strstr(s, "\"host\":\"h.example\"") != NULL);
+    cb_buf_free(&r);
+    static const char IOT[] =
+        "{\"token\":\"eyJhbGciOi.PAYLOAD9.SIG9\",\"signatureVerified\":false,\"protocols\":[\"mqtt\",\"http\"],"
+        "\"protocolData\":{\"tls\":{\"serverName\":\"x\"},"
+        "\"http\":{\"headers\":{\"X-Cbase-Origin\":\"s3cr3t\"},\"queryString\":\"?token=eyJhbGciOi.PAYLOAD9.SIG9&x=1\"},"
+        "\"mqtt\":{\"username\":\"u\",\"password\":\"cGFzcw==\",\"clientId\":\"c1\"}},"
+        "\"connectionMetadata\":{\"id\":\"abc\"}}";
+    cb_buf_init(&r);
+    T_EQ_INT(cb_event_redact(IOT, strlen(IOT), 4096, &r), CB_OK);
+    s = cb_buf_cstr(&r);
+    T_CHECK(strstr(s, JWT) == NULL);
+    T_CHECK(strstr(s, "PAYLOAD9") == NULL);
+    T_CHECK(strstr(s, "s3cr3t") == NULL);
+    T_CHECK(strstr(s, "cGFzcw") == NULL);
+    T_CHECK(strstr(s, "\"queryString\":\"?token=REDACTED&x=1\"") != NULL);
+    T_CHECK(strstr(s, "\"clientId\":\"c1\"") != NULL);
+    T_CHECK(strstr(s, "\"serverName\":\"x\"") != NULL);
+    T_CHECK(strstr(s, "\"id\":\"abc\"") != NULL);
+    cb_buf_free(&r);
+}
+
 int main(void) {
     T_RUN(function_url_via_cloudfront);
     T_RUN(redact_secrets);
+    T_RUN(redact_tokens_and_iot_event);
     T_RUN(function_url_request);
     T_RUN(function_url_binary);
     T_RUN(too_many_headers_dropped);

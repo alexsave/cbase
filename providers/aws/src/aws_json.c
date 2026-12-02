@@ -1905,19 +1905,30 @@ int cb_event_encode_none(cb_buf *out) {
 
 // ---- the raw event, for the log ----------------------------------------------------
 
-// Keys whose string value never reaches a log: credentials, and the body
-// (a signup body carries a password). Matched without regard to case.
+// Keys whose string value never reaches a log: credentials, the token a
+// WebSocket or IoT client sends in its query (or, for the IoT custom
+// authorizer, as the event's own "token"), the origin secret a request
+// carries as the X-Cbase-Origin header, and the body (a signup body carries a
+// password). Matched without regard to case, wherever the key appears: a
+// header, a query parameter, or a member of the event.
 static bool secret_key(const char *k, size_t n) {
     static const char *const S[] = { "authorization", "apikey", "cookie", "cookies", "body",
-                                     "x-amz-security-token", "password", "access_token", "refresh_token" };
+                                     "x-amz-security-token", "password", "access_token", "refresh_token",
+                                     "token", "x-cbase-origin" };
     for (size_t i = 0; i < sizeof S / sizeof S[0]; i++)
         if (strlen(S[i]) == n && strncasecmp(S[i], k, n) == 0) return true;
     return false;
 }
 
-// Copies a query string value with the apikey and token parameters' values cut.
+// Copies a query string value with the values of the secret_key parameters
+// (apikey, token, ..) cut. A leading "?" (the IoT authorizer's queryString has
+// one) is copied and is not part of the first parameter's name.
 static void redact_query(cb_buf *out, const char *s, size_t n) {
     size_t i = 0;
+    if (n > 0 && s[0] == '?') {
+        cb_buf_putc(out, '?');
+        i = 1;
+    }
     while (i < n) {
         size_t j = i;
         while (j < n && s[j] != '&') j++;
@@ -1962,7 +1973,8 @@ int cb_event_redact(const char *json, size_t len, size_t max, cb_buf *out) {
         cb_buf_putc(out, '"');
         if (secret_arr || (is_value && key && secret_key(key, key_n)))
             cb_buf_printf(out, "REDACTED %zu", sn);
-        else if (is_value && key && key_n == 14 && strncmp(key, "rawQueryString", 14) == 0)
+        else if (is_value && key && ((key_n == 14 && strncmp(key, "rawQueryString", 14) == 0) ||
+                                     (key_n == 11 && strncmp(key, "queryString", 11) == 0)))
             redact_query(out, s, sn);
         else
             cb_buf_append(out, s, sn);
