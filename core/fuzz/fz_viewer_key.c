@@ -2,13 +2,17 @@
 // CloudFront-Viewer-Address header, its X-Forwarded-For and its peer.
 //
 // Input: [mode][cap][header text, NUL, xff text, NUL, peer text]. mode bit 0: the origin secret is configured;
-// bit 1: the request carries it; bit 2: under a provider that names the viewer header (trusted by name).
+// bit 1: the request carries it; bit 2: under a provider that names the viewer header (trusted by name);
+// bit 3: CBASE_TRUSTED_PROXIES is 10.0.0.0/8.
 // Invariants (serve mode): the key never depends on the header unless the secret is configured AND carried;
-// X-Forwarded-For never changes the key; the key is NUL-terminated inside the cap.
+// X-Forwarded-For never changes the key unless a trusted proxy list is configured AND the peer is in it
+// (with the list empty it is never read); the key is NUL-terminated inside the cap.
 #include "fz.h"
 
 #include "cbase/provider.h"
 #include "config.h"
+#include "net/trusted_proxy.h"
+#include "net/viewer_addr.h"
 #include "rate_limits.h"
 
 static const char SECRET[] = "fuzz-origin-secret";
@@ -42,6 +46,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     cb_config cfg;
     memset(&cfg, 0, sizeof cfg);
     if (mode & 1) snprintf(cfg.origin_secret, sizeof cfg.origin_secret, "%s", SECRET);
+    if (mode & 8) {
+        char perr[80];
+        FZ_CHECK(cb_proxy_list_parse("10.0.0.0/8", &cfg.trusted_proxies, perr, sizeof perr));
+    }
     cb_ctx ctx;
     memset(&ctx, 0, sizeof ctx);
     ctx.cfg = &cfg;
@@ -54,15 +62,20 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     key_of(&ctx, sent, hdr, xff, peer, out, cap);
     if (cap) FZ_CHECK(memchr(out, 0, cap) != NULL);
 
-    // X-Forwarded-For is never read.
+    // X-Forwarded-For is read only from a peer in the trusted list: with no list, or any other peer, it
+    // never changes the key.
+    char host[64], seen[64];                       // seen: the peer as the request holds it (63 bytes at most)
+    snprintf(seen, sizeof seen, "%s", peer);
+    bool from_proxy = (mode & 8) && (cb_proxy_list_has(&cfg.trusted_proxies, seen) ||
+                                     (cb_viewer_addr_parse(seen, host, sizeof host) && cb_proxy_list_has(&cfg.trusted_proxies, host)));
     key_of(&ctx, sent, hdr, NULL, peer, base, cap);
-    FZ_CHECK(cap == 0 || strcmp(out, base) == 0);
+    FZ_CHECK(cap == 0 || from_proxy || strcmp(out, base) == 0);
     if (!(mode & 4)) {
         bool trusted = (mode & 1) && (mode & 2);
         // Serve: the header counts only when the secret is configured and carried.
         if (!trusted) {
             key_of(&ctx, sent, NULL, xff, peer, base, cap);
-            FZ_CHECK(cap == 0 || strcmp(out, base) == 0);
+            FZ_CHECK(cap == 0 || from_proxy || strcmp(out, base) == 0);
         }
     }
     free(out);

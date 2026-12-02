@@ -70,7 +70,11 @@ void cb_limits_reset(void);
 // through the edge: config.h CBASE_ORIGIN_SECRET), without its port; under
 // serve, the socket's peer, except behind CloudFront: with CBASE_ORIGIN_SECRET
 // set and the request carrying it, the same header. Both read it through the
-// one strict parser (net/viewer_addr.h); a malformed one falls back to the peer. An IPv6 address is cut to its /64, the block one
+// one strict parser (net/viewer_addr.h); a malformed one falls back to the peer. Behind a proxy the
+// operator runs (config.h CBASE_TRUSTED_PROXIES, default none) the Forwarded or X-Forwarded-For chain of
+// a request whose socket peer is in that list names the viewer instead: the right-most entry that is not
+// itself a trusted proxy (net/trusted_proxy.h); from any other peer both headers are ignored, and a chain
+// that does not parse leaves the peer. An IPv6 address is cut to its /64, the block one
 // subscriber holds, so one viewer cannot walk the addresses of its block.
 void cb_viewer_key(const cb_ctx *ctx, const cb_http_req *req, char *out, size_t cap);
 

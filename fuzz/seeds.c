@@ -139,7 +139,26 @@ static void seeds_viewer(void) {
     PUT1L("viewer_key", "serve-no-secret", 0, "\x40" "203.0.113.7:50238\0\0" "130.176.0.1");
     PUT1L("viewer_key", "edge", 4, "\x40" "[2001:db8:1:2::9]:443\0\0" "130.176.0.1");
     PUT1L("viewer_key", "xff-only", 3, "\x40\0" "203.0.113.99:80\0" "130.176.0.1");
+    PUT1L("viewer_key", "trusted-proxy", 8, "\x40\0" "6.6.6.6, 203.0.113.7\0" "10.0.0.5:4000");
+    PUT1L("viewer_key", "untrusted-peer", 8, "\x40\0" "6.6.6.6, 203.0.113.7\0" "130.176.0.1");
     PUT1L("viewer_key", "small-cap", 3, "\x08" "203.0.113.7:50238\0\0" "130.176.0.1");
+}
+
+// cb_proxy_list_parse and cb_forwarded_client: [cap][list NUL Forwarded NUL X-Forwarded-For] (core/fuzz/fz_forwarded.c).
+static void seeds_forwarded(void) {
+    PUT1L("forwarded", "xff-chain", 64, "10.0.0.0/8\0\0" "6.6.6.6, 203.0.113.7, 10.0.0.5");
+    PUT1L("forwarded", "forwarded-v4", 64, "10.0.0.0/8\0" "for=203.0.113.7;proto=https, for=10.0.0.5\0");
+    PUT1L("forwarded", "forwarded-v6", 64, "2001:db8::/32\0" "for=\"[2001:db9::17]:4711\", for=\"[2001:db8::1]\"\0");
+    PUT1L("forwarded", "obfuscated", 64, "10.0.0.0/8\0" "for=_hidden, for=10.0.0.5\0");
+    PUT1L("forwarded", "unknown", 64, "10.0.0.0/8\0" "for=unknown\0" "203.0.113.7");
+    PUT1L("forwarded", "all-trusted", 64, "10.0.0.0/8\0\0" "10.0.0.9, 10.0.0.5");
+    PUT1L("forwarded", "bad-list", 64, "10.0.0.0/33,bad,,\0\0" "203.0.113.7");
+    PUT1L("forwarded", "mapped-list", 64, "::ffff:10.0.0.0/104\0\0" "203.0.113.7, ::ffff:10.0.0.5");
+    PUT1L("forwarded", "quoted-comma", 64, "10.0.0.0/8\0" "for=\"[2001:db8::1]:80\";by=\"a,b;c\", for=10.0.0.2\0");
+    PUT1L("forwarded", "unclosed-quote", 64, "\0" "for=\"203.0.113.7\0");
+    PUT1L("forwarded", "unbracketed-v6", 64, "\0" "for=2001:db8::1\0");
+    PUT1L("forwarded", "small-cap", 8, "\0\0" "[2001:db8::1]:443");
+    PUT1L("forwarded", "cap-0", 0, "\0\0" "203.0.113.7");
 }
 
 // num_parse_i64: [mode][range for mode 3][text] (core/fuzz/fz_num.c).
@@ -619,6 +638,7 @@ int main(int argc, char **argv) {
     seeds_query();
     seeds_num();
     seeds_viewer();
+    seeds_forwarded();
     seeds_event();
     seeds_dynamo();
     seeds_jwt();
