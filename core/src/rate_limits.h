@@ -36,6 +36,9 @@ typedef enum {
     CB_LIMIT_ID_MISS_IP,     // lookups by id from one address that named nothing: taken on a miss only (the product
                              // says which lookups count and peeks before the ones a limited address may not make)
     CB_LIMIT_ADMIN_FAIL_IP,  // wrong console tokens from one address (finding L7): taken on a failure only
+    // Past the admin one, so the settable kinds above stay the first CB_CONFIG_LIMITS (config.h): this
+    // one's burst is CBASE_OAUTH_REGISTER_BURST, set by cb_limit_set_register_burst.
+    CB_LIMIT_REGISTER_IP,    // OAuth client registrations from one address (oauth/oauth_http.h POST /register)
     CB_LIMIT_KINDS
 } cb_limit_kind;
 
@@ -47,10 +50,13 @@ typedef struct {
 
 // Read anywhere; written only by the setter below, once, at boot.
 extern cb_limit_rule cb_limit_rules[CB_LIMIT_KINDS];
-// The one burst a deploy sets (config.h CBASE_ADMIN_FAIL_LIMIT): the wrong
+// The burst a deploy sets (config.h CBASE_ADMIN_FAIL_LIMIT): the wrong
 // console tokens an address may send in the rule's window. Set at boot.
 void cb_limit_set_admin_fail_burst(int burst);
-// Every burst the configuration sets (CBASE_LIMIT_*, CBASE_ADMIN_FAIL_LIMIT):
+// The one burst the OAuth server sets (config.h CBASE_OAUTH_REGISTER_BURST): the client registrations
+// an address may make in the rule's window (an hour). Set at boot.
+void cb_limit_set_register_burst(int burst);
+// Every burst the configuration sets (CBASE_LIMIT_*, CBASE_ADMIN_FAIL_LIMIT, CBASE_OAUTH_REGISTER_BURST):
 // the rules keep their defaults where it gives none. Once, at boot.
 void cb_limits_configure(const cb_config *cfg);
 
