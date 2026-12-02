@@ -9,9 +9,9 @@ __USER__ ALL = (root) NOPASSWD: /bin/launchctl kickstart -k system/sh.brew.tails
 __USER__ ALL = (root) NOPASSWD: /bin/launchctl kickstart -k system/sh.brew.batt
 __USER__ ALL = (root) NOPASSWD: /bin/launchctl kickstart -k system/com.cbase.mac-watchdog
 
-# macOS updates: list them, install one by its label, and restart.
+# macOS updates: list them, install all that are available, and restart.
 __USER__ ALL = (root) NOPASSWD: /usr/sbin/softwareupdate -l
-__USER__ ALL = (root) NOPASSWD: /usr/sbin/softwareupdate -i *
+__USER__ ALL = (root) NOPASSWD: /usr/sbin/softwareupdate -i -a
 __USER__ ALL = (root) NOPASSWD: /sbin/shutdown -r now
 
 # Read what the firewall and sshd are actually doing.
