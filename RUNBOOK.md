@@ -226,8 +226,9 @@ mcp.example.com {
 }
 ```
 
-Caddy is not installed on the machine this section was written on, so this Caddyfile was not run through `caddy validate`, and the two `header_up` lines were not tested against Caddy itself.
-Run `caddy validate --config /etc/caddy/Caddyfile` before starting it.
+Caddy 2.11.9 ran this block (and the Mac server's Caddyfile with the block added): `caddy validate` answered "Valid configuration".
+A request that carried `Forwarded: for=198.51.100.7` and `X-Forwarded-For: 198.51.100.8, 198.51.100.9` reached the backend with no `Forwarded` header and with `X-Forwarded-For: 127.0.0.1`, the connecting address.
+Run `caddy validate --config /etc/caddy/Caddyfile` before starting it on your own file.
 
 The two `header_up` lines matter because every rate limit and lockout is per client address, and serve takes that address from a forwarded header.
 `CBASE_TRUSTED_PROXIES=127.0.0.1` makes serve believe the `Forwarded` (`for=`) or `X-Forwarded-For` header of a request that arrives from the proxy on this host (a header from any other peer is ignored).
