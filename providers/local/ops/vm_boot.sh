@@ -96,7 +96,9 @@ dev="$(ip -o link | awk -F': ' -v m="$mac" '$0 ~ m { print $2; exit }')"
 ip -6 addr replace "$want/128" dev "$dev"
 echo "address $want on $dev"
 
-# 2. the SSM agent, once per instance.
+# 2. the SSM agent, once per instance. Its sha256 pin is the check here: vm_deploy.sh pinned it only
+# after the rpm's signature checked out against AWS's key (amazon-ssm-agent.gpg, agent_rpm_verify),
+# and the instance holds no key of its own to check the signature again.
 if ! systemctl is-active --quiet amazon-ssm-agent; then
   fetch agent /root/amazon-ssm-agent.rpm
   rpm -i --nodigest --nosignature /root/amazon-ssm-agent.rpm.new 2>/dev/null || rpm -q amazon-ssm-agent

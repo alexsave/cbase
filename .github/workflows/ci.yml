@@ -366,4 +366,7 @@ jobs:
           # shellcheck disable=SC2086
           shellcheck -x $s
       - name: the deploy tooling's tests (no AWS calls)
-        run: make ops-test
+        run: |
+          # rpm's tools and gpg, for vm_agent_sig_test.sh (the SSM agent rpm's signature check)
+          bash tools/ci_apt.sh rpm gnupg
+          make ops-test
