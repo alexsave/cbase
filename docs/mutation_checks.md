@@ -2048,7 +2048,7 @@ Each mutant below was one exact-text edit of the file named, built and run as `b
 `core/src/oauth/oauth_token.c`:
 - the expiry `>=` as `>` -> `code_exchange_refusals` (valid_until is the first moment it no longer works).
 - the code's client, the code's redirect_uri and the PKCE check each removed -> `code_exchange_refusals`, `plain_never_works` (a row forged with the verifier as its challenge).
-- the replay branch removed, and the session revoke inside it removed -> `replay_revokes_the_session` (the first session's access token and refresh token die) and the log line check.
+- the second-use branch removed, and the session revoke inside it removed -> `replay_revokes_the_session` (the first session's access token and refresh token die) and the log line check.
 - Pragma dropped from the token answers -> every JSON check (`check_json`) and `every_token_answer_is_no_store`.
 - the `WWW-Authenticate: Basic` challenge dropped, the secret compare made true -> `client_authentication`.
 - the refresh grant allowed to a client registered without it -> `refresh_needs_the_grant`.

@@ -813,7 +813,7 @@ static void replay_revokes_the_session(void) {
     cb_log_entry e[64];
     size_t n = cb_log_read(seq, CB_LOG_DEBUG, e, 64);
     bool seen = false;
-    for (size_t i = 0; i < n; i++) if (strstr(e[i].msg, "oauth code replay: client ")) seen = true;
+    for (size_t i = 0; i < n; i++) if (strstr(e[i].msg, "oauth code used twice: client ")) seen = true;
     T_CHECK(seen);
     teardown();
 }
@@ -1302,7 +1302,7 @@ static void logs_hold_no_secrets(void) {
     cb_strlcpy(access, fl.access, sizeof access);
     cb_strlcpy(refresh, fl.refresh, sizeof refresh);
     cb_strlcpy(csrf, fl.csrf, sizeof csrf);
-    // Failures and a replay, to make the log talk.
+    // Failures and a second use, to make the log talk.
     T_EQ_INT(exchange(&fl, VERIFIER, REDIRECT, basic), 400);
     (void)do_login(&fl, "alice", "a-password-that-is-wrong");
     T_EQ_INT(refresh_with(refresh, fl.client_id, "client_secret", fl.secret), 400);
