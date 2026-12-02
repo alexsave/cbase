@@ -118,7 +118,7 @@ typedef bool (*cb_identity_fn)(const cb_identity_row *r, void *ud);
 // the PKCE challenge is itself a hash, so the admin console may browse them as they stand.
 // Nothing here is deleted with an account (user_delete does not cascade): a code lives a minute (and its
 // retention ten more), a grant ends with its session, a client belongs to no account; each expires by its
-// own expires_at (DynamoDB's TTL; SQLite deletes it at the next write into its table past it).
+// own expires_at (a TTL, or a sweep at the next write into the table past it).
 #define CB_OAUTH_REDIRECTS_MAX 5     // a client's registered redirect URIs
 #define CB_OAUTH_CLIENT_ID_MAX 48    // "c_" and 22 base64url characters, with room
 #define CB_OAUTH_URI_MAX       256
@@ -141,7 +141,7 @@ typedef struct {
 } cb_oauth_client_row;
 
 // An authorization code, by the SHA-256 of the code. Usable once and only before valid_until; kept after
-// that (used or not) until expires_at so a replay can be seen, then gone.
+// that (used or not) until expires_at so a second use can be seen, then gone.
 typedef struct {
     char    code_hash[65];
     char    client_id[CB_OAUTH_CLIENT_ID_MAX];
@@ -163,7 +163,7 @@ typedef struct {
     char    client_id[CB_OAUTH_CLIENT_ID_MAX];
     char    resource[CB_OAUTH_URI_MAX];
     char    scope[256];
-    int64_t created_at;                           // ms: when it was issued (SQLite's sweep clock)
+    int64_t created_at;                           // ms: when it was issued (the sweep's clock)
     int64_t expires_at;                           // ms: the session's end
 } cb_oauth_grant_row;
 
