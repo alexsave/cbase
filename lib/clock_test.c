@@ -39,9 +39,13 @@ int main(void)
 
     TEST("clock: cpu time counts work, not sleeping");
     const int64_t c0 = host_process_cpu_ns(), t0 = host_thread_cpu_ms(), tu0 = host_thread_cpu_us();
+    // Spin until the process has 20 ms more cpu, not for 20 ms of wall time: a loaded machine (a
+    // CI runner) can deschedule this thread for most of any wall-time window, which made the
+    // check flaky (CI, 2026-12-02: 8.98 ms of cpu in 20 ms). The 5 s cap only ends a clock that
+    // never moves, which the checks below then report.
     volatile uint64_t x = 1;
-    const int64_t until = host_mono_ns() + 20000000;
-    while (host_mono_ns() < until) x = rng_splitmix64_at(x);
+    const int64_t cap = host_mono_ns() + 5000000000ll;
+    while (host_process_cpu_ns() - c0 < 20000000 && host_mono_ns() < cap) x = rng_splitmix64_at(x);
     const int64_t c1 = host_process_cpu_ns();
     CHECK(c1 - c0 >= 10000000 && c1 - c0 < 2000000000, "process cpu advanced %lld ns over 20 ms of spinning", (long long)(c1 - c0));
     CHECK(host_thread_cpu_ms() - t0 >= 10 && host_thread_cpu_ms() - t0 < 2000, "thread cpu ms advanced");
