@@ -2141,3 +2141,27 @@ It swaps the store's code operations for ones that return a chosen failure, then
 | `send_server_page` answers a busy store with 500 instead of 503 | killed at the consent POST status check |
 | `cb_oauth_server_failed` answers a busy store with 500 instead of 503 | killed at the token exchange status check |
 | `send_server_page` drops the `Retry-After` header on a busy store | killed at the `Retry-After` check |
+
+## The after/edge, rt core, admin app and aws edge purge cases (2026-12-02)
+
+- after.c: a step's `drop` never called -> `deferred_steps` g_a.n == 7.
+- after.c: the queue stays open while it runs (`t_open = false` dropped) -> `deferred_steps` !cb_after_open() and `a_step_cannot_defer` !g_inner_deferred.
+- edge.c: marks not masked to the declared paths (`paths &= declared()` dropped) -> `edge_declared_paths` cb_edge_pending() == 0.
+- after.c: `cb_after_run` no longer flushes the edge -> `after_run_flushes_the_edge` g_p.calls == 1.
+- realtime.c: `level_ok` allows a 65 byte id -> `topics_from_patterns` cb_rt_topic(&past, ...) == -1.
+- realtime.c: a stray `}` no longer refused by `cb_rt_families_check` -> `families_are_checked` refused pattern == CB_E_INVALID.
+- realtime.c: `{user}` allowed in a room family -> `families_are_checked` refused pattern "s/{doc}/{user}" == CB_E_INVALID.
+- boot.c: boot skips `cb_rt_families_check` -> `boot_refuses_a_bad_family` err names "topic family wild".
+- realtime.c: `cb_rt_publish` never ends its batch -> `publish_zero_one_several` g_t.lane_calls == 1 and `failures_are_counted` take == 2.
+- realtime.c: the failure count shared by threads (`_Thread_local` dropped) -> `failures_are_counted` seen == 0.
+- admin.c: the app's calls searched before the platform's -> `the_platforms_name_shadows_the_apps` g_ran[2] == 0.
+- admin.c: a known name with another method answers 404 (`cb_router_not_allowed` skipped) -> `a_wrong_method_on_an_app_call_is_405` POST panel == 405.
+- admin.c: a call name matched by prefix -> `a_wrong_method_on_an_app_call_is_405` near-miss names == 404 (and the 405 checks).
+- admin.c: the app's counter asked with no store -> `the_overview_counter_is_the_apps` counter_type == CB_JSON_NULL.
+- admin.c: the app's counter never asked -> `the_overview_counter_is_the_apps` counter_type == CB_JSON_NUM.
+- core_json.c: only `< -1` counts as no counter -> `the_overview_counter_is_the_apps` counter_type == CB_JSON_NULL.
+- core_json.c: a counter of 0 shown as null -> `the_overview_counter_is_the_apps` counter_type == CB_JSON_NUM.
+- provider_aws.c: `aws_edge_purge` dereferences a NULL config -> `edge_purge_called_directly` crashes at `edge_purge(NULL, ...)` (SIGSEGV).
+- provider_aws.c: the distribution check dropped -> `edge_purge_called_directly` edge_purge(&cfg, paths, 2) == CB_OK.
+- provider_aws.c: the provider no longer declares `CB_PROV_EDGE_PURGE` -> `edge_purge_called_directly` flags & CB_PROV_EDGE_PURGE.
+- provider_aws.c: `aws_edge_purge` returns CB_OK whatever CloudFront answered -> `edge_purge_called_directly` edge_purge(&cfg, paths, 1) == CB_E_IO.

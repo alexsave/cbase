@@ -274,6 +274,49 @@ static void cloudfront_invalidation(void) {
     unsetenv("AWS_ENDPOINT_URL_CLOUDFRONT");
 }
 
+// The provider's edge_purge called itself (what the edge flush runs, cbase/provider.h): the
+// provider declares it, no distribution (a first deploy) and no config at all send nothing and
+// answer CB_OK, one distribution sends one CreateInvalidation for the paths given, and what
+// CloudFront refuses is the purge's CB_E_IO.
+static void edge_purge_called_directly(void) {
+    set_env();
+    tls_srv s;
+    T_EQ_INT(tls_srv_start(&s, answer, NULL), 0);
+    T_EQ_INT(cb_https_set_ca_file(s.ca_file), CB_OK);
+    char ep[128];
+    snprintf(ep, sizeof ep, "https://localhost:%d", s.port);
+    setenv("AWS_ENDPOINT_URL_CLOUDFRONT", ep, 1);
+    g_status = 201;
+    T_CHECK(cb_provider_aws.edge_purge != NULL);
+    T_CHECK(cb_provider_aws.flags & CB_PROV_EDGE_PURGE);
+    const char *paths[2] = { "/v1/a", "/v1/b" };
+    cb_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    // No distribution, or no config: CB_OK, nothing sent.
+    T_EQ_INT(cb_provider_aws.edge_purge(&cfg, paths, 2), CB_OK);
+    T_EQ_INT(cb_provider_aws.edge_purge(NULL, paths, 2), CB_OK);
+    T_EQ_INT(atomic_load(&s.requests), 0);
+    // With one: one request, to that distribution, for those paths.
+    snprintf(cfg.cf_distribution, sizeof cfg.cf_distribution, "E2ABCDEF123456");
+    T_EQ_INT(cb_provider_aws.edge_purge(&cfg, paths, 2), CB_OK);
+    T_EQ_INT(atomic_load(&s.requests), 1);
+    char *req = tls_srv_last(&s);
+    T_CHECK(cb_starts_with(req, "POST /2020-05-31/distribution/E2ABCDEF123456/invalidation HTTP/1.1\r\n"));
+    T_CHECK(strstr(req, "<Path>/v1/a</Path><Path>/v1/b</Path>") != NULL);
+    free(req);
+    // CloudFront refusing it is the purge's error.
+    g_status = 403;
+    T_EQ_INT(cb_provider_aws.edge_purge(&cfg, paths, 1), CB_E_IO);
+    T_EQ_INT(atomic_load(&s.requests), 2);
+    // The distribution cleared again: nothing more sent.
+    cfg.cf_distribution[0] = 0;
+    T_EQ_INT(cb_provider_aws.edge_purge(&cfg, paths, 1), CB_OK);
+    T_EQ_INT(atomic_load(&s.requests), 2);
+    g_status = 200;
+    unsetenv("AWS_ENDPOINT_URL_CLOUDFRONT");
+    tls_srv_stop(&s);
+}
+
 // The DynamoDB backend's production transport is cb_aws_call too: a GetItem
 // reaches the endpoint signed for "dynamodb" with its target and content type
 // among the signed headers, and the answer comes back through the store.
@@ -471,6 +514,7 @@ int main(void) {
     T_RUN(iot_publish);
     T_RUN(lambda_self_invoke);
     T_RUN(cloudfront_invalidation);
+    T_RUN(edge_purge_called_directly);
     T_RUN(ssm_secrets);
     T_RUN(dynamo_through_aws_call);
     T_RUN(dynamo_over_plain_http);
