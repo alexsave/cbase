@@ -19,6 +19,17 @@ bool cb_store_collection_pk(const cb_store_app *a, const char *c, const char *pr
 // username, ASCII case-insensitively.
 bool cb_store_user_matches(const cb_user_row *u, const char *needle);
 
+// THE OAUTH ROWS' ONE VALIDITY RULE (store.h cb_oauth_*_row), which both backends apply before they
+// write, so a row one refuses the other refuses alike (CB_E_INVALID, nothing written): every text
+// field inside its array, a client id of [A-Za-z0-9_-] alone, a hash 64 lowercase hex characters, ids
+// canonical UUIDs (a code's session_id may be ""), a positive expires_at, counts and kinds in range, and
+// no newline in a redirect URI (SQLite keeps the URIs one to a line).
+bool cb_store_hash_ok(const char *hex);
+bool cb_store_client_id_ok(const char *id);
+bool cb_oauth_client_ok(const cb_oauth_client_row *r);
+bool cb_oauth_code_ok(const cb_oauth_code_row *r);
+bool cb_oauth_grant_ok(const cb_oauth_grant_row *r);
+
 // The DynamoDB backend over a transport the caller supplies: what
 // cb_store_open_dynamo does with HTTPS and SigV4, and what providers/aws/test/unit_dynamo.c
 // does with recorded answers. `send` posts one request (its X-Amz-Target and

@@ -55,6 +55,9 @@ enum {
     ST_REFRESH_PUT, ST_REFRESH_SWEEP, ST_REFRESH_GET, ST_REFRESH_TAKE,
     ST_FAILS_GET, ST_FAILS_PUT, ST_FAILS_CLEAR,
     ST_IDENT_GET, ST_IDENT_INSERT, ST_IDENT_REPLACE, ST_IDENT_OF, ST_USER_DEL_IDENT, ST_ONCE_SWEEP, ST_ONCE_CLAIM,
+    ST_OAC_SWEEP, ST_OAC_PUT, ST_OAC_GET, ST_OAC_TOUCH,
+    ST_OAK_SWEEP, ST_OAK_PUT, ST_OAK_GET, ST_OAK_USE, ST_OAK_BIND,
+    ST_OAG_SWEEP, ST_OAG_PUT, ST_OAG_GET,
     ST_READY, ST_TABLES,
     ST_BEGIN, ST_COMMIT, ST_ROLLBACK, ST_SAVEPOINT, ST_RELEASE, ST_ROLLBACK_TO,   // transaction control, prepared once
     ST__COUNT
@@ -83,6 +86,13 @@ enum {
 
 #define IDENT_COLS "idp, subject, user_id, client_id, email, email_verified, private_email, grant_sealed, created_at, updated_at"
 #define IDENT_VALS "?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10"
+
+// The OAuth server's rows (store.h cb_oauth_*_row): the columns in the order the binders and readers use.
+#define OAC_COLS "client_id, secret_hash, name, redirect_uris, application_type, auth_method, refresh_token, scope, " \
+                 "created_at, expires_at"
+#define OAK_COLS "code_hash, client_id, redirect_uri, challenge, resource, scope, user_id, session_id, created_at, " \
+                 "valid_until, used, expires_at"
+#define OAG_COLS "session_id, client_id, resource, scope, created_at, expires_at"
 
 static const char *const SQL[ST__COUNT] = {
     [ST_USER_GET] = "SELECT " USER_COLS " FROM users WHERE id = ?1",
@@ -127,6 +137,20 @@ static const char *const SQL[ST__COUNT] = {
     [ST_USER_DEL_IDENT] = "DELETE FROM identities WHERE user_id = ?1",
     [ST_ONCE_SWEEP] = "DELETE FROM once_claims WHERE expires_at <= ?1",
     [ST_ONCE_CLAIM] = "INSERT INTO once_claims (key, expires_at) VALUES (?1, ?2)",
+    // Each put first sweeps its table's rows past their time by the row's own clock (created_at), as the
+    // session and refresh sweeps do: the expired rows go at the next write past them.
+    [ST_OAC_SWEEP] = "DELETE FROM oauth_clients WHERE expires_at <= ?1",
+    [ST_OAC_PUT] = "INSERT OR REPLACE INTO oauth_clients (" OAC_COLS ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+    [ST_OAC_GET] = "SELECT " OAC_COLS " FROM oauth_clients WHERE client_id = ?1",
+    [ST_OAC_TOUCH] = "UPDATE oauth_clients SET expires_at = ?2 WHERE client_id = ?1",
+    [ST_OAK_SWEEP] = "DELETE FROM oauth_codes WHERE expires_at <= ?1",
+    [ST_OAK_PUT] = "INSERT INTO oauth_codes (" OAK_COLS ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+    [ST_OAK_GET] = "SELECT " OAK_COLS " FROM oauth_codes WHERE code_hash = ?1",
+    [ST_OAK_USE] = "UPDATE oauth_codes SET used = 1 WHERE code_hash = ?1",
+    [ST_OAK_BIND] = "UPDATE oauth_codes SET session_id = ?2 WHERE code_hash = ?1",
+    [ST_OAG_SWEEP] = "DELETE FROM oauth_grants WHERE expires_at <= ?1",
+    [ST_OAG_PUT] = "INSERT OR REPLACE INTO oauth_grants (" OAG_COLS ") VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    [ST_OAG_GET] = "SELECT " OAG_COLS " FROM oauth_grants WHERE session_id = ?1",
     [ST_READY] = "SELECT 1 FROM users WHERE id = zeroblob(" XS(CB_UUID_BYTES) ")",
     [ST_TABLES] = "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
     [ST_BEGIN] = "BEGIN IMMEDIATE",
@@ -1238,6 +1262,271 @@ static int sq_once_claim(cb_store *st, const char *key, int64_t expires_at, int6
     return cb_sql_write(st, once_step, &o);
 }
 
+// ---- the OAuth server's rows (store.h cb_oauth_*_row; the one validity rule is store_priv.h's) ----------
+
+static void oac_bind(sqlite3_stmt *s, const cb_oauth_client_row *r) {
+    char uris[CB_OAUTH_REDIRECTS_MAX * CB_OAUTH_URI_MAX];
+    size_t at = 0;
+    for (int i = 0; i < r->n_redirects; i++) {
+        size_t n = strlen(r->redirect_uris[i]);
+        if (i) uris[at++] = '\n';
+        memcpy(uris + at, r->redirect_uris[i], n);
+        at += n;
+    }
+    uris[at] = 0;
+    b_text(s, 1, r->client_id);
+    b_text(s, 2, r->secret_hash);
+    b_text(s, 3, r->name);
+    b_text(s, 4, uris);
+    b_i64(s, 5, r->application_type);
+    b_i64(s, 6, r->auth_method);
+    b_i64(s, 7, r->refresh_token);
+    b_text(s, 8, r->scope);
+    b_i64(s, 9, r->created_at);
+    b_i64(s, 10, r->expires_at);
+}
+
+static void oac_of(sqlite3_stmt *s, cb_oauth_client_row *r) {
+    memset(r, 0, sizeof *r);
+    cb_sql_col_text(s, 0, r->client_id, sizeof r->client_id);
+    cb_sql_col_text(s, 1, r->secret_hash, sizeof r->secret_hash);
+    cb_sql_col_text(s, 2, r->name, sizeof r->name);
+    const unsigned char *u = sqlite3_column_text(s, 3);
+    while (u && *u && r->n_redirects < CB_OAUTH_REDIRECTS_MAX) {
+        const unsigned char *e = (const unsigned char *)strchr((const char *)u, '\n');
+        size_t n = e ? (size_t)(e - u) : strlen((const char *)u);
+        if (n >= CB_OAUTH_URI_MAX) n = CB_OAUTH_URI_MAX - 1;
+        memcpy(r->redirect_uris[r->n_redirects++], u, n);
+        u = e ? e + 1 : NULL;
+    }
+    r->application_type = (int)sqlite3_column_int64(s, 4);
+    r->auth_method = (int)sqlite3_column_int64(s, 5);
+    r->refresh_token = sqlite3_column_int64(s, 6) != 0;
+    cb_sql_col_text(s, 7, r->scope, sizeof r->scope);
+    r->created_at = sqlite3_column_int64(s, 8);
+    r->expires_at = sqlite3_column_int64(s, 9);
+}
+
+typedef struct {
+    const cb_oauth_client_row *r;
+    const char                *id;
+    int64_t                    now, expires;
+    cb_oauth_client_row       *out;
+} oac_op;
+
+static int oac_put_step(sq *q, void *ud) {
+    oac_op *o = ud;
+    sqlite3_stmt *s = stmt(q, ST_OAC_SWEEP);
+    if (s) b_i64(s, 1, o->r->created_at);
+    int rc = run(q, s, "oauth client sweep");
+    if (rc != CB_OK) return rc;
+    if (!(s = stmt(q, ST_OAC_PUT))) return CB_E_DB;
+    oac_bind(s, o->r);
+    return run(q, s, "oauth client put");
+}
+
+static int sq_oauth_client_put(cb_store *st, const cb_oauth_client_row *r) {
+    if (!cb_oauth_client_ok(r)) return CB_E_INVALID;
+    oac_op o = { .r = r };
+    return cb_sql_write(st, oac_put_step, &o);
+}
+
+static int oac_get_step(sq *q, void *ud) {
+    oac_op *o = ud;
+    sqlite3_stmt *s = stmt(q, ST_OAC_GET);
+    if (!s) return CB_E_DB;
+    b_text(s, 1, o->id);
+    int st = sqlite3_step(s), rc;
+    if (st == SQLITE_ROW) { oac_of(s, o->out); rc = CB_OK; }
+    else rc = st == SQLITE_DONE ? CB_E_NOT_FOUND : fail(q, "oauth client get", st);
+    done(s);
+    return rc;
+}
+
+static int sq_oauth_client_get(cb_store *st, const char *id, int64_t now_ms, cb_oauth_client_row *out) {
+    memset(out, 0, sizeof *out);
+    if (!cb_store_client_id_ok(id)) return CB_E_NOT_FOUND;
+    oac_op o = { .id = id, .out = out };
+    int rc = cb_sql_read(st, oac_get_step, &o);
+    if (rc == CB_OK && out->expires_at <= now_ms) rc = CB_E_NOT_FOUND;   // past its time: gone
+    if (rc != CB_OK) memset(out, 0, sizeof *out);
+    return rc;
+}
+
+static int oac_touch_step(sq *q, void *ud) {
+    oac_op *o = ud;
+    sqlite3_stmt *s = stmt(q, ST_OAC_TOUCH);
+    if (!s) return CB_E_DB;
+    b_text(s, 1, o->id);
+    b_i64(s, 2, o->expires);
+    int rc = run(q, s, "oauth client touch");
+    return rc == CB_OK && sqlite3_changes(q->db) == 0 ? CB_E_NOT_FOUND : rc;
+}
+
+static int sq_oauth_client_touch(cb_store *st, const char *id, int64_t expires_at) {
+    if (!cb_store_client_id_ok(id) || expires_at <= 0) return CB_E_INVALID;
+    oac_op o = { .id = id, .expires = expires_at };
+    return cb_sql_write(st, oac_touch_step, &o);
+}
+
+typedef struct {
+    const cb_oauth_code_row *r;
+    const char              *hash, *session;
+    int64_t                  now;
+    cb_oauth_code_row       *out;
+} oak_op;
+
+static void oak_of(sqlite3_stmt *s, cb_oauth_code_row *r) {
+    memset(r, 0, sizeof *r);
+    const void *h = sqlite3_column_blob(s, 0);
+    if (h && sqlite3_column_bytes(s, 0) == HASH_BYTES) hex_encode(h, HASH_BYTES, r->code_hash, sizeof r->code_hash);
+    cb_sql_col_text(s, 1, r->client_id, sizeof r->client_id);
+    cb_sql_col_text(s, 2, r->redirect_uri, sizeof r->redirect_uri);
+    cb_sql_col_text(s, 3, r->challenge, sizeof r->challenge);
+    cb_sql_col_text(s, 4, r->resource, sizeof r->resource);
+    cb_sql_col_text(s, 5, r->scope, sizeof r->scope);
+    cb_sql_col_uuid(s, 6, r->user_id);
+    cb_sql_col_uuid(s, 7, r->session_id);
+    r->created_at = sqlite3_column_int64(s, 8);
+    r->valid_until = sqlite3_column_int64(s, 9);
+    r->used = sqlite3_column_int64(s, 10) != 0;
+    r->expires_at = sqlite3_column_int64(s, 11);
+}
+
+static int oak_put_step(sq *q, void *ud) {
+    oak_op *o = ud;
+    sqlite3_stmt *s = stmt(q, ST_OAK_SWEEP);
+    if (s) b_i64(s, 1, o->r->created_at);
+    int rc = run(q, s, "oauth code sweep");
+    if (rc != CB_OK) return rc;
+    if (!(s = stmt(q, ST_OAK_PUT))) return CB_E_DB;
+    const cb_oauth_code_row *r = o->r;
+    b_hash(s, 1, r->code_hash);
+    b_text(s, 2, r->client_id);
+    b_text(s, 3, r->redirect_uri);
+    b_text(s, 4, r->challenge);
+    b_text(s, 5, r->resource);
+    b_text(s, 6, r->scope);
+    cb_sql_bind_uuid(s, 7, r->user_id);
+    cb_sql_bind_uuid(s, 8, r->session_id);   // "" binds NULL
+    b_i64(s, 9, r->created_at);
+    b_i64(s, 10, r->valid_until);
+    b_i64(s, 11, r->used);
+    b_i64(s, 12, r->expires_at);
+    return run(q, s, "oauth code put");
+}
+
+// CB_E_CONFLICT for a hash already stored.
+static int sq_oauth_code_put(cb_store *st, const cb_oauth_code_row *r) {
+    if (!cb_oauth_code_ok(r)) return CB_E_INVALID;
+    oak_op o = { .r = r };
+    return cb_sql_write(st, oak_put_step, &o);
+}
+
+// store.h oauth_code_take: the row as it was, marked used in the same transaction (one write of the group
+// commit, under the connection's lock). A row past its time (not yet swept) is as good as gone, and is
+// left as it is.
+static int oak_take_step(sq *q, void *ud) {
+    oak_op *o = ud;
+    sqlite3_stmt *s = stmt(q, ST_OAK_GET);
+    if (!s) return CB_E_DB;
+    b_hash(s, 1, o->hash);
+    int r = sqlite3_step(s), rc;
+    if (r == SQLITE_ROW) { oak_of(s, o->out); rc = CB_OK; }
+    else rc = r == SQLITE_DONE ? CB_E_NOT_FOUND : fail(q, "oauth code get", r);
+    done(s);
+    if (rc == CB_OK && o->out->expires_at <= o->now) rc = CB_E_NOT_FOUND;
+    if (rc != CB_OK) return rc;
+    if (!(s = stmt(q, ST_OAK_USE))) return CB_E_DB;
+    b_hash(s, 1, o->hash);
+    return run(q, s, "oauth code use");
+}
+
+static int sq_oauth_code_take(cb_store *st, const char *hash, int64_t now_ms, cb_oauth_code_row *out) {
+    memset(out, 0, sizeof *out);
+    if (!cb_store_hash_ok(hash)) return CB_E_NOT_FOUND;
+    oak_op o = { .hash = hash, .now = now_ms, .out = out };
+    int rc = cb_sql_write(st, oak_take_step, &o);
+    if (rc != CB_OK) memset(out, 0, sizeof *out);
+    return rc;
+}
+
+static int oak_bind_step(sq *q, void *ud) {
+    oak_op *o = ud;
+    sqlite3_stmt *s = stmt(q, ST_OAK_BIND);
+    if (!s) return CB_E_DB;
+    b_hash(s, 1, o->hash);
+    cb_sql_bind_uuid(s, 2, o->session);
+    int rc = run(q, s, "oauth code bind");
+    return rc == CB_OK && sqlite3_changes(q->db) == 0 ? CB_E_NOT_FOUND : rc;
+}
+
+static int sq_oauth_code_bind(cb_store *st, const char *hash, const char *session_id) {
+    unsigned char b[CB_UUID_BYTES];
+    if (!cb_store_hash_ok(hash) || !session_id || !cb_uuid_pack(session_id, b)) return CB_E_INVALID;
+    oak_op o = { .hash = hash, .session = session_id };
+    return cb_sql_write(st, oak_bind_step, &o);
+}
+
+typedef struct {
+    const cb_oauth_grant_row *r;
+    const char               *id;
+    cb_oauth_grant_row       *out;
+} oag_op;
+
+static int oag_put_step(sq *q, void *ud) {
+    oag_op *o = ud;
+    sqlite3_stmt *s = stmt(q, ST_OAG_SWEEP);
+    if (s) b_i64(s, 1, o->r->created_at);
+    int rc = run(q, s, "oauth grant sweep");
+    if (rc != CB_OK) return rc;
+    if (!(s = stmt(q, ST_OAG_PUT))) return CB_E_DB;
+    cb_sql_bind_uuid(s, 1, o->r->session_id);
+    b_text(s, 2, o->r->client_id);
+    b_text(s, 3, o->r->resource);
+    b_text(s, 4, o->r->scope);
+    b_i64(s, 5, o->r->created_at);
+    b_i64(s, 6, o->r->expires_at);
+    return run(q, s, "oauth grant put");
+}
+
+static int sq_oauth_grant_put(cb_store *st, const cb_oauth_grant_row *r) {
+    if (!cb_oauth_grant_ok(r)) return CB_E_INVALID;
+    oag_op o = { .r = r };
+    return cb_sql_write(st, oag_put_step, &o);
+}
+
+static int oag_get_step(sq *q, void *ud) {
+    oag_op *o = ud;
+    sqlite3_stmt *s = stmt(q, ST_OAG_GET);
+    if (!s) return CB_E_DB;
+    cb_sql_bind_uuid(s, 1, o->id);
+    int st = sqlite3_step(s), rc;
+    if (st == SQLITE_ROW) {
+        cb_oauth_grant_row *r = o->out;
+        cb_sql_col_uuid(s, 0, r->session_id);
+        cb_sql_col_text(s, 1, r->client_id, sizeof r->client_id);
+        cb_sql_col_text(s, 2, r->resource, sizeof r->resource);
+        cb_sql_col_text(s, 3, r->scope, sizeof r->scope);
+        r->created_at = sqlite3_column_int64(s, 4);
+        r->expires_at = sqlite3_column_int64(s, 5);
+        rc = CB_OK;
+    } else rc = st == SQLITE_DONE ? CB_E_NOT_FOUND : fail(q, "oauth grant get", st);
+    done(s);
+    return rc;
+}
+
+static int sq_oauth_grant_get(cb_store *st, const char *session_id, int64_t now_ms, cb_oauth_grant_row *out) {
+    memset(out, 0, sizeof *out);
+    unsigned char b[CB_UUID_BYTES];
+    if (!session_id || !cb_uuid_pack(session_id, b)) return CB_E_NOT_FOUND;
+    oag_op o = { .id = session_id, .out = out };
+    int rc = cb_sql_read(st, oag_get_step, &o);
+    if (rc == CB_OK && out->expires_at <= now_ms) rc = CB_E_NOT_FOUND;
+    if (rc != CB_OK) memset(out, 0, sizeof *out);
+    return rc;
+}
+
 typedef struct {
     const char  *search;
     int          skip, limit;
@@ -1821,6 +2110,14 @@ static const cb_store_ops SQLITE_OPS = {
     .identities_of = sq_identities_of,
     .user_create_identity = sq_user_create_identity,
     .once_claim = sq_once_claim,
+    .oauth_client_put = sq_oauth_client_put,
+    .oauth_client_get = sq_oauth_client_get,
+    .oauth_client_touch = sq_oauth_client_touch,
+    .oauth_code_put = sq_oauth_code_put,
+    .oauth_code_take = sq_oauth_code_take,
+    .oauth_code_bind = sq_oauth_code_bind,
+    .oauth_grant_put = sq_oauth_grant_put,
+    .oauth_grant_get = sq_oauth_grant_get,
 };
 
 static int sqlite_backend_open(const char *db_path, const char *table, cb_store **out) { return cb_store_open_sqlite(db_path, out); }
