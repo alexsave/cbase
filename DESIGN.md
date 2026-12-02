@@ -257,7 +257,7 @@ JSON appears only where something outside cbase sets the format and cannot be ch
 
 1. AWS's APIs: the Lambda event and response envelope, the Runtime API's error body, DynamoDB, the self-invoke payload Lambda Invoke carries, IoT Core's custom authorizer request and its policy answer, and SSM.
 2. OpenID Connect: a provider's ID token header and claims, its published keys (JWKS), its token endpoint's answer, and the client secret Sign in with Apple wants as a signed claim set.
-3. A product's own foreign API, in the one file it names (`APP_JSON_FILES`), under the same rule.
+3. A product's own foreign API, in the one file it names (`APP_JSON_FILES`), under the same rule. The MCP example's JSON-RPC (the Model Context Protocol, a format of Anthropic's and the connector clients') is one such file: `example/mcp_todo/src/mcp_json.c`.
 4. The admin console's API, because it is a browser page we own and JSON is what `fetch` reads.
 5. OAuth 2.1 authorization server endpoints (RFC 7591 registration, RFC 8414 and 9728 metadata, token and error bodies): the format is set by the RFCs.
 
