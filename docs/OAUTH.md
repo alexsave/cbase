@@ -394,7 +394,7 @@ Nothing in this section has been run against Claude's connector itself.
 
 ## 10. Conformance
 
-The end-to-end smoke runs in `make check`: `example/mcp_todo/test/smoke_mcp_todo.c` starts the example's real `cbase serve` on a TCP port over a real SQLite file, and plays the client and the person's browser through the whole trip (its header lists the sixteen numbered assertions).
+The end-to-end smoke runs in `make check`, through the `mcp-todo-smoke` target (`make -C example/mcp_todo smoke gates`): `example/mcp_todo/test/smoke_mcp_todo.c` starts the example's real `cbase serve` on a TCP port over a real SQLite file, and plays the client and the person's browser through the whole trip (its header lists the sixteen numbered assertions).
 `make -C example/mcp_todo smoke` runs it alone, and `make -C example/mcp_todo gates` runs the source gates over the example.
 
 The official MCP TypeScript SDK's client is a second oracle, kept out of `make check` because it downloads the SDK from the npm registry (it needs the network, node and npm).

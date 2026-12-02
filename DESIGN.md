@@ -192,6 +192,29 @@ Owner: `core/src/auth/`.
   A token of an ended session or a deleted account is refused at once, not at its expiry.
 - Failed sign-ins are counted per account (`AUTHFAIL#`, a TTL'd row): after 5, each further one locks the account for 30 s, doubling to 15 minutes, and while locked a sign-in costs one read and no bcrypt; a name with no account is never counted.
 
+## Module: oauth
+
+Owner: `core/src/oauth/`.
+`oauth.h` (the issuer, the resource, scopes, client lookup and registration, the signed form tokens, `cb_oauth_require`), `oauth_http.h` (the routes), `oauth_pages.h` (the pages), and the pure parts `pkce.h`, `redirect.h` and `form.h`; the documents are [docs/OAUTH.md](docs/OAUTH.md), and the plan it was built from is [docs/history/OAUTH_PLAN.md](docs/history/OAUTH_PLAN.md).
+cbase is the authorization server for the app that links it (`cb_app.oauth_server`), so an MCP client such as a Claude custom connector can register, send a person to a login page and get tokens for the app's protected route.
+
+- One owner for each rule.
+  The audience rule lives in `auth.c`'s two verify entries and nowhere else; the redirect URI rules in `redirect.c`; the PKCE check in `pkce.c`; the hashing of a code, a client secret and a refresh token in `cb_oauth_sha256_hex` and `token_hash`; the client lookup in `cb_oauth_client_find` (where a later Client ID Metadata Document fetch would slot in); the scope rule in `cb_oauth_scope_has_all`; the viewer address in `cb_viewer_key`.
+  A second copy of any of them is a bug to delete, not a defence.
+- The pure parts are files of their own: PKCE, redirect URIs, the form and query parsers and the JSON documents (in `core_json.c`) are functions over buffers with unit tests and fuzz targets, so the endpoints only decide.
+- Two verify entries.
+  `cb_auth_verify_bearer` (first-party routes) refuses a token that has an audience; `cb_auth_verify_oauth_bearer` (behind `cb_oauth_require`) refuses one that has none, and `cb_oauth_require` then holds the audience to this server's resource.
+  A first-party token never opens an OAuth route, and an OAuth token never opens a first-party one; the refresh tokens split the same way (`o1.` prefix).
+- Grants are a separate row family (`oauth_grants` / `OAUTHGRANT#`), beside clients and codes.
+  An OAuth session is the platform's session, with all of its rotation, reuse detection and revocation, and its grant row says what it was issued for, so the live tables keep their columns.
+- The access token is version 2 of the existing layout: version 1 plus an audience and a scope under the same MAC, so every first-party token verifies as before.
+- No cookies, and stateless signed form tokens.
+  The login and consent forms each carry an HMAC (key derived from `CBASE_JWT_SECRET` under a domain label) over the authorization request and, for consent, the account that proved its password, with an expiry; the flow keeps nothing between its steps, and the server holds no session for a browser.
+- JSON is the RFCs'.
+  Registration, the two metadata documents and the token and error bodies are JSON because RFC 7591, 8414, 9728 and 6749 say so, and they live in `core_json.c` like every other foreign shape (below).
+  The forms and the pages are not JSON.
+- Everything unauthenticated is bounded: registration has a body cap, a redirect list cap, an allow list, expiring client rows and a per-address bucket; the endpoints take the platform's rate buckets, and the address is read from a forwarded header only for a peer in `CBASE_TRUSTED_PROXIES`.
+
 ## Module: realtime
 
 Owner: `core/src/realtime/` (`realtime.h`: the targets, the publish calls and the transport interface; `stream_mqtt.h`: the policy), `providers/local/src/realtime/rt_local.c` (serve's hub at `/ws`) and `providers/aws/src/realtime/rt_iot.c` (IoT Core).
@@ -259,7 +282,7 @@ JSON appears only where something outside cbase sets the format and cannot be ch
 2. OpenID Connect: a provider's ID token header and claims, its published keys (JWKS), its token endpoint's answer, and the client secret Sign in with Apple wants as a signed claim set.
 3. A product's own foreign API, in the one file it names (`APP_JSON_FILES`), under the same rule. The MCP example's JSON-RPC (the Model Context Protocol, a format of Anthropic's and the connector clients') is one such file: `example/mcp_todo/src/mcp_json.c`.
 4. The admin console's API, because it is a browser page we own and JSON is what `fetch` reads.
-5. OAuth 2.1 authorization server endpoints (RFC 7591 registration, RFC 8414 and 9728 metadata, token and error bodies): the format is set by the RFCs.
+5. The OAuth 2.1 authorization server's documents (RFC 7591 registration, RFC 8414 and 9728 metadata, RFC 6749 token and error bodies): the RFCs set the format.
 
 ### One file holds all of it
 
@@ -299,7 +322,7 @@ A repeating event takes a zone and is written `DTSTART;TZID=<name>:<local>` with
 `make test` builds and runs every `<side>/test/unit_*.c` as its own program; `make smoke` runs the smokes; `make check` is both, with the client's tests and the repository's gates; `make check-asan` rebuilds everything under ASan and UBSan.
 Every program runs at once (`RUN_ALL`): each has its own server, port, directory and database or table, so nothing is shared, and each one's output is printed whole when it ends.
 Test files are found by wildcard, and every `<side>/test/lib_*.c` is linked into every test program.
-A product's tests run through the same rules (`APP_TEST_ROOTS` in `cbase.mk`).
+A product's tests run through the same rules (`APP_TEST_ROOTS` in `cbase.mk`); the MCP example's smoke (`example/mcp_todo/test/smoke_mcp_todo.c`, run by `make check`) starts its real `cbase serve` over a real database and plays the whole OAuth trip through it.
 Every test is mutation-checked: break the code, see the right assertion fail, restore by re-editing, and delete the objects after restoring, since make compares whole seconds.
 
 ## History
