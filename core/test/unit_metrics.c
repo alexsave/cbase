@@ -194,7 +194,25 @@ static void registry_report(void) {
     cb_metrics_free(m);
 }
 
-// GET /metrics through the handler: served when the app declares a table, 404 when it does not.
+// GET /metrics through the handler, with an Authorization header when auth is not NULL: the status.
+static int metrics_get(cb_ctx *ctx, const char *auth, cb_http_res *r) {
+    cb_http_req q;
+    memset(&q, 0, sizeof q);
+    snprintf(q.method, sizeof q.method, "GET");
+    q.path = "/metrics";
+    q.query = "";
+    q.minor = 1;
+    if (auth) q.headers[q.n_headers++] = (cb_http_header){ "Authorization", auth };
+    cb_res_init(r);
+    cb_handle(ctx, &q, r);
+    return r->status;
+}
+
+#define METRICS_ADMIN "metrics-test-admin-token-0123456789abcdef"
+
+// GET /metrics is the operator's: behind the console's bearer. 404 while no admin token is set
+// (whatever the request carries), 401 without a bearer or with a wrong one, 200 and the report
+// with the right one; and no route at all when the app declares no table.
 static void metrics_route(void) {
     static cb_config cfg;
     memset(&cfg, 0, sizeof cfg);
@@ -204,24 +222,28 @@ static void metrics_route(void) {
     ctx.cfg = &cfg;
     ctx.started_ms = cb_now_ms() - 5000;
     ctx.router = cb_router_new();
-    T_EQ_INT(cb_metrics_routes(&ctx), CB_OK);   // no registry: no route
-    cb_http_req q;
-    memset(&q, 0, sizeof q);
-    snprintf(q.method, sizeof q.method, "GET");
-    q.path = "/metrics";
-    q.query = "";
-    q.minor = 1;
     cb_http_res r;
-    cb_res_init(&r);
-    cb_handle(&ctx, &q, &r);
-    T_EQ_INT(r.status, 404);
+    T_EQ_INT(cb_metrics_routes(&ctx), CB_OK);   // no registry: no route
+    snprintf(cfg.admin_token, sizeof cfg.admin_token, METRICS_ADMIN);
+    T_EQ_INT(metrics_get(&ctx, "Bearer " METRICS_ADMIN, &r), 404);
     cb_res_free(&r);
     T_EQ_INT(cb_metrics_new(DEFS, M_N, &ctx.metrics), CB_OK);
     cb_metrics_add(ctx.metrics, M_TILES, 3);
     T_EQ_INT(cb_metrics_routes(&ctx), CB_OK);
-    cb_res_init(&r);
-    cb_handle(&ctx, &q, &r);
-    T_EQ_INT(r.status, 200);
+    // No admin token on this deploy: the route is as absent as the console, even to a bearer.
+    cfg.admin_token[0] = 0;
+    T_EQ_INT(metrics_get(&ctx, "Bearer " METRICS_ADMIN, &r), 404);
+    T_EQ_INT(r.body.len == cb_metrics_report_size(ctx.metrics), 0);
+    cb_res_free(&r);
+    snprintf(cfg.admin_token, sizeof cfg.admin_token, METRICS_ADMIN);
+    T_EQ_INT(metrics_get(&ctx, NULL, &r), 401);
+    T_EQ_INT(r.body.len == cb_metrics_report_size(ctx.metrics), 0);
+    cb_res_free(&r);
+    T_EQ_INT(metrics_get(&ctx, "Bearer wrong-" METRICS_ADMIN, &r), 401);
+    cb_res_free(&r);
+    T_EQ_INT(metrics_get(&ctx, "Basic " METRICS_ADMIN, &r), 401);
+    cb_res_free(&r);
+    T_EQ_INT(metrics_get(&ctx, "Bearer " METRICS_ADMIN, &r), 200);
     T_EQ_INT(r.body.len, cb_metrics_report_size(ctx.metrics));
     cb_metrics_hdr h;
     memcpy(&h, r.body.p, sizeof h);

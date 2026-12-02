@@ -180,5 +180,6 @@ Swift's socket half comes with the next iOS client; Kotlin when an Android host 
 - **The Swift socket half** (`CbSocket`), with the same host suite as the C hosts.
 - **A load-test library** on the same `cbc`: a non-blocking WebSocket and HTTP transport on `cb_loop`, one `cbc` per virtual user (which the context struct makes possible), connect pacing, and percentiles from `lib/stats`, with the app's own `main` reacting to each `(user, cbc_event)` pair, so there are no callbacks.
 - **An ops panel component** over the platform's `GET /metrics` (`core/src/metrics.h`), with the platform's rows first and the app's after.
+  `GET /metrics` answers only a request carrying the console's bearer (`Authorization: Bearer <CBASE_ADMIN_TOKEN>`), so the panel sends the token the console holds.
 - **More identity providers.** Sign in with Apple is built (2026-10-24): `POST /v1/auth/oidc` with `CBW_IDP_APPLE`, the client's `cbc_oidc_*`, linking only when a signed-in account adds an identity (never by email), and a provider-only account with no password ([docs/AUTH_APPLE.md](AUTH_APPLE.md)).
   Another provider is another `CBW_IDP_*`, its keys fetched and cached by the platform, and the same session answer, so the socket, the refresh and the client do not change.

@@ -1,6 +1,7 @@
 // metrics.c - metrics.h.
 #include "metrics.h"
 
+#include "admin/admin.h"
 #include "net/http.h"
 #include "net/router.h"
 #include "util/clock.h"
@@ -179,7 +180,12 @@ size_t cb_metrics_report(const cb_metrics *m, const cb_ctx *ctx, int64_t now_ms,
 
 // ---- the route -----------------------------------------------------------------------------------
 
+// Behind the console's token (admin.h cb_admin_authorized, the one owner of that rule): the report
+// says what the app counts and how busy it is, which is the operator's to read, not a viewer's. So
+// the answers are the console API's: 404 while CBASE_ADMIN_TOKEN is unset, 401 without the right
+// bearer, 429 once an address has sent too many wrong ones.
 static void h_metrics(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
+    if (!cb_admin_authorized(ctx, req, res)) return;
     size_t need = cb_metrics_report_size(ctx->metrics);
     if (!cb_buf_reserve(&res->body, need)) { cb_router_error(res, 503, "out of memory"); return; }
     res->body.len = cb_metrics_report(ctx->metrics, ctx, cb_now_ms(), res->body.p, res->body.cap);
