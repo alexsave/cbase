@@ -1,5 +1,5 @@
 // conformance/auth.h - THE AUTH ROWS' CONFORMANCE SUITE: the accounts, the
-// sessions' generation and the refresh tokens as store.h's contract states them
+// sessions' generation, the refresh tokens and the OAuth server's rows as store.h's contract states them
 // (cb_store_ops user_* and refresh_*), as one library every backend's lane runs
 // against its own store, beside the item layer's suite (conformance/store.h).
 //
@@ -18,6 +18,11 @@
 //   - an import refuses a malformed id and another account's email, never
 //     lowers the generation, and leaves no email pointing at an account that
 //     no longer has it.
+//
+//   - the OAuth server's rows (store.h cb_oauth_*_row): a client replaced and expiring and kept alive by
+//     touch; a code put fresh, taken once (of several takes at once, exactly one sees it unused), bound
+//     to its session, and gone past its retention; a grant by session, gone past the session's end. An
+//     account's delete takes none of them: they go by their own expires_at;
 //
 // Each case makes its own accounts (ids and emails of its own), so the suite can
 // share a store that holds other rows; the user list is read through a search

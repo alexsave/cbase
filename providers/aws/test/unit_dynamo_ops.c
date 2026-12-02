@@ -534,7 +534,7 @@ static void oauth_rows(void) {
     T_EQ_STR(gg.resource, "r");
     T_EQ_INT(gg.created_at, 3);
     T_EQ_INT(gg.expires_at, 9000);
-    T_EQ_INT(CB_STORE_CALL(s, oauth_grant_get, U1, 101, &gg), CB_E_NOT_FOUND);   // past its time
+    T_EQ_INT(CB_STORE_CALL(s, oauth_grant_get, U1, 100, &gg), CB_E_NOT_FOUND);   // at its end
     T_EQ_INT(CB_STORE_CALL(s, oauth_grant_get, "x", 1, &gg), CB_E_NOT_FOUND);    // asks nothing
     T_EQ_INT(sc_.at, sc_.n);
     cb_store_close(s);

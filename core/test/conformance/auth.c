@@ -464,6 +464,308 @@ static void signin_fails_clear(void) {
     T_EQ_INT(CB_STORE_CALL(S, signin_fails_clear, email), CB_OK);   // none: still CB_OK
 }
 
+// ---- the OAuth server's rows (store.h cb_oauth_*_row, oauth_*) ------------------------------------
+//
+// A user's delete does not cascade into these rows, and no case expects it: a code lives a minute (its
+// retention ten more), a grant ends with its session and a client belongs to no account, each going by
+// its own expires_at (DynamoDB's TTL, SQLite's sweep at the next write past it).
+
+static void new_client_id(char out[CB_OAUTH_CLIENT_ID_MAX]) { snprintf(out, CB_OAUTH_CLIENT_ID_MAX, "c_%08x%014x", RUN, ++SEQ); }
+
+static void fill_client(cb_oauth_client_row *c, int64_t t0) {
+    memset(c, 0, sizeof *c);
+    new_client_id(c->client_id);
+    new_hash(c->secret_hash);
+    strcpy(c->name, "A client");
+    c->n_redirects = CB_OAUTH_REDIRECTS_MAX;
+    for (int i = 0; i < c->n_redirects; i++) snprintf(c->redirect_uris[i], CB_OAUTH_URI_MAX, "https://app%d.example/cb?x=%u", i, SEQ);
+    c->application_type = 1;
+    c->auth_method = 2;
+    c->refresh_token = true;
+    strcpy(c->scope, "profile games:read");
+    c->created_at = t0;
+    c->expires_at = t0 + 3600000;
+}
+
+static void oauth_client_rows(void) {
+    int64_t t0 = now_ms();
+    cb_oauth_client_row c, g;
+    fill_client(&c, t0);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_put, &c), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_get, c.client_id, t0, &g), CB_OK);
+    T_EQ_STR(g.client_id, c.client_id);
+    T_EQ_STR(g.secret_hash, c.secret_hash);
+    T_EQ_STR(g.name, c.name);
+    T_EQ_INT(g.n_redirects, CB_OAUTH_REDIRECTS_MAX);
+    for (int i = 0; i < CB_OAUTH_REDIRECTS_MAX; i++) T_EQ_STR(g.redirect_uris[i], c.redirect_uris[i]);
+    T_EQ_INT(g.application_type, 1);
+    T_EQ_INT(g.auth_method, 2);
+    T_CHECK(g.refresh_token);
+    T_EQ_STR(g.scope, c.scope);
+    T_EQ_INT(g.created_at, t0);
+    T_EQ_INT(g.expires_at, t0 + 3600000);
+    // Put replaces the whole row: a public client with one URI and no secret.
+    c.secret_hash[0] = 0;
+    c.n_redirects = 1;
+    c.application_type = 0;
+    c.auth_method = 0;
+    c.refresh_token = false;
+    c.scope[0] = 0;
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_put, &c), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_get, c.client_id, t0, &g), CB_OK);
+    T_EQ_STR(g.secret_hash, "");
+    T_EQ_INT(g.n_redirects, 1);
+    T_EQ_STR(g.redirect_uris[0], c.redirect_uris[0]);
+    T_EQ_INT(g.application_type, 0);
+    T_EQ_INT(g.auth_method, 0);
+    T_CHECK(!g.refresh_token);
+    T_EQ_STR(g.scope, "");
+    // A client that is none, and an id that cannot be one.
+    char none[CB_OAUTH_CLIENT_ID_MAX];
+    new_client_id(none);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_get, none, t0, &g), CB_E_NOT_FOUND);
+    T_EQ_STR(g.client_id, "");
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_get, "", t0, &g), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_get, "a#b", t0, &g), CB_E_NOT_FOUND);
+    // Past its time it is gone; its last millisecond is the one before expires_at.
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_get, c.client_id, t0 + 3600000 - 1, &g), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_get, c.client_id, t0 + 3600000, &g), CB_E_NOT_FOUND);
+    T_EQ_INT(g.expires_at, 0);
+    // Touch moves the end on (the client is in use), and a client that is none is none.
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_touch, c.client_id, t0 + 7200000), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_get, c.client_id, t0 + 3600000, &g), CB_OK);
+    T_EQ_INT(g.expires_at, t0 + 7200000);
+    T_EQ_STR(g.name, c.name);   // nothing else changed
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_get, c.client_id, t0 + 7200000, &g), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_touch, none, t0 + 7200000), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_get, none, t0, &g), CB_E_NOT_FOUND);   // touch made no row
+    // What cannot be a client is refused with nothing written.
+    cb_oauth_client_row bad = c;
+    new_client_id(bad.client_id);
+    bad.n_redirects = CB_OAUTH_REDIRECTS_MAX + 1;
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_put, &bad), CB_E_INVALID);
+    bad.n_redirects = 1;
+    bad.expires_at = 0;
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_put, &bad), CB_E_INVALID);
+    bad.expires_at = t0 + 1;
+    strcpy(bad.secret_hash, "ABC");
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_put, &bad), CB_E_INVALID);
+    memset(bad.secret_hash, 'A', 64);   // 64 characters, not lowercase hex
+    bad.secret_hash[64] = 0;
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_put, &bad), CB_E_INVALID);
+    bad.secret_hash[0] = 0;
+    strcpy(bad.redirect_uris[0], "https://a.example/\nhttps://b.example/");
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_put, &bad), CB_E_INVALID);
+    strcpy(bad.redirect_uris[0], "https://a.example/");
+    strcpy(bad.client_id, "c_x#y");
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_put, &bad), CB_E_INVALID);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_touch, c.client_id, 0), CB_E_INVALID);
+    new_client_id(bad.client_id);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_client_get, bad.client_id, t0, &g), CB_E_NOT_FOUND);
+}
+
+static void fill_code(cb_oauth_code_row *c, const char *client, int64_t t0) {
+    memset(c, 0, sizeof *c);
+    new_hash(c->code_hash);
+    strcpy(c->client_id, client);
+    strcpy(c->redirect_uri, "https://app.example/cb");
+    strcpy(c->challenge, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+    strcpy(c->resource, "https://api.example/mcp");
+    strcpy(c->scope, "profile games:read");
+    new_id(c->user_id);
+    c->created_at = t0;
+    c->valid_until = t0 + 60000;
+    c->expires_at = t0 + 60000 + 600000;
+}
+
+#define OCODE(c, now, out) CB_STORE_CALL(S, oauth_code_take, (c)->code_hash, (now), (out))
+
+static void oauth_code_rows(void) {
+    int64_t t0 = now_ms();
+    char client[CB_OAUTH_CLIENT_ID_MAX];
+    new_client_id(client);
+    cb_oauth_code_row c, g;
+    fill_code(&c, client, t0);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_put, &c), CB_OK);
+    // A code is put fresh: its hash is taken (the row as it was stays).
+    cb_oauth_code_row dup = c;
+    strcpy(dup.scope, "other");
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_put, &dup), CB_E_CONFLICT);
+    // The first take returns the row as stored, unused, every field.
+    T_EQ_INT(OCODE(&c, t0 + 10, &g), CB_OK);
+    T_EQ_STR(g.code_hash, c.code_hash);
+    T_EQ_STR(g.client_id, client);
+    T_EQ_STR(g.redirect_uri, c.redirect_uri);
+    T_EQ_STR(g.challenge, c.challenge);
+    T_EQ_STR(g.resource, c.resource);
+    T_EQ_STR(g.scope, "profile games:read");
+    T_EQ_STR(g.user_id, c.user_id);
+    T_EQ_STR(g.session_id, "");
+    T_EQ_INT(g.created_at, t0);
+    T_EQ_INT(g.valid_until, t0 + 60000);
+    T_EQ_INT(g.expires_at, t0 + 660000);
+    T_CHECK(!g.used);
+    // Every later take sees it used, with the rest unchanged, even past valid_until (a replay is seen).
+    for (int i = 1; i <= 3; i++) {
+        T_EQ_INT(OCODE(&c, t0 + 70000 + i, &g), CB_OK);
+        T_CHECK(g.used);
+        T_EQ_STR(g.user_id, c.user_id);
+        T_EQ_INT(g.valid_until, t0 + 60000);
+        T_EQ_INT(g.expires_at, t0 + 660000);
+    }
+    // Bind sets the session on the row (a taken one too), and the next take carries it.
+    cb_uuid sess;
+    new_id(sess);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_bind, c.code_hash, sess), CB_OK);
+    T_EQ_INT(OCODE(&c, t0 + 80000, &g), CB_OK);
+    T_EQ_STR(g.session_id, sess);
+    T_CHECK(g.used);
+    // Past its retention the row is gone, and presenting it again does not bring it back.
+    T_EQ_INT(OCODE(&c, t0 + 660000 - 1, &g), CB_OK);
+    T_EQ_INT(OCODE(&c, t0 + 660000, &g), CB_E_NOT_FOUND);
+    T_EQ_STR(g.code_hash, "");
+    T_EQ_INT(OCODE(&c, t0 + 660001, &g), CB_E_NOT_FOUND);
+    T_EQ_INT(OCODE(&c, t0 + 100, &g), CB_OK);   // a take past the end deleted nothing
+    // An unused code past its retention is not found either, and the take does not use it up.
+    cb_oauth_code_row e;
+    fill_code(&e, client, t0);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_put, &e), CB_OK);
+    T_EQ_INT(OCODE(&e, t0 + 660000, &g), CB_E_NOT_FOUND);
+    T_EQ_INT(OCODE(&e, t0 + 1, &g), CB_OK);
+    T_CHECK(!g.used);   // the refused take marked nothing
+    // A hash that is none, or not a hash at all; a bind to a code that is none.
+    char none[65];
+    new_hash(none);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_take, none, t0, &g), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_take, "00", t0, &g), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_bind, none, sess), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_take, none, t0, &g), CB_E_NOT_FOUND);   // bind made no row
+    // A hash is lowercase hex: the upper-case spelling of a stored code's hash is no code on either backend.
+    cb_oauth_code_row up;
+    fill_code(&up, client, t0);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_put, &up), CB_OK);
+    char shout[65];
+    for (int i = 0; i < 65; i++) shout[i] = (char)(up.code_hash[i] >= 'a' && up.code_hash[i] <= 'f' ? up.code_hash[i] - 32 : up.code_hash[i]);
+    T_CHECK(strcmp(shout, up.code_hash) != 0);   // the tag carries letters
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_take, shout, t0, &g), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_bind, shout, sess), CB_E_INVALID);
+    T_EQ_INT(OCODE(&up, t0, &g), CB_OK);
+    T_CHECK(!g.used);   // the refused spelling used nothing up
+    strcpy(up.code_hash, shout);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_put, &up), CB_E_INVALID);
+    new_hash(up.code_hash);
+    up.code_hash[63] = 0;   // one character short
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_put, &up), CB_E_INVALID);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_take, up.code_hash, t0, &g), CB_E_NOT_FOUND);
+    // A bound code is put with its session as given; a row that cannot be a code is refused.
+    cb_oauth_code_row b;
+    fill_code(&b, client, t0);
+    strcpy(b.session_id, sess);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_put, &b), CB_OK);
+    T_EQ_INT(OCODE(&b, t0, &g), CB_OK);
+    T_EQ_STR(g.session_id, sess);
+    cb_oauth_code_row bad;
+    fill_code(&bad, client, t0);
+    strcpy(bad.code_hash, "xyz");
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_put, &bad), CB_E_INVALID);
+    fill_code(&bad, client, t0);
+    strcpy(bad.user_id, "not-a-uuid");
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_put, &bad), CB_E_INVALID);
+    fill_code(&bad, client, t0);
+    bad.expires_at = 0;
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_put, &bad), CB_E_INVALID);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_take, bad.code_hash, t0, &g), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_code_bind, c.code_hash, "nope"), CB_E_INVALID);
+}
+
+// THE CODE'S DOUBLE TAKE: several takes of one code at once; exactly one sees it unused.
+typedef struct {
+    const char        *hash;
+    int64_t            now;
+    volatile int      *go;
+    int                rc;
+    cb_oauth_code_row  r;
+} code_taker;
+
+static void *code_take_main(void *ud) {
+    code_taker *t = ud;
+    while (!__atomic_load_n(t->go, __ATOMIC_ACQUIRE)) {}
+    t->rc = CB_STORE_CALL(S, oauth_code_take, t->hash, t->now, &t->r);
+    return NULL;
+}
+
+static void oauth_code_double_take(void) {
+    int64_t t0 = now_ms();
+    char client[CB_OAUTH_CLIENT_ID_MAX];
+    new_client_id(client);
+    int lone_wins = 0;
+    for (int round = 0; round < ROUNDS; round++) {
+        cb_oauth_code_row c;
+        fill_code(&c, client, t0);
+        T_EQ_INT(CB_STORE_CALL(S, oauth_code_put, &c), CB_OK);
+        volatile int go = 0;
+        code_taker tk[TAKERS];
+        pthread_t th[TAKERS];
+        for (int i = 0; i < TAKERS; i++) {
+            tk[i] = (code_taker){ .hash = c.code_hash, .now = t0 + 100 + i, .go = &go };
+            T_EQ_INT(pthread_create(&th[i], NULL, code_take_main, &tk[i]), 0);
+        }
+        __atomic_store_n(&go, 1, __ATOMIC_RELEASE);
+        for (int i = 0; i < TAKERS; i++) pthread_join(th[i], NULL);
+        int fresh = 0;
+        for (int i = 0; i < TAKERS; i++) {
+            T_EQ_INT(tk[i].rc, CB_OK);
+            T_EQ_STR(tk[i].r.user_id, c.user_id);
+            fresh += !tk[i].r.used;
+        }
+        lone_wins += fresh == 1;
+        T_EQ_INT(fresh, 1);
+    }
+    T_EQ_INT(lone_wins, ROUNDS);
+}
+
+static void oauth_grant_rows(void) {
+    int64_t t0 = now_ms();
+    cb_oauth_grant_row r, g;
+    memset(&r, 0, sizeof r);
+    new_id(r.session_id);
+    new_client_id(r.client_id);
+    strcpy(r.resource, "https://api.example/mcp");
+    strcpy(r.scope, "profile");
+    r.created_at = t0;
+    r.expires_at = t0 + 3600000;
+    T_EQ_INT(CB_STORE_CALL(S, oauth_grant_put, &r), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_grant_get, r.session_id, t0, &g), CB_OK);
+    T_EQ_STR(g.session_id, r.session_id);
+    T_EQ_STR(g.client_id, r.client_id);
+    T_EQ_STR(g.resource, "https://api.example/mcp");
+    T_EQ_STR(g.scope, "profile");
+    T_EQ_INT(g.created_at, t0);
+    T_EQ_INT(g.expires_at, t0 + 3600000);
+    // Put replaces.
+    strcpy(r.scope, "profile games:read");
+    r.expires_at = t0 + 7200000;
+    T_EQ_INT(CB_STORE_CALL(S, oauth_grant_put, &r), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_grant_get, r.session_id, t0, &g), CB_OK);
+    T_EQ_STR(g.scope, "profile games:read");
+    T_EQ_INT(g.expires_at, t0 + 7200000);
+    // Past the session's end it is gone (at expires_at itself too).
+    T_EQ_INT(CB_STORE_CALL(S, oauth_grant_get, r.session_id, t0 + 7200000 - 1, &g), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_grant_get, r.session_id, t0 + 7200000, &g), CB_E_NOT_FOUND);
+    T_EQ_STR(g.client_id, "");
+    // A session that has none, and one that is no id.
+    cb_uuid other;
+    new_id(other);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_grant_get, other, t0, &g), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(S, oauth_grant_get, "nope", t0, &g), CB_E_NOT_FOUND);
+    cb_oauth_grant_row bad = r;
+    strcpy(bad.session_id, "nope");
+    T_EQ_INT(CB_STORE_CALL(S, oauth_grant_put, &bad), CB_E_INVALID);
+    bad = r;
+    bad.expires_at = 0;
+    T_EQ_INT(CB_STORE_CALL(S, oauth_grant_put, &bad), CB_E_INVALID);
+}
+
 static void ready_answers(void) { T_EQ_INT(S->ops->ready ? S->ops->ready(S) : CB_E_NOTIMPL, CB_OK); }   // GET /ready's call
 
 int ca_auth_run(const cs_backend *b, int *checks) {
@@ -480,6 +782,10 @@ int ca_auth_run(const cs_backend *b, int *checks) {
         T_RUN(import_rules);
         T_RUN(users_list_newest_first);
         T_RUN(signin_fails_clear);
+        T_RUN(oauth_client_rows);
+        T_RUN(oauth_code_rows);
+        T_RUN(oauth_code_double_take);
+        T_RUN(oauth_grant_rows);
         T_RUN(ready_answers);
         cb_store_close(S);
         S = NULL;
