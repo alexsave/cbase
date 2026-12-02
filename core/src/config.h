@@ -229,6 +229,11 @@ int cb_config_check_secrets(const cb_config *cfg, bool lambda, char *err, size_t
 // URL that is given still may not name the wildcard address, and the CPU knob's rule is unchanged.
 int cb_config_check_serve(const cb_config *cfg, bool storeless, char *err, size_t cap);
 
+// The rule for an OAuth issuer outside dev mode (the MCP spec wants every authorization server endpoint on HTTPS):
+// `https://` in lowercase, then a non-empty host with an optional :port, and nothing after it (no userinfo,
+// path, trailing slash, query or fragment). The one place the rule lives; boot applies it when the app sets oauth_server.
+bool cb_config_issuer_url_ok(const char *url);
+
 // A timer of the platform's own (a schedule's period under serve) as this
 // process runs it: divided by CBASE_CLOCK_SPEEDUP, rounded up so never 0.
 int64_t cb_config_scaled_ms(const cb_config *cfg, int64_t ms);

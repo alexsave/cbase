@@ -207,7 +207,8 @@ Every shell command below was run against that example on a laptop, with `127.0.
 
 The machine needs a public hostname that resolves to it, and ports 80 and 443 open to the internet (the proxy gets its certificate over them).
 `CBASE_PUBLIC_URL` is that name written the way a person types it into Claude, minus the path: `https://mcp.example.com`.
-It is the OAuth issuer, every URL in the metadata is built from it, and a client compares it with the URL it was given, so it must be `https`, spell the host exactly as the connector's URL does, and be the origin alone (a trailing slash is dropped).
+It is the OAuth issuer, every URL in the metadata is built from it, and a client compares it with the URL it was given, so it must be `https`, spell the host exactly as the connector's URL does, and be the origin alone.
+Outside dev mode boot enforces this: it refuses to serve, with a sentence, unless the value is `https://` in lowercase and a host with an optional port, with no userinfo, path, trailing slash, query or fragment.
 `CBASE_LISTEN=127.0.0.1:8642` keeps serve on loopback, where only the proxy reaches it.
 
 ### TLS in front
