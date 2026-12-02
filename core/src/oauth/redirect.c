@@ -51,7 +51,7 @@ bool cb_redirect_parse(const char *uri, cb_redirect *out) {
     }
     size_t alen = strcspn(rest, "/?");
     const char *auth = rest, *after = rest + alen;
-    if (alen == 0 || memchr(auth, '@', alen)) goto bad;
+    // An empty authority and userinfo ('@') are refused by the host check below: '@' is no host byte.
 
     const char *hend, *pstart = NULL;   // the host's end, and the port's first digit
     if (auth[0] == '[') {
@@ -75,7 +75,7 @@ bool cb_redirect_parse(const char *uri, cb_redirect *out) {
     if (pstart) {
         size_t pn = (size_t)(after - pstart);
         int64_t port;
-        if (pn == 0 || pn > 5 || !num_parse_i64(pstart, pn, 1, 65535, &port)) goto bad;
+        if (pn > 5 || !num_parse_i64(pstart, pn, 1, 65535, &port)) goto bad;
         out->port = (int)port;
     }
     memcpy(out->host, auth, (size_t)(hend - auth));

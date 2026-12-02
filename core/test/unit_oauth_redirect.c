@@ -62,6 +62,7 @@ static void parse_takes(void) {
     takes("https://claude.ai/api/mcp/auth_callback");
     takes("https://a.example:443/x");
     takes("https://a.example:1/x");
+    takes("https://a.example:00080/x");
     takes("http://127.0.0.1:12345/callback");
     takes("http://localhost/");
     takes("http://[::1]/cb");
@@ -133,6 +134,8 @@ static void parse_refuses(void) {
     refuses("https://[::1/x");                            // IPv6 literal shapes
     refuses("https://[]/x");
     refuses("https://[::1]x/x");
+    refuses("https://[::1]x80/x");
+    refuses("https://a.example:000080/x");                // plain digits, five at most
     refuses("https://[::1]:/x");
     refuses("https://[zz]/x");
     refuses("https://[::1%25eth0]/x");
@@ -198,6 +201,7 @@ static void registerable_refuses(void) {
     T_CHECK(!reg("https://127.0.0.1/x"));
     T_CHECK(!reg("http://claude.ai/api/mcp/auth_callback"));
     // the https entries
+    T_CHECK(!reg("https://claude.ai/API/mcp/auth_callback"));                // paths are case-sensitive
     T_CHECK(!reg("https://claude.ai/api/mcp/auth_callback2"));
     T_CHECK(!reg("https://claude.ai/api/mcp/auth_callbackX/x"));
     T_CHECK(!reg("https://claude.ai/api/mcp/auth_callbac"));
@@ -259,6 +263,10 @@ static void registerable_entries(void) {
     entry[255] = 'p';
     entry[256] = 0;
     T_CHECK(!cb_redirect_registerable("https://a.example/x", entry));
+    char list[900];
+    memset(list, 'q', 600);
+    memcpy(list + 600, ",https://a.example/x", 21);
+    T_CHECK(cb_redirect_registerable("https://a.example/x", list));         // a 600-byte entry is skipped, not read
 }
 
 static void equal_exact(void) {
