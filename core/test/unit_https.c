@@ -85,6 +85,23 @@ static void chunked_body(void) {
     const char *bad2 = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nabX\r\n0\r\n\r\n";
     T_EQ_INT(parse(bad1, strlen(bad1), false, false, &r, &ka), CB_E_IO);
     T_EQ_INT(parse(bad2, strlen(bad2), false, false, &r, &ka), CB_E_IO);
+    // A trailer section that never ends is refused, not waited on (https.c HEAD_MAX): 200 KB of
+    // trailer lines with no blank line is an error even before EOF; a short trailer without its
+    // blank line is still "not yet".
+    size_t cap = 200 * 1024;
+    char *hostile = malloc(cap + 128);
+    size_t n = (size_t)snprintf(hostile, 128, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n");
+    size_t pre = n;
+    while (n + 6 <= cap) {
+        memcpy(hostile + n, "X: y\r\n", 6);
+        n += 6;
+    }
+    T_EQ_INT(parse(hostile, n, false, false, &r, &ka), CB_E_IO);
+    T_EQ_INT(parse(hostile, pre + 12, false, false, &r, &ka), 0);
+    // One endless line with no CRLF at all is bounded the same way.
+    memset(hostile + pre, 'X', cap - pre);
+    T_EQ_INT(parse(hostile, cap, false, false, &r, &ka), CB_E_IO);
+    free(hostile);
     cb_https_response_free(&r);
 }
 
