@@ -115,6 +115,7 @@ struct cb_server {
     bool draining;
     int64_t drain_deadline;
     uint64_t sweep_timer;
+    int64_t last_sweep;          // loop ms of the previous sweep, 0 before the first
     conn *parked;                // requests waiting on a key (cb_server_wake)
     // Read and write buffers an idle connection gave back (loop thread only), for the next one
     // that reads or writes: an idle connection still owns no buffer, and a request or a push does
@@ -153,6 +154,7 @@ static void buf_take(conn *c, cb_buf *b) {
 }
 static void conn_io(cb_loop *l, int fd, int ev, void *ud);
 static void sweep(cb_loop *l, void *ud);
+#define SWEEP_MS 1000   // the sweep timer's period
 
 void cb_server_opts_default(cb_server_opts *o) {
     o->max_body = CB_HTTP_DEFAULT_BODY;
@@ -1013,7 +1015,7 @@ static void on_accept(cb_loop *l, int lfd, int ev, void *ud) {
         s->all = c;
         s->n++;
         atomic_fetch_add_explicit(&s->ctx->stats.http_conns, 1, memory_order_relaxed);
-        if (!s->sweep_timer) s->sweep_timer = cb_loop_timer(l, 1000, sweep, s);   // the first connection: sweeps again
+        if (!s->sweep_timer) s->sweep_timer = cb_loop_timer(l, SWEEP_MS, sweep, s);   // the first connection: sweeps again
     }
 }
 
@@ -1049,6 +1051,12 @@ static void sweep(cb_loop *l, void *ud) {
         next = c->park_next;
         if (now >= c->park_deadline) wake_conn(s, c, now);
     }
+    // NEVER A STALL CLOSE ON A LATE SWEEP (the same rule as NEVER A CLOSE BEFORE A PING below): a
+    // sweep that came late (the loop was held up well past its 1 s) has not had a pass of I/O in
+    // that time, so a peer that was reading looks stalled. It restarts every owing connection's
+    // clock instead, and a peer that is really not reading is closed stall_ms later.
+    const bool late = s->last_sweep && now - s->last_sweep > 2 * SWEEP_MS && !s->draining;
+    s->last_sweep = now;
     for (conn *c = s->all, *next; c; c = next) {
         next = c->next;
         if (c->dead) continue;
@@ -1060,7 +1068,7 @@ static void sweep(cb_loop *l, void *ud) {
         // below waits for nothing owed). A connection that owes nothing keeps its clock at now, so
         // the clock starts when the debt does (to a sweep of it); a handler running (C_BUSY) owes
         // nothing yet, and its time does not count.
-        if (!(c->out.len || c->wbuf.len || c->sending || c->file_fd >= 0) || c->state == C_BUSY) {
+        if (!(c->out.len || c->wbuf.len || c->sending || c->file_fd >= 0) || c->state == C_BUSY || late) {
             c->last_sent = now;
         } else if (now - c->last_sent > s->o.stall_ms) {
             CB_WARN("net", "conn %llu: the peer has read nothing for %lld ms and %zu bytes are owed: closing it",
@@ -1102,7 +1110,7 @@ static void sweep(cb_loop *l, void *ud) {
         s->sweep_timer = cb_loop_timer(l, 50, sweep, s);
         return;
     }
-    s->sweep_timer = s->all ? cb_loop_timer(l, 1000, sweep, s) : 0;
+    s->sweep_timer = s->all ? cb_loop_timer(l, SWEEP_MS, sweep, s) : 0;
 }
 
 cb_server *cb_server_new(cb_ctx *ctx, const cb_server_opts *opts) {
