@@ -17,4 +17,11 @@ int auth_fakestore_session_rows(cb_store *s);
 void auth_fakestore_token_expires(cb_store *s, const char *session_id, int64_t *min_out, int64_t *max_out);
 int auth_fakestore_session_tokens(cb_store *s, const char *session_id, int *revoked);
 
+// The OAuth rows (store.h cb_oauth_client_row, cb_oauth_grant_row; the code rows are not kept):
+// a session's grant row dropped (the missing-grant case), the refresh_take calls so far (a refusal that
+// reads no row leaves it unchanged), and the clients stored.
+void auth_fakestore_drop_grant(cb_store *s, const char *session_id);
+int auth_fakestore_takes(cb_store *s);
+int auth_fakestore_clients(cb_store *s);
+
 #endif
