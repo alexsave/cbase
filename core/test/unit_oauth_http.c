@@ -580,6 +580,24 @@ static void register_limit_defaults(void) {
     T_EQ_INT(cb_limit_rules[CB_LIMIT_REGISTER_IP].burst, 20);                 // CBASE_OAUTH_REGISTER_BURST's default
     T_EQ_INT(cb_limit_rules[CB_LIMIT_REGISTER_IP].window_ms, 3600 * 1000LL);  // an hour
     T_CHECK(CB_LIMIT_REGISTER_IP < CB_LIMIT_KINDS);
+    // The two the endpoints take (appended after it, so the settable kinds stay the first ones): numbers and names.
+    T_EQ_INT(cb_limit_rules[CB_LIMIT_AUTHORIZE_IP].burst, 20);
+    T_EQ_INT(cb_limit_rules[CB_LIMIT_AUTHORIZE_IP].window_ms, 5 * 60 * 1000LL);
+    T_EQ_INT(cb_limit_rules[CB_LIMIT_TOKEN_IP].burst, 120);
+    T_EQ_INT(cb_limit_rules[CB_LIMIT_TOKEN_IP].window_ms, 5 * 60 * 1000LL);
+    T_CHECK(CB_LIMIT_TOKEN_IP == CB_LIMIT_KINDS - 1 && CB_LIMIT_AUTHORIZE_IP == CB_LIMIT_KINDS - 2);
+    T_CHECK(cb_limit_rules[CB_LIMIT_AUTHORIZE_IP].name && cb_limit_rules[CB_LIMIT_TOKEN_IP].name);
+    // One address spends its own bucket only: 20 logins, the 21st refused; the token bucket is another key space.
+    cb_limits_reset();
+    for (int i = 0; i < 20; i++) T_CHECK(cb_limit_take(CB_LIMIT_AUTHORIZE_IP, "198.51.100.7", 1000, NULL));
+    int retry = 0;
+    T_CHECK(!cb_limit_take(CB_LIMIT_AUTHORIZE_IP, "198.51.100.7", 1000, &retry));
+    T_CHECK(retry >= 1);
+    T_CHECK(cb_limit_take(CB_LIMIT_TOKEN_IP, "198.51.100.7", 1000, NULL));
+    T_CHECK(cb_limit_take(CB_LIMIT_AUTHORIZE_IP, "198.51.100.8", 1000, NULL));
+    for (int i = 0; i < 119; i++) T_CHECK(cb_limit_take(CB_LIMIT_TOKEN_IP, "198.51.100.7", 1000, NULL));
+    T_CHECK(!cb_limit_take(CB_LIMIT_TOKEN_IP, "198.51.100.7", 1000, NULL));
+    cb_limits_reset();
 }
 
 static int g_fail_rc;
