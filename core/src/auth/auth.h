@@ -20,6 +20,10 @@ typedef struct {
     char    email[CB_EMAIL_MAX + 1];
     char    username[CB_USERNAME_MAX + 1];
     cb_uuid session_id;
+    // The OAuth token's audience and scope (jwt.h), "" for a first-party user (every user the
+    // first-party entries below return, and a socket's).
+    char    aud[CB_JWT_AUD_MAX + 1];
+    char    scope[CB_JWT_SCOPE_MAX + 1];
     int64_t expires_at;   // the token's exp, seconds since the epoch (cb_auth_verify_token; 0 otherwise)
 } cb_user;
 
@@ -86,8 +90,18 @@ void cb_auth_free(cb_auth *a);
 // account is CB_E_AUTH at once, not at its expiry. Under cb_auth_hold_sessions
 // a session already found live reads nothing. Without a store only the
 // signature and expiry are checked.
+//
+// THE AUDIENCE RULE (one owner, auth.c verify_as): these two are the FIRST-PARTY entries, and every
+// route of this server that takes a token uses them. They refuse (CB_E_AUTH) a token whose audience
+// is not empty, so an OAuth token (jwt.h version 2) is never a first-party session. The OAuth entries
+// below do exactly the same checks (signature, expiry, session live, account exists) and take only
+// a token with an audience; they fill out->aud and out->scope. Whether that audience is the right
+// resource is the caller's (oauth.h).
 int cb_auth_verify_bearer(cb_auth *a, const cb_http_req *req, cb_user *out);
 int cb_auth_verify_token(cb_auth *a, const char *jwt, cb_user *out);
+// A socket's request (http.h auth_user) is a first-party user, so the OAuth entry refuses it.
+int cb_auth_verify_oauth_bearer(cb_auth *a, const cb_http_req *req, cb_user *out);
+int cb_auth_verify_oauth_token(cb_auth *a, const char *jwt, cb_user *out);
 // Does the session (and account) of a verified user still stand? CB_OK, CB_E_AUTH
 // (ended, revoked, past its end, or the account is gone), or the store's failure.
 int cb_auth_session_live(cb_auth *a, const cb_user *u);
