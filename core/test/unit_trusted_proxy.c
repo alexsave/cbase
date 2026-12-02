@@ -49,7 +49,7 @@ static void the_list_takes(void) {
     T_EQ_INT(parsed("10.0.0.0/8,10.0.0.0/8").n, 2);    // a repeat is harmless
     char sixteen[200] = "";
     for (int i = 0; i < CB_PROXY_MAX; i++) {
-        char one[16];
+        char one[32];
         snprintf(one, sizeof one, "%s10.0.0.%d", i ? "," : "", i);
         strcat(sixteen, one);
     }
