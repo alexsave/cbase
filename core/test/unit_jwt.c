@@ -200,7 +200,7 @@ static void refusals(void) {
 }
 
 // A version 1 token minted by the code before version 2 existed (sample() claims, SECRET): the
-// first-party clients (foolish, amgi) hold tokens like it, and it must verify to the same claims
+// first-party clients hold tokens like it, and it must verify to the same claims
 // with an empty aud and scope, and mint back byte for byte.
 #define RECORDED_V1 "AQ-PrVvZy0afoWVwhncolQ58nmZ5dCVA3pRL4H_B-QrnAAAAAGtJ0gAAAAAAa0ngEB5hYmNkZWYwMTIzNDU2Nzg5QGZvb2xpc2guY2FyZHMLQU5OQSAiUSIgw4XVIuhwW-VYtAmkK--bZYaEA2aTX2nhX7J-kLVqLjZkqQ"
 static void recorded_v1_token_verifies(void) {

@@ -3,7 +3,7 @@
 // payload  = version u8 | sub 16 bytes | session_id 16 bytes | iat i64 BE |
 //            exp i64 BE | email_len u8 | email | username_len u8 | username
 //            [ | aud_len u8 | aud | scope_len u8 | scope ]       (version 2 only)
-// Version 1 is the first-party token (foolish, amgi: it ends with the username).
+// Version 1 is the first-party token (every shipped client holds one: it ends with the username).
 // Version 2 is the OAuth token: the v1 payload, then the audience (the resource the
 // token is for, never empty) and the scope (space separated, may be empty), under
 // the same MAC. A v1 token has an empty aud and scope in its claims, so "empty aud"
