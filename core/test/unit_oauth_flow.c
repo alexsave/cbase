@@ -18,6 +18,7 @@
 #include "net/router.h"
 #include "oauth/oauth.h"
 #include "oauth/oauth_http.h"
+#include "oauth/oauth_pages.h"
 #include "oauth/pkce.h"
 #include "rate_limits.h"
 #include "util/clock.h"
@@ -478,12 +479,17 @@ static bool body_has(const char *s) { return strstr(g_a.body, s) != NULL; }
 // ---- the exact headers --------------------------------------------------------------------------------
 
 #define CSP "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+// The login and consent pages: their POST can end in the redirect to the client, which a browser holds to
+// form-action too, so they name the request's redirect URI there.
+#define CSP_TO "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' " REDIRECT "; frame-ancestors 'none'; base-uri 'none'"
 
-// Every header a page of this endpoint carries, exactly, and no cache of it anywhere.
+// Every header a page of this endpoint carries, exactly, and no cache of it anywhere. A page with the sign-in's
+// forms (a step or a decision to post) carries CSP_TO, every other answer CSP.
 static void check_page_headers(void) {
     T_CHECK(has_header("Cache-Control", "no-store"));
     T_CHECK(has_header("Pragma", "no-cache"));
-    T_CHECK(has_header("Content-Security-Policy", CSP));
+    const bool forms = strstr(g_a.body, "name=\"step\"") || strstr(g_a.body, "name=\"decision\"");
+    T_CHECK(has_header("Content-Security-Policy", forms ? CSP_TO : CSP));
     T_CHECK(has_header("X-Frame-Options", "DENY"));
     T_CHECK(has_header("Referrer-Policy", "no-referrer"));
     T_CHECK(has_header("X-Content-Type-Options", "nosniff"));
@@ -1355,6 +1361,35 @@ static void revoke_rules(void) {
 }
 
 // The pages escape what they are given, and carry exactly the same headers every time.
+// The policy of a page whose form can end in the redirect to the client: 'self' and that exact URI as a CSP source
+// (a loopback port changes per request, RFC 8252), its query left out, CSP's separators and anything else outside
+// a path's characters percent-encoded; a URI that is not a redirect URI adds nothing.
+static void form_action_names_the_redirect_uri(void) {
+    static const struct { const char *uri, *source; bool ok; } CASES[] = {
+        { "http://127.0.0.1:57002/callback", " http://127.0.0.1:57002/callback", true },
+        { "http://localhost:57002/callback?x=1", " http://localhost:57002/callback", true },
+        { "https://claude.ai/api/mcp/auth_callback", " https://claude.ai/api/mcp/auth_callback", true },
+        { "http://[::1]:8080/cb", " http://[::1]:8080/cb", true },
+        { "https://app.example/a;b,c", " https://app.example/a%3Bb%2Cc", true },
+        { "https://app.example/a%20b", " https://app.example/a%20b", true },
+        { "https://app.example", " https://app.example", true },
+        { "javascript:alert(1)", "", false },
+        { "https://app.example/x'; script-src *", "", false },
+        { "", "", false },
+        { NULL, "", false },
+    };
+    for (size_t i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
+        cb_buf b;
+        cb_buf_init(&b);
+        T_EQ_INT(cb_page_csp_for(&b, CASES[i].uri), CASES[i].ok);
+        char want[512];
+        snprintf(want, sizeof want, "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'%s; frame-ancestors 'none'; base-uri 'none'",
+                 CASES[i].source);
+        T_EQ_STR(cb_buf_cstr(&b), want);
+        cb_buf_free(&b);
+    }
+}
+
 static void pages_escape_and_carry_headers(void) {
     setup();
     flow fl;
@@ -1475,6 +1510,7 @@ int main(void) {
     T_RUN(client_authentication);
     T_RUN(revoke_rules);
     T_RUN(pages_escape_and_carry_headers);
+    T_RUN(form_action_names_the_redirect_uri);
     T_RUN(consent_page_notes);
     T_RUN(logs_hold_no_secrets);
     T_RUN(every_token_answer_is_no_store);

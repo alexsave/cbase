@@ -118,7 +118,7 @@ check: storeless-smoke
 # gates run the source gates over its own files.
 .PHONY: mcp-todo-smoke
 mcp-todo-smoke:
-	$(MAKE) -C example/mcp_todo smoke gates
+	$(MAKE) -C example/mcp_todo smoke gates oauth-browser
 check: mcp-todo-smoke
 
 # THE SERVE TEST (tools/serve_test.sh): `make -C example serve` as a person runs it, each case a

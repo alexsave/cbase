@@ -2483,3 +2483,11 @@ core/test/unit_https.c times_out_on_a_pooled_connection: the /short answer now c
 - core/src/net/https.c exchange(): the read loop's `bound(c, deadline)` removed (the read after a partial answer keeps the request's whole timeout, about 2300 ms) -> red at unit_https.c:402 `took >= 1250 && took < 2000`.
 - Both `bound` calls in exchange() removed (the pooled connection keeps its 5000 ms timeout) -> red at unit_https.c:393 and :402.
 - The `bound` before the write alone removed -> green: the read loop's call sets the same timeout before the first read (an equivalent mutant).
+
+## The pages' form-action names the redirect URI (2026-12-03: oauth-csp-form-action)
+
+core/src/oauth/oauth_pages.c cb_page_csp_for and cb_page_send_to, core/src/oauth/oauth_authorize.c render_login and render_consent; the tests are example/mcp_todo/test/oauth_browser.mjs (headless Chrome) and core/test/unit_oauth_flow.c.
+- The repro first: on main the browser test fails at `the browser never reached http://127.0.0.1:<port>/callback: Sending form data to 'http://127.0.0.1:<port>/authorize' violates the following Content Security Policy directive: "form-action 'self'"`.
+- cb_page_send_to sending CB_PAGE_CSP ('self' alone) -> the browser test red with the same line.
+- ';' and ',' taken as path bytes (not encoded) -> red at unit_oauth_flow.c `form_action_names_the_redirect_uri` `cb_buf_cstr(&b) == want`.
+- render_consent back on cb_page_send -> red at `check_page_headers` `has_header("Content-Security-Policy", forms ? CSP_TO : CSP)` in `the_whole_flow` and `pages_escape_and_carry_headers`.
