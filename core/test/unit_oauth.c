@@ -56,6 +56,99 @@ static void issuer_drops_trailing_slashes(void) {
     T_CHECK(!cb_oauth_issuer(&g_ctx, b, 19));   // 19 bytes and the NUL do not fit
 }
 
+static void issuer_path_of(const char *public_url, const char *want) {
+    char b[300];
+    setup(public_url, "/mcp");
+    T_CHECK(cb_oauth_issuer_path(&g_ctx, b, sizeof b));
+    T_EQ_STR(b, want);
+}
+
+static void issuer_path_is_what_follows_the_authority(void) {
+    issuer_path_of("https://api.example", "");
+    issuer_path_of("https://api.example/", "");
+    issuer_path_of("https://api.example:8443", "");
+    issuer_path_of("https://api.example/openloops", "/openloops");
+    issuer_path_of("https://api.example/openloops/", "/openloops");
+    issuer_path_of("https://api.example:8443/a/b", "/a/b");
+    issuer_path_of("https://[::1]:8443/a", "/a");
+    char b[300];
+    setup("", "/mcp");
+    T_CHECK(!cb_oauth_issuer_path(&g_ctx, b, sizeof b));
+    setup("https://api.example/openloops", "/mcp");
+    T_CHECK(!cb_oauth_issuer_path(&g_ctx, b, 10));   // "/openloops" and the NUL do not fit in 10
+    T_CHECK(cb_oauth_issuer_path(&g_ctx, b, 11));
+}
+
+static void endpoint_urls_are_the_issuer_and_the_path(void) {
+    char b[300];
+    static const struct { const char *public_url; const char *base; } CASES[] = {
+        { "https://api.example", "https://api.example" },
+        { "https://api.example/", "https://api.example" },
+        { "https://API.example:443/", "https://API.example:443" },   // the configuration, as given
+        { "https://api.example/openloops", "https://api.example/openloops" },
+        { "https://api.example/openloops/", "https://api.example/openloops" },
+    };
+    static const struct { cb_oauth_endpoint ep; const char *path; } EPS[] = {
+        { CB_OAUTH_EP_AUTHORIZE, "/authorize" }, { CB_OAUTH_EP_TOKEN, "/token" },
+        { CB_OAUTH_EP_REGISTER, "/register" },   { CB_OAUTH_EP_REVOKE, "/revoke" },
+    };
+    for (size_t i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
+        setup(CASES[i].public_url, "/mcp");
+        for (size_t k = 0; k < sizeof EPS / sizeof EPS[0]; k++) {
+            char want[300];
+            snprintf(want, sizeof want, "%s%s", CASES[i].base, EPS[k].path);
+            T_CHECK(cb_oauth_endpoint_url(&g_ctx, EPS[k].ep, b, sizeof b));
+            T_EQ_STR(b, want);
+        }
+    }
+    setup("https://api.example/openloops", "/mcp");
+    T_CHECK(!cb_oauth_endpoint_url(&g_ctx, CB_OAUTH_EP_AUTHORIZE, b, 39)); // 39 characters and the NUL: 39 is one short
+    T_EQ_STR(b, "");
+    T_CHECK(cb_oauth_endpoint_url(&g_ctx, CB_OAUTH_EP_AUTHORIZE, b, 40));
+    T_CHECK(!cb_oauth_endpoint_url(&g_ctx, (cb_oauth_endpoint)99, b, sizeof b));
+    setup("", "/mcp");
+    T_CHECK(!cb_oauth_endpoint_url(&g_ctx, CB_OAUTH_EP_TOKEN, b, sizeof b));
+    T_EQ_STR(b, "");
+}
+
+// With no issuer path the metadata URL is, byte for byte, what it was before issuers could carry one:
+// issuer + "/.well-known/oauth-protected-resource" + the resource path as configured.
+static void prm_url_without_an_issuer_path_is_unchanged(void) {
+    static const struct { const char *public_url, *path, *want; } SAME[] = {
+        { "https://api.example", "/mcp", "https://api.example/.well-known/oauth-protected-resource/mcp" },
+        { "https://api.example/", "/mcp", "https://api.example/.well-known/oauth-protected-resource/mcp" },
+        { "https://API.example:443///", "/api/mcp/", "https://API.example:443/.well-known/oauth-protected-resource/api/mcp/" },
+        { "http://127.0.0.1:8642", "/mcp", "http://127.0.0.1:8642/.well-known/oauth-protected-resource/mcp" },
+        { "https://[::1]:8443", "/x", "https://[::1]:8443/.well-known/oauth-protected-resource/x" },
+    };
+    char b[600], old[600], issuer[600];
+    for (size_t i = 0; i < sizeof SAME / sizeof SAME[0]; i++) {
+        setup(SAME[i].public_url, SAME[i].path);
+        T_CHECK(cb_oauth_prm_url(&g_ctx, b, sizeof b));
+        T_EQ_STR(b, SAME[i].want);
+        T_CHECK(cb_oauth_issuer(&g_ctx, issuer, sizeof issuer));
+        snprintf(old, sizeof old, "%s/.well-known/oauth-protected-resource%s", issuer, SAME[i].path);   // the old formula
+        T_EQ_STR(b, old);
+    }
+}
+
+// With one, RFC 9728 section 3.1: the well-known segment goes between the host and the path.
+static void prm_url_inserts_the_well_known_segment_after_the_authority(void) {
+    char b[600];
+    setup("https://api.example/openloops", "/mcp");
+    T_CHECK(cb_oauth_prm_url(&g_ctx, b, sizeof b));
+    T_EQ_STR(b, "https://api.example/.well-known/oauth-protected-resource/openloops/mcp");
+    setup("https://api.example:8443/a/b/", "/api/mcp");
+    T_CHECK(cb_oauth_prm_url(&g_ctx, b, sizeof b));
+    T_EQ_STR(b, "https://api.example:8443/.well-known/oauth-protected-resource/a/b/api/mcp");
+    setup("", "/mcp");
+    T_CHECK(!cb_oauth_prm_url(&g_ctx, b, sizeof b));
+    T_EQ_STR(b, "");
+    setup("https://api.example/openloops", "/mcp");
+    T_CHECK(!cb_oauth_prm_url(&g_ctx, b, 10));
+    T_EQ_STR(b, "");
+}
+
 static void canon(const char *in, const char *want) {
     char b[300];
     bool ok = cb_oauth_canonical_resource(in, b, sizeof b);
@@ -467,6 +560,10 @@ int main(void) {
     T_RUN(form_tokens_verify_only_for_what_they_were_made_for);
     T_RUN(form_tokens_use_a_derived_key);
     T_RUN(issuer_drops_trailing_slashes);
+    T_RUN(issuer_path_is_what_follows_the_authority);
+    T_RUN(endpoint_urls_are_the_issuer_and_the_path);
+    T_RUN(prm_url_without_an_issuer_path_is_unchanged);
+    T_RUN(prm_url_inserts_the_well_known_segment_after_the_authority);
     T_RUN(canonical_form);
     T_RUN(resource_is_issuer_plus_path);
     T_RUN(matches_the_canonical_form_and_its_case_variant);
