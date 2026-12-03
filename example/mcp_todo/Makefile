@@ -24,3 +24,15 @@ GATE_UNITS := unit_json_gate unit_name_gate unit_num_gate unit_random_gate unit_
 .PHONY: gates
 gates: $(addprefix build/test/,$(GATE_UNITS))
 	@for u in $(GATE_UNITS); do build/test/$$u || exit 1; done
+
+# THE SIGN-IN IN A BROWSER (test/oauth_browser.mjs): headless Chrome signs up, allows, and must reach the client's
+# loopback redirect_uri with the code, which only a browser that enforces the pages' Content-Security-Policy can
+# show. It needs Node 22 or later and Google Chrome (CHROME names one); without them it says skip.
+# OAUTH_BROWSER=1 makes a missing browser a failure.
+.PHONY: oauth-browser
+oauth-browser: build/cbase
+	@node test/oauth_browser.mjs build/cbase; rc=$$?; \
+	if [ $$rc = 2 ]; then \
+	  if [ "$(OAUTH_BROWSER)" = 1 ]; then echo "FAIL  oauth browser: OAUTH_BROWSER=1 and no Node 22 or later or no Chrome"; exit 1; fi; \
+	  echo "skip  oauth browser: it needs Node 22 or later and Google Chrome (CHROME names one)"; \
+	elif [ $$rc != 0 ]; then exit 1; fi
