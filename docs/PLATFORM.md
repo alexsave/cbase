@@ -32,6 +32,7 @@ struct cb_app {
     int  (*admin_count)(cb_ctx *, int64_t now_ms); const char *admin_count_label;
     int  (*serve_open)(cb_ctx *, char *err, size_t cap); void (*serve_close)(cb_ctx *);
     const struct cb_metric_def_s *metrics; int n_metrics;    // GET /metrics
+    const cb_app_limit *limits; int n_limits;                // its rate limits (2.13)
     const char *account_domain;                         // the domain a username's account email takes
     const char *const *cors_origins;  int n_cors_origins; bool cors_credentials;   // (2.1)
     int req_workers; const char *log_level;             // serve's defaults it ships (2.10)
@@ -413,6 +414,50 @@ static const cb_app APP = {
 ```
 
 `core/test/unit_mcp.c` holds the module in process (the getters, the edge, validation, the schema byte for byte, the route), `core/fuzz/fz_mcp.c` fuzzes the edge and the getters, and `example/mcp_todo`'s smoke is the end-to-end oracle: a real `cbase serve`, the OAuth trip, then the tools.
+
+### 2.14 Rate limits the app declares
+
+A product declares its own rate limits in `cb_app.limits` and `n_limits`, the way it declares its metrics, and takes from them by index in its handlers.
+The platform owns the buckets, the clock and the 429 answer.
+The platform's own limits (`cb_limit_kind`, `core/src/rate_limits.h`) and their `CBASE_LIMIT_*` settings are unchanged.
+
+```c
+typedef struct { const char *name; int burst; int64_t window_ms; } cb_app_limit;   // cbase/app.h
+
+enum { L_WRITES, L_N };                                  // the app's enum beside its table
+static const cb_app_limit LIMITS[L_N] = { { "writes", 60, 60000 } };   // 60 a minute
+// in the cb_app: .limits = LIMITS, .n_limits = L_N
+
+static void h_write(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
+    if (!cb_app_limit_within(ctx, L_WRITES, account_id, res)) return;   // answers 429 with Retry-After
+    ...
+}
+```
+
+Each limit is a token bucket per key: `burst` takes at once, refilled evenly over `window_ms`.
+The key is the product's choice, usually an account id or a viewer address (`cb_viewer_key`).
+The app's limits are extra kinds after the platform's in the same bucket table, with the same keyed hash, memory bound and eviction.
+
+The calls are declared in `core/src/rate_limits.h` and defined in `core/src/app_limits.c`:
+
+- `cb_app_limit_take(ctx, limit, key, &retry_s)` takes one and answers false when refused, with `retry_s` the whole seconds until one is back.
+- `cb_app_limit_peek` answers the same without taking, for a limit counted on failures only.
+- `cb_app_limit_within(ctx, limit, key, res)` takes one and, when refused, writes the 429 (`cb_refuse_limited`, `core/src/net/refuse.c`: the one owner of that answer, with `Retry-After` and the refusal body of `CBW_WHY_BUSY`) and answers false.
+
+An empty or NULL key is not limited, as for the platform's kinds.
+An index outside the table is a programming error: it is logged once and refused (false), never allowed and never a crash.
+The limits are per process, as the platform's are (`core/src/rate_limits.h` says what that means on each provider), so a caller spread over several processes gets each one's allowance.
+The clock is the auth clock (`cb_auth_now`), which a test sets.
+
+Boot refuses a table with a message that names the entry when:
+
+- a name is empty, longer than 32 characters, has a character outside `a-z`, `0-9` and `_`, or is used by an earlier entry;
+- a burst is below 1;
+- a window is outside 1000 to 86400000 ms;
+- the table has more than `CB_APP_LIMITS_MAX` (16) entries.
+
+No setting overrides an app's numbers: they are the product's own.
+`core/test/unit_app_limits.c` holds the tests: the buckets on a test clock, the boot refusals, and an in-process route answering 429.
 
 ## Appendix: how cbase came to be
 

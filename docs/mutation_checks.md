@@ -2303,3 +2303,29 @@ One mutant survived and is equivalent: `num_format_f64`'s `v != v` and range gua
 - num_parse.h: num_format_f64 cuts a number to the buffer instead of refusing -> `round_trip` `!num_format_f64(0.30000000000000004, small, sizeof small)`.
 - unit_num_gate.c: core_json.c a float home again (FLOAT_HOME) -> `the_scanner_sees_each_kind` planted("core/src/core_json.c", strtod) == 1.
 - unit_num_gate.c: strtod_l, strtof_l, strtold_l left off the list -> `the_scanner_sees_each_kind` planted("core/src/core_json.c", strtod_l) == 1.
+## App-declared rate limits
+
+All in core/src/rate_limits.c unless named (app_limits.c holds the three calls a handler makes); the tests are core/test/unit_app_limits.c.
+
+- rate_limits.c: every app kind read the first entry's rule -> `keys_and_limits_are_independent` `!cb_app_limit_take(NULL, L_READS, "alice", &retry)` (the second limit's burst of 2).
+- rate_limits.c: an index past the table allowed through -> `index_out_of_range_is_refused` `!cb_app_limit_take(NULL, L_N, "alice", &retry)`.
+- rate_limits.c: an index past the table answers true -> `index_out_of_range_is_refused` `!cb_app_limit_take(NULL, L_N, "alice", &retry)` and `retry == 1`.
+- rate_limits.c: an app limit taken under a platform kind's hash and rule -> `burst_then_refused_then_refilled` `retry == 21` (the platform kind's window gives another retry).
+- app_limits.c: `cb_app_limit_peek` takes -> `peek_takes_nothing` `cb_app_limit_peek(NULL, L_READS, "alice", &retry)`.
+- app_limits.c: an empty key refused by the app calls -> `empty_key_is_not_limited` `cb_app_limit_take(NULL, L_WRITES, "", &retry)`.
+- app_limits.c: `cb_app_limit_within` does not write the 429 -> `a_route_answers_429_once_exhausted` `post(&ctx, "alice", ra, sizeof ra) == 429`.
+- app_limits.c: `cb_app_limit_within` writes Retry-After 0 -> `a_route_answers_429_once_exhausted` `ra == "21"`.
+- rate_limits.c: the platform's `cb_limit_take` lets a kind past the platform's reach the app table -> `app_kinds_are_independent_of_platform_kinds` `cb_limit_take((cb_limit_kind)(CB_LIMIT_KINDS + L_WRITES), ...)`.
+- rate_limits.c: an empty name accepted -> `boot_refuses_each_invalid_table` `boot_with(...) == CB_E_INVALID` (the empty and NULL names).
+- rate_limits.c: the 32-character name limit dropped, and moved to 33 -> `boot_refuses_each_invalid_table` `boot_with(...) == CB_E_INVALID` (the 33-character name).
+- rate_limits.c: `-` allowed in a name -> `boot_refuses_each_invalid_table` `boot_with(...) == CB_E_INVALID` ("has-dash").
+- rate_limits.c: upper case allowed in a name -> `boot_refuses_each_invalid_table` `boot_with(...) == CB_E_INVALID` ("Upper").
+- rate_limits.c: the duplicate-name check dropped -> `boot_refuses_each_invalid_table` `boot_with(...) == CB_E_INVALID` (the "dup" pair).
+- rate_limits.c: a burst of 0 accepted -> `boot_refuses_each_invalid_table` `boot_with(...) == CB_E_INVALID` (burst 0).
+- rate_limits.c: a window below 1000 ms accepted -> `boot_refuses_each_invalid_table` `boot_with(...) == CB_E_INVALID` (window 999).
+- rate_limits.c: a window above 86400000 ms accepted -> `boot_refuses_each_invalid_table` `boot_with(...) == CB_E_INVALID` (window 86400001).
+- rate_limits.c: the table installed with no entries -> `burst_then_refused_then_refilled` `cb_app_limit_take(NULL, L_WRITES, "alice", &retry)` (every index out of range).
+- rate_limits.c: the 16-entry maximum moved to 17 -> `boot_refuses_each_invalid_table` aborts (the copy overruns the table, SIGABRT) before `strstr(err, "at most 16")`.
+- rate_limits.c: a NULL table with entries accepted -> `boot_refuses_each_invalid_table` aborts (SIGSEGV on the copy) at `boot_with(NULL, 1, ...)`.
+- boot.c: the call that checks and installs the table dropped -> `boot_refuses_each_invalid_table` `boot_with(...) == CB_E_INVALID`, and `a_route_answers_429_once_exhausted` `post(...) == 200`.
+- boot.c: the table's refusal ignored (boot goes on) -> `boot_refuses_each_invalid_table` `boot_with(...) == CB_E_INVALID`.
