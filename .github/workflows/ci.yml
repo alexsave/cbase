@@ -100,6 +100,9 @@ jobs:
   # as on Linux and in production; Apple's system one has its own page cache, cbase.mk).
   check_macos:
     name: make check (macos-latest)
+    # Suspended on PRs and pushes until the end of the batch (Alex, 2026-12-03): GitHub's macOS runners
+    # are scarce, and a merge is gated on Linux CI plus a local Mac check. Run it by hand (workflow_dispatch).
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -122,6 +125,9 @@ jobs:
   # branch went past the 30-minute limit. Their own job, with room to grow, until they are made faster.
   tool_macos:
     name: deploy tool tests (macos-latest)
+    # Suspended on PRs and pushes until the end of the batch (Alex, 2026-12-03): GitHub's macOS runners
+    # are scarce, and a merge is gated on Linux CI plus a local Mac check. Run it by hand (workflow_dispatch).
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
