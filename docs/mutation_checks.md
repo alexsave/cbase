@@ -2329,6 +2329,7 @@ All in core/src/rate_limits.c unless named (app_limits.c holds the three calls a
 - rate_limits.c: a NULL table with entries accepted -> `boot_refuses_each_invalid_table` aborts (SIGSEGV on the copy) at `boot_with(NULL, 1, ...)`.
 - boot.c: the call that checks and installs the table dropped -> `boot_refuses_each_invalid_table` `boot_with(...) == CB_E_INVALID`, and `a_route_answers_429_once_exhausted` `post(...) == 200`.
 - boot.c: the table's refusal ignored (boot goes on) -> `boot_refuses_each_invalid_table` `boot_with(...) == CB_E_INVALID`.
+
 ## lib/tz: every zone's history compiled in (APP_TZ_HISTORY, 2026-12-03)
 
 Each was run on the test named, restored by editing back, and the file touched a second later, because make compares whole seconds.
