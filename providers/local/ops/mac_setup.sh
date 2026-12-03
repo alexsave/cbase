@@ -238,7 +238,7 @@
     {
         printf '%s\n' "$USER_HOME/Library/Logs/cbase-mac-claude.log" "$USER_HOME/Library/Logs/cbase-mac-caddy.log" \
             /var/log/cbase-mac-ssh.log
-        grep '^/var/log/cbase-mac/' "$CONF_DIR/capped-logs" 2>/dev/null
+        grep '^/var/log/cbase-mac/' "$CONF_DIR/capped-logs" 2>/dev/null || true
     } > "$CAPPED_NEW"
     install -m 644 "$CAPPED_NEW" "$CONF_DIR/capped-logs"
     rm -f "$CAPPED_NEW"
