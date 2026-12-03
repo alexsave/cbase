@@ -1337,7 +1337,11 @@ void cb_mcp_fail(cb_mcp_result *r, const char *msg) {
 
 void cb_mcp_bad_args(cb_mcp_result *r, const char *msg) {
     if (r->bad_args) return;   // the first one says it
-    r->bad_args = strdup(msg && msg[0] ? msg : "invalid arguments");
+    msg = msg && msg[0] ? msg : "invalid arguments";
+    // The message goes onto the wire as a JSON string, so text that is not UTF-8 is a misuse
+    // (-32603, logged) like a result's, and no refusal is kept.
+    if (!res_utf8(r, msg, strlen(msg))) return;
+    r->bad_args = strdup(msg);
     if (!r->bad_args) r->oom = true;
 }
 

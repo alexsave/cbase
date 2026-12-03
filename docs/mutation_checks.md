@@ -2268,6 +2268,7 @@ One mutant survived and is equivalent: `mcp_integral`'s scan for `.`, `e` and `E
 - err.c: CB_E_NULL has no name -> `boot_runs_the_check` cb_strerror(CB_E_NULL) == "CB_E_NULL".
 - routes.c: the MCP route never registered -> `validation_holds_the_table` refusal_of("{}") == "argument text: is required" (and every route test).
 - example/mcp_todo/src/mcp_todo_app.c: add_todo's text max_len 5 instead of 500 -> `smoke_mcp_todo` (8) call_tool(add_todo, "buy milk") == 200 && out == "added".
+- core_json.c: `cb_mcp_bad_args` keeps a message that is not UTF-8 (the check dropped) -> `what_the_function_answers` body_is (-32603 "internal error" for the message "bad \xff byte") and the logged "its result could not be written".
 
 ## Floating-point parsing (2026-12-03: num_parse_f64 and num_format_f64, lib/num_parse.h)
 
