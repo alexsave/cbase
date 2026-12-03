@@ -160,7 +160,7 @@ Then the address's login bucket (20 per 5 minutes) and the step:
 | `step` | What it does | Answers |
 |---|---|---|
 | `login` | Checks the login `csrf`, takes the sign-in buckets, checks the password | `200` consent page; `401` login page "Wrong username or password"; `429` "Too many attempts, try again later" with `Retry-After`; `403` page "Please try again" for a bad or expired `csrf` |
-| `signup` (only with `CBASE_OAUTH_ALLOW_SIGNUP=1`) | Makes the account, then the consent page | as `login`, plus `409` "That username is taken" and `400` for a weak password or a bad name |
+| `signup` (only with `CBASE_OAUTH_ALLOW_SIGNUP=1`) | Makes the account, then the consent page | as `login`, plus `409` "That username is taken", `400` for a weak password or a bad name, and `403` "Sign-up is closed" when the app sets `one_account` and its account exists |
 | `consent` | Checks the consent `csrf` and its `user`; `decision=allow` stores a code and redirects, `decision=deny` redirects with `access_denied` | `302`; `403` page for a bad `csrf`; `400` for any other decision |
 | `passkey` (only with `CBASE_OAUTH_PASSKEYS=1`) | Checks the login `csrf`, then the assertion in `passkey_id`, `passkey_client_data`, `passkey_auth_data`, `passkey_signature`, `passkey_user_handle` (section 4.2) | `200` consent page, as a password's; `401` login page "That passkey did not work. Try again, or sign in with your password"; `403` page for a bad `csrf` |
 | `passkey_add` (only with `CBASE_OAUTH_PASSKEYS=1`) | Checks the consent `csrf` and its `user`, then the new credential in `passkey_client_data` and `passkey_attestation` (section 4.2) | `200` consent page again; `400` consent page with "The passkey could not be added. Try again, or continue without one"; `403` page for a bad `csrf` |
@@ -271,7 +271,7 @@ The settings:
 | `CBASE_OAUTH_RESOURCE_PATH` | `/mcp` | The protected resource's path on this host. Starts with `/`, a path alone, at most 128 bytes. The resource is the issuer plus this |
 | `CBASE_OAUTH_REDIRECT_ALLOW` | `https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,http://localhost,http://127.0.0.1` | The redirect URIs a client may register, a comma list of prefixes compared on parsed parts (scheme, host, port, path), never as a string. The two loopback entries accept any port. At most 1024 bytes |
 | `CBASE_OAUTH_SCOPES` | `mcp` | The scopes the server grants, space-separated |
-| `CBASE_OAUTH_ALLOW_SIGNUP` | `0` | `1` makes the login page offer "Create account". It needs the app's `account_domain` |
+| `CBASE_OAUTH_ALLOW_SIGNUP` | `0` | `1` makes the login page offer "Create account". It needs the app's `account_domain`. An app that sets `one_account` offers it only while the store holds no account |
 | `CBASE_OAUTH_CODE_TTL_S` | `60` | An authorization code's life in seconds, 10 to 600 |
 | `CBASE_OAUTH_REGISTER_BURST` | `20` | Client registrations an hour from one address, 1 to 10000 |
 | `CBASE_OAUTH_PASSKEYS` | `0` | `1` makes the login page offer "Sign in with a passkey" beside the password, and the consent page offer "Add a passkey for next time" to an account that has none (section 4.2). It needs a store that keeps passkeys (the SQLite store does; the DynamoDB store does not, and the server refuses to start with a log line naming this setting). `0` leaves the pages, the routes and the steps exactly as they were |
@@ -521,6 +521,7 @@ Nothing in this section has been run against Claude's connector itself.
   The metadata documents and the token answers carry `Access-Control-Allow-Origin: *`, so a simple cross-origin `GET` of the metadata works; a client that calls from a server, as the SDK's does, sends no `Origin` and meets no preflight.
   Observed on a running example: an `OPTIONS` to `/mcp` with `Origin: https://app.example` and no origin listed is `403`.
 - **Signup from the page** exists behind `CBASE_OAUTH_ALLOW_SIGNUP` (default off).
+  An app that serves one person sets `one_account` (`core/include/cbase/app.h`): the store then refuses every account after the first, in the insert's own transaction, and the page stops offering sign-up once that account exists (RUNBOOK.md "One account, enforced by the server").
 - **Managing passkeys.**
   A person can add a passkey on the consent page and sign in with it; listing, naming and removing passkeys is for an account page the platform does not have yet.
   An account's passkeys are removed with the account, and by nothing else: a password reset and "end all sessions" leave them, so a phished password that adds a passkey on the consent page of an account with none keeps access after the reset.

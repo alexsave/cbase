@@ -26,6 +26,7 @@ struct cb_app {
     const char *const *cached_paths;  int n_cached_paths;   // public reads an edge may cache
     const struct cb_store_app *store;                   // its rows and its part of an account (2.2)
     bool storeless;                                     // it keeps its own data (2.7)
+    bool one_account;                                   // it serves one person: one account, ever (2.5)
     int  (*delete_account)(cb_ctx *, const char *user_id, int *code, int *detail);   // (2.5)
     const cb_admin_call *admin_calls; int n_admin_calls;     // the console (2.5)
     const cb_admin_panel *admin_panels; int n_admin_panels;
@@ -149,6 +150,13 @@ Under serve a publish is a copy posted to the loop.
 Delete-account is one function the app supplies, `cb_app.delete_account`, and the console's `users/delete` runs it; a product exposes it to its own clients through a route of its own.
 The store's part of the delete is the product's `delete_keys`, `delete_txn` and `sql_delete` hooks (2.2), run with the account's own rows; the function must be idempotent, since a retried delete runs it again.
 A storeless app that sets it is refused at boot, since accounts live in the platform's store.
+
+An app used by one person sets `one_account`: once an account exists, every way of making another is refused.
+The rule's one owner is the store's account creation (`store.h` `user_create` and `user_create_identity`), which answers `CB_E_CLOSED` with nothing written, decided in the insert's own transaction: the SQL store reads for an account inside the write transaction that inserts, and the item layout writes the item `ACCOUNT#ONE` under the condition that it is absent in the same transaction as the account's items.
+So two sign-ups racing on an empty store make one account.
+The store learns the switch at open from the linked app, as it learns the app's rows (`cb_store_init`), and no setting turns it off.
+Each path answers the refusal its own way: `POST /v1/auth/signup` is `403` with `CBW_ACCOUNT_E_CLOSED`, the OAuth login page says "Sign-up is closed" and stops offering sign-up, and Sign in with Apple refuses an identity no account has with `CBW_ACCOUNT_E_CLOSED` while the linked one still signs in.
+The account's delete opens the store to one new account again.
 
 The admin console (`core/src/admin/`, served when the app sets `admin_routes` and `CBASE_ADMIN_TOKEN` is set) is one platform page with its JSON API at `/admin/api/*`: overview, collections, browse, query (SQL on SQLite, PartiQL on DynamoDB, writes only when confirmed), users, logs, config and backups.
 A product adds its own calls (`admin_calls`: a method, a name under `/admin/api/`, a handler), the panels the console draws from them (`admin_panels`: a title, the list call, its rows and its cursor), and the overview's one counter line (`admin_count`).
