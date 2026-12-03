@@ -356,7 +356,7 @@ static bool run_hook(cb_backup *b, int64_t now, const char *dkey) {
         snprintf(arg, sizeof arg, "%s", dkey);
     }
     cb_hook_result hr;
-    const int rc = cb_hook_run(b->hook, arg, b->hook_timeout_s, &hr);
+    const int rc = cb_hook_run(b->ctx->spawner, b->hook, arg, b->hook_timeout_s, &hr);
     char tail[sizeof hr.tail];
     snprintf(tail, sizeof tail, "%s", hr.tail);
     for (char *c = tail; *c; c++) if (*c == '\n' || *c == '\r') *c = '|';

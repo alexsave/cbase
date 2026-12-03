@@ -2565,3 +2565,14 @@ Not mutation-checked, because no assertion can see it: the fsync of the temporar
 - backup.c: restore from the place -> `a_start_restores_from_the_directory_and_stops_when_it_cannot` `count_rows(g_db, "SELECT count(*) FROM signin_fails WHERE email = 'p0'") == 1`.
 - backup.c: key setting ignored -> `a_start_restores_from_the_directory_and_stops_when_it_cannot` `prepare(g_db) == CB_OK`.
 - backup.c: hook without place not said -> `serve_starts_with_the_defaults_and_says_so` `said`.
+
+### Review fixes on PR #85 (U8)
+
+The hook is run by core/src/spawn.h `cb_spawn_wait` now; the backup_hook.c mutants above that name the deleted runner (group kill, stderr read, tail cut) are replaced by the ones below, and the tests they named are unchanged and green.
+The test rig runs a loop and a spawner on their own thread, as serve does.
+
+- core/src/spawn.c (close_from, temporary): the descriptors left open -> `a_descriptor_open_in_the_server_is_not_in_the_hook` `f == "closed\n"`.
+- backup_hook.c: `inherit_env` true -> `the_hook_gets_no_secrets_and_no_shell` `strstr(e, "CBASE_JWT_SECRET") == NULL && strstr(e, "jwt-secret-value") == NULL`.
+- backup_hook.c: no timeout handed to the spawner -> `a_hook_that_runs_too_long_is_killed` `(int64_t)time(NULL) - t0 < 6`.
+- backup_hook.c: timeout not flagged -> `a_hook_that_runs_too_long_is_killed` `strstr(s.last_fail_reason, "timed out") != NULL`.
+- backup_hook.c: exit status not read -> `a_hook_that_does_not_start_is_a_failed_step` `hr.status == 0`, and `a_failing_hook_is_a_failed_off_site_step_not_a_failed_backup` `tail`.
