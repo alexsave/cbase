@@ -43,10 +43,28 @@
 
 #define TZ_ABBR_MAX 8   // an abbreviation and its NUL
 
-// A zone: what build/gen/tz_zones.c holds.
+// One type of a zone's history (RFC 8536 section 3.2's ttinfo): an offset east of UTC in seconds (a
+// local mean time has seconds), whether it is DST, and its abbreviation.
 typedef struct {
-    const char *name;   // the IANA name
-    const char *rule;   // the POSIX rule
+    int32_t utoff;
+    uint8_t isdst;
+    char    abbr[TZ_ABBR_MAX];
+} tz_type;
+
+// A zone's history: n transitions in UTC seconds, ascending, and the type each one starts. Before at[0]
+// the zone is in types[0]; from at[j] to at[j + 1] in types[idx[j]]; from at[n - 1] on, the rule.
+typedef struct {
+    int32_t        n, ntypes;
+    const int64_t *at;
+    const uint8_t *idx;
+    const tz_type *types;
+} tz_hist;
+
+// A zone: what build/gen/tz_zones.c (no history) or lib/tz/tzhist.c (APP_TZ_HISTORY) holds.
+typedef struct {
+    const char    *name;   // the IANA name
+    const char    *rule;   // the POSIX rule
+    const tz_hist *hist;   // its history, or NULL: the rule at every instant
 } tz_zone;
 
 // One end of a DST period.
@@ -85,6 +103,10 @@ int tz_utc_ms(int zone, int32_t day, int minute, int64_t *utc_ms);
 // NUL-terminated) and offset east of UTC in whole minutes. Any output may be NULL. 0, or -1 for a bad zone.
 // (The design gave abbr as const char **: a rule is parsed per call and has no string to point into.)
 int tz_local(int zone, int64_t utc_ms, int32_t *day, int *minute, char *abbr, int *offset_min);
+// The exact offset east of UTC in seconds at a UTC instant (ms): 0, or -1 (nothing written) for a bad zone.
+int tz_offset_s(int zone, int64_t utc_ms, int *offset_s);
+// Whether a UTC instant (ms) is in DST in a zone: 1 or 0, or -1 for a bad zone.
+int tz_isdst(int zone, int64_t utc_ms);
 
 // The same two over a parsed rule, and the rule's parts, for the tests and for a caller with a rule in hand.
 int tz_rule_parse(const char *rule, tz_rule *out);   // 0, or -1 (out untouched) for text that is not a rule

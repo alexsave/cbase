@@ -15,11 +15,11 @@
 
 /* The zones this test links, as an app names its own (Makefile: APP_TZ_ZONES). */
 const tz_zone tz_zones[] = {
-    { "America/New_York", "EST5EDT,M3.2.0,M11.1.0" },
-    { "America/Los_Angeles", "PST8PDT,M3.2.0,M11.1.0" },
-    { "Europe/Oslo", "CET-1CEST,M3.5.0,M10.5.0/3" },
-    { "Asia/Seoul", "KST-9" },
-    { "Asia/Singapore", "<+08>-8" },
+    { "America/New_York", "EST5EDT,M3.2.0,M11.1.0", 0 },
+    { "America/Los_Angeles", "PST8PDT,M3.2.0,M11.1.0", 0 },
+    { "Europe/Oslo", "CET-1CEST,M3.5.0,M10.5.0/3", 0 },
+    { "Asia/Seoul", "KST-9", 0 },
+    { "Asia/Singapore", "<+08>-8", 0 },
 };
 const int tz_zone_count = 5;
 
