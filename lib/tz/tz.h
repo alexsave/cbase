@@ -1,7 +1,8 @@
-// tz.h - time zones from one POSIX TZ rule per zone, transitions computed on demand.
+// tz.h - time zones: the one zone engine. A POSIX TZ rule per zone, transitions computed on demand,
+// and for a server every zone's whole history, compiled in from the same pinned tzdata.
 //
-// A zone is its IANA name and one rule string: the footer of the zone's TZif file (RFC 8536
-// section 3.3), POSIX TZ with RFC 8536's two extensions:
+// A zone is its IANA name, one rule string and an optional history (tz_hist below). The rule is the
+// footer of the zone's TZif file (RFC 8536 section 3.3), POSIX TZ with RFC 8536's two extensions:
 //
 //     std offset [dst [offset] [,start[/time],end[/time]]]
 //
@@ -13,29 +14,43 @@
 //   * a rule with no DST part is a fixed offset. A DST part with no dates takes the POSIX default
 //     dates (M3.2.0, M11.1.0); lib/tz/tzdb.tsv never holds that form.
 //
-// Every number is read by num_parse_i64. Freestanding: no allocation, no libc, no clock and no
-// libc time function (core/test/unit_time_gate.c holds that); the time comes from the caller.
+// The history is the zone file's transitions (UTC seconds), the type each one starts and the types
+// (an offset in seconds, since a local mean time has seconds; a DST flag; an abbreviation). Before
+// the first transition the zone is in type 0 (RFC 8536); between transitions in the type of the last
+// one at or before the instant; from the last transition on it follows its rule, through the same rule
+// code as a zone without a history. A zone without one is its rule at every instant.
 //
-// WHERE THE ZONES COME FROM. An app names its zones in its Makefile (APP_TZ_ZONES); cbase.mk writes
-// build/gen/tz_zones.c from lib/tz/tzdb.tsv with exactly those, in that order, and the app links
-// only those. The IANA name is a zone's key: tz_find(name) is how an app reaches a zone, and an app
-// stores the name, never the index. The index is a handle for one process (a position in
-// APP_TZ_ZONES), valid until the next build.
+// Every number is read by num_parse_i64. Freestanding: no allocation, no libc, no clock and no
+// libc time function (core/test/unit_time_gate.c holds that); the time comes from the caller, and the
+// history is const data.
+//
+// WHERE THE ZONES COME FROM. One pinned tzdata release (`make tz-update TZDATA=<dir>`, tools/tz_gen.py)
+// writes lib/tz/tzdb.tsv (every zone's rule) and lib/tz/tzhist.c (every zone with its history). A
+// product links one of two tables:
+//   * APP_TZ_ZONES (a browser page, a small product): cbase.mk writes build/gen/tz_zones.c from tzdb.tsv
+//     with exactly the zones the app names, in that order, rules only; the handle is a position in
+//     APP_TZ_ZONES. A time before a zone adopted its current rule is computed with today's rule, which
+//     can be wrong (New York before 2007): fine for upcoming events, wrong for history.
+//   * APP_TZ_HISTORY := 1 (a server): lib/tz/tzhist.c, every zone of the release sorted by name, each
+//     with its rule and history; the handle is a position in that table. About 290 KB of a binary.
+// The IANA name is a zone's key: tz_find(name) is how an app reaches a zone, and an app stores the
+// name, never the index. The index is a handle for one process, valid until the next build.
 //
 // LOCAL TIME. A local time is a day (days since 1970-01-01) and a minute of that day (0..1439).
-//   * In a spring-forward gap (a local time that never happens) the time moves forward by the gap:
-//     02:30 on the day New York springs forward is 03:30 EDT, 07:30 UTC.
-//   * In a fall-back overlap (a local time that happens twice) the first one is taken, the earlier
-//     UTC instant: 01:30 on the day New York falls back is 01:30 EDT, 05:30 UTC.
+//   * In a gap (a local time that never happens) the time moves forward by the gap: 02:30 on the day
+//     New York springs forward is 03:30 EDT, 07:30 UTC; 02:30 on 2011-03-27 in Moscow, whose standard
+//     offset went from +3 to +4, is 03:30 +4.
+//   * In an overlap (a local time that happens twice) the first one is taken, the earlier UTC instant:
+//     01:30 on the day New York falls back is 01:30 EDT, 05:30 UTC.
+// That is RFC 5545's rule, for the rule's own transitions and the history's alike.
 //
 // THE STATED LIMITS.
 //   * Four zones of tzdata 2026f are not in lib/tz/tzdb.tsv (tools/tz_skip.txt): Asia/Gaza and Asia/Hebron
 //     (DST suspended for Ramadan in explicit transitions to 2086) and America/Havana and Cuba (no DST end
-//     in 2026), whose files hold transitions their footer rule cannot say. An app that names one is
-//     stopped at build time. Supporting them (keeping their explicit future transitions) is a later decision.
-//   * Past transitions are not represented. A time before a zone adopted its current
-// rule is computed with today's rule, which can be wrong (New York before 2007, for example). That
-// is fine for upcoming events and wrong for history.
+//     in 2026), whose files hold transitions their footer rule cannot say. An app that names one in
+//     APP_TZ_ZONES is stopped at build time. They are in lib/tz/tzhist.c with those explicit transitions,
+//     so APP_TZ_HISTORY answers them right.
+//   * Without APP_TZ_HISTORY, past transitions are not represented (above).
 #ifndef SHARED_TZ_H
 #define SHARED_TZ_H
 

@@ -54,7 +54,7 @@
 #   APP_TZ_HISTORY   1 to link every zone of the pinned tzdata with its whole history (lib/tz/tzhist.c,
 #                    written by `make tz-update` with tzdb.tsv): tz_find then answers any IANA zone, and a
 #                    time before a zone took its current rule (New York in 2006, Moscow in 2011) is read
-#                    from the zone's own transitions. For a server; about 220 KB of const data. A handle
+#                    from the zone's own transitions. For a server: about 290 KB of build/cbase. A handle
 #                    is then a position in the full table, so it cannot be set with APP_TZ_ZONES.
 #   build/fake_stripe   (a target, not a variable) a local fake of the Stripe API for the product's `make serve`
 #                    and tests, served by cbase's own HTTP server: `make build/fake_stripe`, then
