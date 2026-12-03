@@ -7,6 +7,9 @@
 // prompts or sampling, no paging. The app's code never sees JSON: a tool reads its arguments with
 // the getters below and writes its answer with the result calls; core_json.c holds every shape.
 //
+// "params.arguments" absent is the empty object {}; present, it must be an object, so "arguments": null is
+// refused (-32602 "params.arguments must be an object") like any other value that is not one.
+//
 // A TOOL is a name, a description, a table of parameters and a function. tools/list writes each
 // tool's inputSchema from the parameter table, and tools/call holds the arguments to the same table
 // before the function runs, so a function sees only arguments of the kinds it declared (a required
