@@ -2476,3 +2476,10 @@ providers/local/ops/mac_app.sh health(); the test is providers/local/ops/test/ma
 - The repro first: with health() taking any 200 (the code before this change), the stub answering the public name's placeholder ("<host> is up") -> red at `upgrade fails when a 200 is not cbase serve's health` and `status reports a 200 that is not cbase serve's health` (got `0 no`).
 - The `"ok cbase "*` case widened to `*` -> the same two red.
 - The "is not cbase serve's /health" message dropped (the no-answer line for both) -> the same two red on their `out_has` half.
+
+## The pooled connection's /short timeout, widened (2026-12-03: https-short-timeout-flake)
+
+core/test/unit_https.c times_out_on_a_pooled_connection: the /short answer now comes 1000 ms late (lib_tls TLS_LATER) against a 1300 ms deadline, so the bound is 1250..2000 ms where it was 190..440 (failed on a loaded macOS runner).
+- core/src/net/https.c exchange(): the read loop's `bound(c, deadline)` removed (the read after a partial answer keeps the request's whole timeout, about 2300 ms) -> red at unit_https.c:402 `took >= 1250 && took < 2000`.
+- Both `bound` calls in exchange() removed (the pooled connection keeps its 5000 ms timeout) -> red at unit_https.c:393 and :402.
+- The `bound` before the write alone removed -> green: the read loop's call sets the same timeout before the first read (an equivalent mutant).

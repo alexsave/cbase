@@ -154,9 +154,9 @@ static tls_action answer(const cb_buf *req, cb_buf *resp, void *ud) {
     const char *q = (const char *)req->p;
     if (strcmp(mode, "hang") == 0 || strncmp(q, "GET /hang ", 10) == 0) return TLS_HANG;
     if (strncmp(q, "GET /short ", 11) == 0) {
-        // A body shorter than its length says, 200 ms late: the rest never comes.
+        // A body shorter than its length says, 1000 ms late: the rest never comes.
         cb_buf_puts(resp, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nfive!");
-        return TLS_LATE;
+        return TLS_LATER;
     }
     if (strncmp(q, "GET /slow ", 10) == 0) {
         cb_buf_puts(resp, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nslow");
@@ -392,12 +392,14 @@ static void times_out_on_a_pooled_connection(void) {
     // has to sit well under 5000; a 600 ms bound failed on a loaded CI runner (ubuntu, 2026-11-10).
     T_CHECK(took >= 190 && took < 2500);
     cb_https_response_free(&r);
-    // Part of an answer after 200 ms, then nothing: the read after it is
-    // bounded by the 100 ms left, not by the 300 the request started with.
+    // Part of an answer after 1000 ms, then nothing: the read after it is bounded by the 300 ms
+    // left, not by the 1300 the request started with (that bug ends at about 2300 ms, the pooled
+    // 5000 ms one at about 6000). The gap is the server's 1000 ms: a 300 ms deadline with a 200 ms
+    // gap gave a 440 ms bound that failed on a loaded macOS runner (2026-12-03).
     t0 = cb_mono_ms();
-    T_EQ_INT(cb_https_request("localhost", s.port, "GET", "/short", NULL, NULL, 0, 300, &r), CB_E_IO);
+    T_EQ_INT(cb_https_request("localhost", s.port, "GET", "/short", NULL, NULL, 0, 1300, &r), CB_E_IO);
     took = cb_mono_ms() - t0;
-    T_CHECK(took >= 190 && took < 440);
+    T_CHECK(took >= 1250 && took < 2000);
     cb_https_response_free(&r);
     tls_srv_stop(&s);
 }

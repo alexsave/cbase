@@ -19,6 +19,7 @@ typedef enum {
     TLS_HANG,       // write nothing, hold the connection until the client goes
     TLS_DROP,       // write the response, then close silently before the NEXT request (an idle timeout)
     TLS_LATE,       // wait 200 ms, then write the response and carry on as TLS_KEEP
+    TLS_LATER,      // wait 1000 ms, then as TLS_LATE (a gap wide enough to tell apart on a loaded runner)
     TLS_SWALLOW,    // the request was read: write nothing, close cleanly (a peer that acted and died)
     TLS_RESET,      // the request was read: write nothing, reset the connection (SO_LINGER 0)
 } tls_action;
