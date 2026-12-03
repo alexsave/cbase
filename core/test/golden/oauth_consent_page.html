@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="robots" content="noindex"><title>Allow access?</title><style>:root{color-scheme:light dark;--bg:#f3f4f7;--panel:#fff;--text:#1a1d23;--muted:#555e6b;--line:#cfd4dc;--accent:#2152d1;--on-accent:#fff;--error:#b3261e;--error-bg:#fdecea;--warn:#7a4a00;--warn-bg:#fff4d6;--warn-line:#e8c26a}@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--panel:#1a1d24;--text:#eceff4;--muted:#a5aebb;--line:#363c47;--accent:#7ca3ff;--on-accent:#0b1226;--error:#ff9a91;--error-bg:#3a1b19;--warn:#ffd98a;--warn-bg:#3a2d10;--warn-line:#7a5a1a}}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}main{width:100%;max-width:420px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:28px 24px}h1{margin:0 0 6px;font-size:1.5rem;line-height:1.25}p{margin:0 0 16px}.sub,.muted{color:var(--muted)}label{display:block;margin:0 0 6px;font-weight:600}input[type=text],input[type=password]{display:block;width:100%;min-height:48px;margin:0 0 16px;padding:10px 14px;font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:10px}input:focus{outline:3px solid var(--accent);outline-offset:1px}button{display:block;width:100%;min-height:48px;margin:0 0 10px;padding:10px 16px;font:inherit;font-weight:600;color:var(--on-accent);background:var(--accent);border:1px solid var(--accent);border-radius:10px;cursor:pointer}button.secondary{color:var(--text);background:transparent;border-color:var(--line)}button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}.error{margin:0 0 16px;padding:10px 14px;color:var(--error);background:var(--error-bg);border-radius:10px;font-weight:600}.app{margin:0 0 16px;padding:14px;border:1px solid var(--line);border-radius:10px}.app-name{font-size:1.2rem;font-weight:700;overflow-wrap:anywhere}.app-host{margin-top:4px;color:var(--muted);overflow-wrap:anywhere}.app-host strong{color:var(--text)}.note{margin:0 0 16px;padding:12px 14px;color:var(--warn);background:var(--warn-bg);border:1px solid var(--warn-line);border-radius:10px}ul{margin:0 0 20px;padding-left:22px}li{margin:0 0 4px;overflow-wrap:anywhere}.row{display:flex;gap:10px}.row button{margin:0}@media (max-width:360px){.row{flex-direction:column-reverse}.row button{margin:0 0 10px}}</style></head><body><main>
+<h1>Allow access?</h1>
+<p class="sub">Signed in as <strong>ada</strong></p>
+<div class="app"><div class="app-name">Test &lt;Client&gt;</div><div class="app-host">Sends you back to <strong>claude.ai</strong></div></div>
+<p class="note" role="note"><strong>This application runs on your own computer.</strong> Continue only if you started it yourself.</p>
+<p class="muted">It will be able to:</p>
+<ul>
+<li>Use this service&#39;s tools on your behalf</li>
+<li>Stay signed in until you take this access away</li>
+</ul>
+<form method="post" action="https://api.example/authorize">
+<input type="hidden" name="response_type" value="code">
+<input type="hidden" name="client_id" value="c_AAAAAAAAAAAAAAAAAAAAAA">
+<input type="hidden" name="redirect_uri" value="https://claude.ai/api/mcp/auth_callback">
+<input type="hidden" name="code_challenge" value="E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM">
+<input type="hidden" name="code_challenge_method" value="S256">
+<input type="hidden" name="resource" value="https://api.example/mcp">
+<input type="hidden" name="scope" value="mcp">
+<input type="hidden" name="state" value="st-1 &amp;x">
+<input type="hidden" name="csrf" value="CSRF-TOKEN">
+<input type="hidden" name="step" value="consent">
+<input type="hidden" name="user" value="11111111-2222-4333-8444-555555555555">
+<div class="row"><button type="submit" name="decision" value="deny" class="secondary">Deny</button><button type="submit" name="decision" value="allow">Allow</button></div>
+</form>
+</main></body></html>
