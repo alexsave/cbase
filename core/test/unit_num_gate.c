@@ -10,11 +10,9 @@
 //   * atoi, atol, atoll: the same with no way to see an error at all,
 //   * any scanf (sscanf, fscanf, ...): %d and friends have strtol's rules.
 //
-// The floating-point parsers (strtod, strtof, strtold) are allowed in two
-// files: providers/aws/src/aws_json.c, which reads DynamoDB's CapacityUnits, and
-// core/src/core_json.c, which reads an MCP tool's number arguments (mcp.h
-// cb_mcp_f64) and reads back the shortest text of a double it writes
-// (cb_mcp_kf64); anywhere else they are a violation too.
+// The floating-point parsers (strtod, strtof, strtold and their _l forms) are a violation in every file scanned: their
+// one owner is lib/num_parse.h (num_parse_f64 reads a JSON number, num_format_f64 writes one), which is
+// not under the scanned roots and which the planted text below shows the gate would allow.
 //
 // Comments, string literals and character literals are skipped (the scanner is
 // lib_cscan.h's), so a comment may name strtol. It runs from any directory (lib_tree.h).
@@ -30,9 +28,8 @@
 static const char *const INTEGER[] = { "strtol", "strtoll", "strtoul", "strtoull", "strtoimax", "strtoumax",
                                        "atoi",   "atol",    "atoll",   "sscanf",   "fscanf",    "scanf",
                                        "vsscanf", "vfscanf", "vscanf" };
-static const char *const FLOATING[] = { "strtod", "strtof", "strtold" };
-static const char FLOAT_HOME[] = "providers/aws/src/aws_json.c";
-static const char FLOAT_HOME_CORE[] = "core/src/core_json.c";
+static const char *const FLOATING[] = { "strtod", "strtof", "strtold", "strtod_l", "strtof_l", "strtold_l" };
+static const char FLOAT_HOME[] = "lib/num_parse.h";
 
 static int  g_files, g_violations;
 static bool g_quiet;   // planted text: counted, not printed
@@ -53,7 +50,7 @@ static void on_tok(const cscan_tok *t, void *ctx) {
     const char *path = ctx;
     if (t->kind != CSCAN_IDENT) return;
     if (in(INTEGER, sizeof INTEGER / sizeof INTEGER[0], t->s, t->n) ||
-        (strcmp(path, FLOAT_HOME) != 0 && strcmp(path, FLOAT_HOME_CORE) != 0 && in(FLOATING, sizeof FLOATING / sizeof FLOATING[0], t->s, t->n)))
+        (strcmp(path, FLOAT_HOME) != 0 && in(FLOATING, sizeof FLOATING / sizeof FLOATING[0], t->s, t->n)))
         violation(path, t->line, t->s, t->n);
 }
 
@@ -85,10 +82,7 @@ static void only_num_parse_i64_reads_numbers(void) {
     struct stat st;
     char p[TT_PATH_MAX];
     T_CHECK(stat(tt_path(p, sizeof p, "core/src/config.c"), &st) == 0);   // CBASE_ROOT is cbase, or nothing is scanned
-    T_CHECK(stat(tt_path(p, sizeof p, FLOAT_HOME_CORE), &st) == 0);
-    // The float exemption names a real file wherever its provider is in the tree (a product that
-    // vendors core and providers/local alone has no providers/aws, and nothing there to scan).
-    if (stat(tt_path(p, sizeof p, "providers/aws"), &st) == 0) T_CHECK(stat(tt_path(p, sizeof p, FLOAT_HOME), &st) == 0);
+    T_CHECK(stat(tt_path(p, sizeof p, FLOAT_HOME), &st) == 0);   // the one owner is a real file
     scan_dir("core/src");
     scan_dir("providers/local/src");
     scan_dir("providers/aws/src");
@@ -118,10 +112,11 @@ static void the_scanner_sees_each_kind(void) {
     T_EQ_INT(planted("(planted)", "long (*f)(const char *, char **, int) = strtol;\n"), 1);
     T_EQ_INT(planted("(planted)", "#define P(s) strtoul(s, 0, 10)\n"), 1);
     T_EQ_INT(planted("(planted)", "double d = strtod(t, NULL);\n"), 1);
-    T_EQ_INT(planted(FLOAT_HOME, "double d = strtod(t, NULL);\n"), 0);
+    T_EQ_INT(planted(FLOAT_HOME, "double d = strtod_l(t, NULL, c) + strtod(t, NULL) + strtof(t, NULL) + strtold(t, NULL);\n"), 0);
     T_EQ_INT(planted(FLOAT_HOME, "long x = strtol(t, NULL, 10);\n"), 1);
-    T_EQ_INT(planted(FLOAT_HOME_CORE, "double d = strtod(t, NULL);\n"), 0);
-    T_EQ_INT(planted(FLOAT_HOME_CORE, "long x = strtol(t, NULL, 10);\n"), 1);
+    T_EQ_INT(planted("core/src/core_json.c", "double d = strtod_l(t, NULL, loc);\n"), 1);
+    T_EQ_INT(planted("core/src/core_json.c", "double d = strtod(t, NULL);\n"), 1);
+    T_EQ_INT(planted("providers/aws/src/aws_json.c", "float f = strtof(t, NULL); long double l = strtold(t, NULL);\n"), 2);
     T_EQ_INT(planted("core/src/mcp/mcp.c", "double d = strtod(t, NULL);\n"), 1);
     // Not a parser: comments, literals, longer names, a number's suffix.
     T_EQ_INT(planted("(planted)", "// strtol(v) described in a comment\n/* atoi */\n"), 0);

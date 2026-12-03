@@ -2267,5 +2267,25 @@ One mutant survived and is equivalent: `mcp_integral`'s scan for `.`, `e` and `E
 - boot.c: cb_boot never runs cb_mcp_check -> `boot_runs_the_check` strstr(err, "the app unit-mcp declares MCP tools (cb_app.mcp_tools)").
 - err.c: CB_E_NULL has no name -> `boot_runs_the_check` cb_strerror(CB_E_NULL) == "CB_E_NULL".
 - routes.c: the MCP route never registered -> `validation_holds_the_table` refusal_of("{}") == "argument text: is required" (and every route test).
-- unit_num_gate.c: core_json.c no longer a float home -> `the_scanner_sees_each_kind` planted(FLOAT_HOME_CORE, strtod) == 0.
 - example/mcp_todo/src/mcp_todo_app.c: add_todo's text max_len 5 instead of 500 -> `smoke_mcp_todo` (8) call_tool(add_todo, "buy milk") == 200 && out == "added".
+
+## Floating-point parsing (2026-12-03: num_parse_f64 and num_format_f64, lib/num_parse.h)
+
+Each mutant was applied by rewriting the file, the test rebuilt and run, and the file rewritten back.
+Tests are `lib/num_parse_test.c` (run once more under a locale with a comma decimal point, built with `localedef -i de_DE -f UTF-8` into a `LOCPATH` directory) unless named.
+One mutant survived and is equivalent: `num_format_f64`'s `v != v` and range guard dropped, since the text snprintf writes for NaN and infinity is no number and the read-back refuses it; the NaN check is killed by the mutant that answers it with a text instead.
+
+- num_parse.h: a leading zero followed by more digits taken ("01") -> `grammar` `!f(bad[i])` ("01", "-01", "00").
+- num_parse.h: a '+' sign taken -> `grammar` `!f(bad[i])` ("+1").
+- num_parse.h: a fraction's digits not required -> `grammar` `!f(bad[i])` ("5.", "1.e3").
+- num_parse.h: the overflow to infinity taken -> `range` `!f("1.8e308")`.
+- num_parse.h: the length limit raised past the buffer -> `range` `!num_parse_f64(t, 65, &g_v)`.
+- num_parse.h: strtod in place of strtod_l with the C locale -> `locale_free` `f("1.5") && g_v == 1.5` (under de_DE).
+- num_parse.h: the value's sign dropped for a zero (-0 and underflow to -0 read as +0) -> `grammar` `f("-0") && g_v == 0.0 && signbit(g_v)` and `range` `f("-1e-400") && ...`.
+- num_parse.h: num_format_f64 leaves snprintf's decimal separator -> `locale_free` `num_format_f64(1.5, buf, sizeof buf) && strcmp(buf, "1.5") == 0` (under de_DE).
+- num_parse.h: num_format_f64 always writes 17 digits -> `round_trip` `num_format_f64(0.1, buf, sizeof buf) && strcmp(buf, "0.1") == 0`.
+- num_parse.h: num_format_f64 takes the first precision without reading it back -> `round_trip` `num_parse_f64(buf, ...) && memcmp(&back, &table[i], sizeof back) == 0`.
+- num_parse.h: num_format_f64 answers NaN with a text ("null") -> `round_trip` `!num_format_f64(NAN, buf, sizeof buf)`.
+- num_parse.h: num_format_f64 cuts a number to the buffer instead of refusing -> `round_trip` `!num_format_f64(0.30000000000000004, small, sizeof small)`.
+- unit_num_gate.c: core_json.c a float home again (FLOAT_HOME) -> `the_scanner_sees_each_kind` planted("core/src/core_json.c", strtod) == 1.
+- unit_num_gate.c: strtod_l, strtof_l, strtold_l left off the list -> `the_scanner_sees_each_kind` planted("core/src/core_json.c", strtod_l) == 1.

@@ -4,6 +4,7 @@
 
 #include "util/err.h"
 #include "util/log.h"
+#define NUM_PARSE_F64
 #include "num_parse.h"
 #include "util/clock.h"
 #include "util/json.h"
@@ -1130,18 +1131,7 @@ int cb_mcp_i64(cb_mcp_val v, int64_t *out) {
 int cb_mcp_f64(cb_mcp_val v, double *out) {
     unsigned k = cb_mcp_kind_of(v);
     if (k != CB_MCP_INTEGER && k != CB_MCP_NUMBER) return mcp_not(v);
-    char stack[64];
-    char *t = v.n < sizeof stack ? stack : malloc(v.n + 1);
-    if (!t) return CB_E_NOMEM;
-    memcpy(t, v.p, v.n);
-    t[v.n] = 0;
-    char *end = NULL;
-    double d = strtod(t, &end);
-    bool whole = end == t + v.n;
-    if (t != stack) free(t);
-    if (!whole || isinf(d) || isnan(d)) return CB_E_INVALID;   // past the double range
-    *out = d;
-    return CB_OK;
+    return num_parse_f64(v.p, v.n, out) ? CB_OK : CB_E_INVALID;   // too long or past the double range
 }
 
 int cb_mcp_bool(cb_mcp_val v, bool *out) {
@@ -1413,17 +1403,9 @@ void cb_mcp_ki64(cb_mcp_result *r, const char *key, int64_t v) {
 void cb_mcp_kf64(cb_mcp_result *r, const char *key, double v) {
     bool first;
     if (!sc_begin(r, key, &first)) return;
-    if (isnan(v) || isinf(v)) {
-        cb_jw_null(&r->w);
-    } else {
-        // The shortest of 15, 16 and 17 significant digits that reads back as the same double.
-        char t[40];
-        for (int prec = 15; prec <= 17; prec++) {
-            snprintf(t, sizeof t, "%.*g", prec, v);
-            if (strtod(t, NULL) == v) break;
-        }
-        cb_jw_raw(&r->w, t, strlen(t));
-    }
+    char t[40];
+    if (num_format_f64(v, t, sizeof t)) cb_jw_raw(&r->w, t, strlen(t));
+    else cb_jw_null(&r->w);   // NaN and infinity
     sc_after(r);
 }
 
