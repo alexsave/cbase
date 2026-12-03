@@ -51,6 +51,11 @@
 #                    build/gen/tz_zones.c holds exactly those zones, from lib/tz/tzdb.tsv, with an awk
 #                    script (no Python, no tzdata, nothing fetched), and lib/tz and lib/ics are linked
 #                    only when it is set. A name that is not in the tsv stops the build.
+#   APP_TZ_HISTORY   1 to link every zone of the pinned tzdata with its whole history (lib/tz/tzhist.c,
+#                    written by `make tz-update` with tzdb.tsv): tz_find then answers any IANA zone, and a
+#                    time before a zone took its current rule (New York in 2006, Moscow in 2011) is read
+#                    from the zone's own transitions. For a server; about 220 KB of const data. A handle
+#                    is then a position in the full table, so it cannot be set with APP_TZ_ZONES.
 #   build/fake_stripe   (a target, not a variable) a local fake of the Stripe API for the product's `make serve`
 #                    and tests, served by cbase's own HTTP server: `make build/fake_stripe`, then
 #                    `build/fake_stripe --webhook-url http://127.0.0.1:PORT/PATH` (tools/fake_stripe/README.md:
@@ -295,8 +300,19 @@ CB_GEN += build/gen/cbase_links.c
 CB_LIB_SRC := $(CB)lib/b64/b64.c $(CB)lib/hex/hex.c $(CB)lib/sha256.c $(CB)lib/mqtt/mqtt.c \
               $(CB)lib/stats/hist.c $(CB)lib/proc.c
 # THE PRODUCT'S TIME ZONES (APP_TZ_ZONES, lib/tz): the zone table written from the committed tsv and
-# only when it changes, and lib/tz and lib/ics linked beside it, in a product that names a zone.
+# only when it changes, and lib/tz and lib/ics linked beside it, in a product that names a zone. Or,
+# with APP_TZ_HISTORY := 1, the committed full table with every zone's history (lib/tz/tzhist.c).
 APP_TZ_ZONES ?=
+APP_TZ_HISTORY ?=
+ifneq ($(strip $(APP_TZ_HISTORY)),)
+ifneq ($(strip $(APP_TZ_ZONES)),)
+  $(error APP_TZ_HISTORY links every zone (lib/tz/tzhist.c, a handle is a position in that table) and APP_TZ_ZONES a list of its own: set one)
+endif
+ifneq ($(strip $(APP_TZ_HISTORY)),1)
+  $(error APP_TZ_HISTORY is 1 or empty, not $(APP_TZ_HISTORY))
+endif
+CB_LIB_SRC += $(CB)lib/tz/tz.c $(CB)lib/tz/tzhist.c $(CB)lib/ics/ics.c $(CB)lib/ics/gcal.c
+endif
 ifneq ($(strip $(APP_TZ_ZONES)),)
 build/gen/tz_zones.c: CB_FORCE_TZ $(CB)lib/tz/tzdb.tsv $(CB)tools/tz_zones.awk
 	@mkdir -p $(@D)

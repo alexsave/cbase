@@ -63,6 +63,7 @@ static void oracle(void)
         if (line[0] == '#' || !line[0]) continue;
         char *cur = line;
         char *kind = next_field(&cur);
+        if (kind[0] == 'H') break;   /* the history section, tz_hist_test's */
         if (kind[0] == 'Z') {
             if (have) CHECK(seen_in_rule == expect, "%s: the oracle holds %d transitions, the rule gives %d", zone, seen_in_rule, expect);
             char *z = next_field(&cur), *ru = next_field(&cur);

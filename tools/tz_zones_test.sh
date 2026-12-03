@@ -3,6 +3,10 @@
 # lib/tz/tzdb.tsv: exactly the named zones, in the order named, with the rules the tsv holds; a name the
 # tsv does not hold, a name twice, and an empty list each stop it (status 1, the zone named on stderr, no
 # output); and the file it writes compiles with lib/tz, which answers tz_find by position.
+# Then the two refusals of `make tz-update` (tools/tz_gen.py): its check that tzhist.c and tzdb.tsv agree
+# (tz_gen.py --self-test), and the libc differential (tools/tz_libc_oracle.c) against the machine's
+# /usr/share/zoneinfo (the tzdata package; CI installs it): a table that agrees passes, a zone whose rule
+# alone misreads its past (New York without its history) and a zone with no file are refused, named.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/.." && pwd)"
@@ -47,4 +51,26 @@ MAIN
 cc="${CC:-cc}"
 $cc -std=c11 -Wall -Wextra -Werror -I"$root/lib" -o "$t/main" "$t/main.c" "$t/z.c" "$root/lib/tz/tz.c"
 [ "$("$t/main")" = "0 1 2 -1" ] || fail "tz_find: [$("$t/main")], not [0 1 2 -1]"
+
+# tz_gen.py's agreement check.
+python3 "$root/tools/tz_gen.py" --self-test > "$t/self" || fail "tz_gen.py --self-test: $(cat "$t/self")"
+
+# The libc differential refuses a disagreement, naming the zone and the instant.
+zi=/usr/share/zoneinfo
+[ -f "$zi/America/New_York" ] || fail "$zi has no America/New_York: install tzdata"
+oracle() {
+  printf '#include "tz/tz.h"\nconst tz_zone tz_zones[] = {\n%s\n};\nconst int tz_zone_count = %s;\n' "$1" "$2" > "$t/table.c"
+  $cc -std=gnu11 -Wall -Wextra -Werror -I"$root/lib" -o "$t/oracle" "$root/tools/tz_libc_oracle.c" "$root/lib/tz/tz.c" "$t/table.c"
+  rc=0
+  "$t/oracle" "$zi" > "$t/oracle.out" 2>&1 || rc=$?
+}
+oracle '    { "Etc/UTC", "UTC0", 0 }, { "Etc/GMT+5", "<-05>5", 0 },' 2
+[ "$rc" = 0 ] || { cat "$t/oracle.out" >&2; fail "the libc oracle refused zones that agree (status $rc)"; }
+grep -q '^tz_libc_oracle: 2 zones, [0-9]* instants, 0 disagreements in 0 zones$' "$t/oracle.out" || fail "the libc oracle's tally: $(cat "$t/oracle.out")"
+oracle '    { "Etc/UTC", "UTC0", 0 }, { "America/New_York", "EST5EDT,M3.2.0,M11.1.0", 0 },' 2
+[ "$rc" = 1 ] || fail "New York without its history: status $rc, not 1"
+grep -q '^tz_libc_oracle: America/New_York at -*[0-9]* ([0-9-]*T[0-9:]*Z): lib/tz ' "$t/oracle.out" || fail "the refusal does not name the zone and an instant: $(head -3 "$t/oracle.out")"
+grep -q 'disagreements in 1 zones$' "$t/oracle.out" || fail "one zone disagrees: $(tail -1 "$t/oracle.out")"
+oracle '    { "Nowhere/Atlantis", "UTC0", 0 },' 1
+[ "$rc" = 1 ] && grep -q 'Nowhere/Atlantis: cannot open' "$t/oracle.out" || fail "a zone with no file is not refused (status $rc)"
 echo "tz_zones_test: ok"
