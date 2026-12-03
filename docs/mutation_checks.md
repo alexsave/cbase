@@ -2279,6 +2279,8 @@ One mutant survived and is equivalent: `mcp_integral`'s scan for `.`, `e` and `E
 - core_json.c: `mcp_utf8_seq` takes 0xF8 as a four-byte lead -> `edge_refuses_what_is_not_strict_json` ping_with("\"\xf8\x88\x80\x80\"") == CB_JS_MCP_BAD_JSON.
 - core_json.c: a surrogate pair decoded without the + 0x10000 -> `getters_say_absent_null_or_another_kind` cb_mcp_str("\"\\ud83d\\ude00\"") == "\xf0\x9f\x98\x80" (and U+10FFFF).
 - core_json.c: `cb_js_mcp_first_unknown`'s cut loop removed (the 64 bytes taken as they are) -> `an_unknown_member_is_cut_on_a_character` the refusal text and `cb_js_mcp_strict(g_a.body, g_a.len) == CB_OK` (a 2, 3 or 4 byte character straddling byte 64).
+- core_json.c: the one kind-name table names NUMBER "float" -> `the_kind_names_are_one_table` cb_js_mcp_kind_name(T[i].kind) == T[i].name, `input_schema_byte_for_byte` the schema string and `validation_holds_the_table` "argument ratio: must be number" (both the schema's "type" and a refusal read the same function).
+- mcp.c: a refusal's kind names joined with " " not " or " -> `validation_holds_the_table` refusal_of("{\"text\":\"t\",\"n\":\"3\"}") == "argument n: must be integer or null".
 
 ## Floating-point parsing (2026-12-03: num_parse_f64 and num_format_f64, lib/num_parse.h)
 

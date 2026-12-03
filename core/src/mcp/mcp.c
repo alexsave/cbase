@@ -151,17 +151,13 @@ int cb_mcp_check(const cb_app *app, char *err, size_t cap) {
 
 // ---- validating a call's arguments --------------------------------------------------------------------
 
+// "string or null": the names of a mask's kinds, from core_json.c's one table of them.
 static const char *kinds_text(unsigned kinds, char *out, size_t cap) {
-    static const struct {
-        unsigned    kind;
-        const char *name;
-    } NAMES[] = { { CB_MCP_STRING, "string" }, { CB_MCP_INTEGER, "integer" }, { CB_MCP_NUMBER, "number" }, { CB_MCP_BOOLEAN, "boolean" },
-                  { CB_MCP_OBJECT, "object" }, { CB_MCP_ARRAY, "array" },     { CB_MCP_NULL, "null" } };
     size_t at = 0;
     out[0] = 0;
-    for (size_t i = 0; i < sizeof NAMES / sizeof NAMES[0]; i++) {
-        if (!(kinds & NAMES[i].kind)) continue;
-        int k = snprintf(out + at, cap - at, "%s%s", at ? " or " : "", NAMES[i].name);
+    for (unsigned bit = CB_MCP_STRING; bit <= CB_MCP_NULL; bit <<= 1) {
+        if (!(kinds & bit)) continue;
+        int k = snprintf(out + at, cap - at, "%s%s", at ? " or " : "", cb_js_mcp_kind_name(bit));
         if (k < 0 || (size_t)k >= cap - at) break;
         at += (size_t)k;
     }

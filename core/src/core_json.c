@@ -1490,19 +1490,27 @@ int cb_js_mcp_empty_result(cb_buf *b, cb_span id) {
     return mcp_close_reply(&w, b, mark);
 }
 
+const char *cb_js_mcp_kind_name(unsigned kind) {
+    switch (kind) {
+    case CB_MCP_STRING:  return "string";
+    case CB_MCP_INTEGER: return "integer";
+    case CB_MCP_NUMBER:  return "number";
+    case CB_MCP_BOOLEAN: return "boolean";
+    case CB_MCP_OBJECT:  return "object";
+    case CB_MCP_ARRAY:   return "array";
+    case CB_MCP_NULL:    return "null";
+    }
+    return NULL;
+}
+
 // "type": one name, or an array of names in the mask's order.
 static void mcp_schema_type(cb_jw *w, unsigned kinds) {
-    static const struct {
-        unsigned    kind;
-        const char *name;
-    } NAMES[] = { { CB_MCP_STRING, "string" }, { CB_MCP_INTEGER, "integer" }, { CB_MCP_NUMBER, "number" }, { CB_MCP_BOOLEAN, "boolean" },
-                  { CB_MCP_OBJECT, "object" }, { CB_MCP_ARRAY, "array" },     { CB_MCP_NULL, "null" } };
     int count = 0;
-    for (size_t i = 0; i < sizeof NAMES / sizeof NAMES[0]; i++) count += (kinds & NAMES[i].kind) != 0;
+    for (unsigned bit = CB_MCP_STRING; bit <= CB_MCP_NULL; bit <<= 1) count += (kinds & bit) != 0;
     cb_jw_key(w, "type");
     if (count != 1) cb_jw_arr(w);
-    for (size_t i = 0; i < sizeof NAMES / sizeof NAMES[0]; i++)
-        if (kinds & NAMES[i].kind) cb_jw_str(w, NAMES[i].name);
+    for (unsigned bit = CB_MCP_STRING; bit <= CB_MCP_NULL; bit <<= 1)
+        if (kinds & bit) cb_jw_str(w, cb_js_mcp_kind_name(bit));
     if (count != 1) cb_jw_end(w);
 }
 
