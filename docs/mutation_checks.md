@@ -2281,6 +2281,7 @@ One mutant survived and is equivalent: `mcp_integral`'s scan for `.`, `e` and `E
 - core_json.c: `cb_js_mcp_first_unknown`'s cut loop removed (the 64 bytes taken as they are) -> `an_unknown_member_is_cut_on_a_character` the refusal text and `cb_js_mcp_strict(g_a.body, g_a.len) == CB_OK` (a 2, 3 or 4 byte character straddling byte 64).
 - core_json.c: the one kind-name table names NUMBER "float" -> `the_kind_names_are_one_table` cb_js_mcp_kind_name(T[i].kind) == T[i].name, `input_schema_byte_for_byte` the schema string and `validation_holds_the_table` "argument ratio: must be number" (both the schema's "type" and a refusal read the same function).
 - mcp.c: a refusal's kind names joined with " " not " or " -> `validation_holds_the_table` refusal_of("{\"text\":\"t\",\"n\":\"3\"}") == "argument n: must be integer or null".
+- mcp.c: the name check (a tool's and a parameter's, now one function) takes '.', '[' and ']' -> `boot_refuses_a_malformed_table` check_param(".name = \"a.b\"") == CB_E_INVALID and check_param(".name = \"a[0]\"") == CB_E_INVALID (and a tool named "a.b").
 
 ## Floating-point parsing (2026-12-03: num_parse_f64 and num_format_f64, lib/num_parse.h)
 
