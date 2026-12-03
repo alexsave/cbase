@@ -198,7 +198,7 @@ static void a_crash_before_the_rename_leaves_the_old_object(void) {
     T_EQ_STR(s, "old");   // the old object is whole
     free(s);
     char cmd[700];
-    snprintf(cmd, sizeof cmd, "test \"$(ls %s | wc -l)\" = 1", g_place);   // and no temporary file stays
+    snprintf(cmd, sizeof cmd, "test $(ls %s | wc -l) -eq 1", g_place);   // and no temporary file stays
     T_EQ_INT(system(cmd), 0);
     // A first put that fails leaves no object at all.
     cb_blob_dir_rename = failing_rename;
