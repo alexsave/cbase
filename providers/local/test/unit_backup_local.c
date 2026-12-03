@@ -1069,7 +1069,8 @@ static void the_status_and_the_log_line_carry_the_times_and_counts(void) {
 // ---- the settings ---------------------------------------------------------------------------
 
 static const char *const SETTINGS[] = { "CBASE_BACKUP_BUCKET", "CBASE_BACKUP_DIR", "CBASE_BACKUP_KEEP_DAYS", "CBASE_BACKUP_HOOK",
-                                        "CBASE_BACKUP_HOOK_TIMEOUT_S", "CBASE_BACKUP_PING_URL", "CBASE_BACKUP_KEY" };
+                                        "CBASE_BACKUP_HOOK_TIMEOUT_S", "CBASE_BACKUP_PING_URL", "CBASE_BACKUP_KEY",
+                                        "CBASE_BACKUP_INTERVAL_S" };
 
 static void clear_settings(void) {
     for (size_t i = 0; i < sizeof SETTINGS / sizeof SETTINGS[0]; i++) unsetenv(SETTINGS[i]);
@@ -1125,7 +1126,13 @@ static void the_settings_are_refused_when_they_do_not_hold(void) {
     T_EQ_INT(prepare(g_db), CB_OK);
     unsetenv("CBASE_BACKUP_HOOK");
     static const char *const BAD_URL[] = { "http://hc.example/x", "hc.example/x", "https://", "https://:443/x", "https://u@hc.example/x",
-                                           "https://hc.example:0/x", "https://hc.example:99999/x", "https://hc.example:80a/x" };
+                                           "https://hc.example:0/x", "https://hc.example:99999/x", "https://hc.example:80a/x",
+                                           // The URL goes into a request line: a blank, a control byte or a fragment splits or hides it.
+                                           "https://hc.example/a b", "https://hc.exa mple/x", "https://hc.example/x ",
+                                           "https://hc.example/x\r\nHost: evil", "https://hc.example/x\n", "https://hc.example/x\r",
+                                           "https://hc.example/\t", "https://hc.example/x\x01y", "https://hc.example/x\x1f",
+                                           "https://hc.example/x\x7f", "https://hc.example/x#frag", "https://hc.example/x?a=1#f",
+                                           "https://hc.example#x", "https://hc.example:443 /x", "https://hc.example/x?a=b c" };
     for (size_t i = 0; i < sizeof BAD_URL / sizeof BAD_URL[0]; i++) {
         setenv("CBASE_BACKUP_PING_URL", BAD_URL[i], 1);
         T_EQ_INT(prepare(g_db), CB_E_INVALID);
@@ -1137,6 +1144,72 @@ static void the_settings_are_refused_when_they_do_not_hold(void) {
     T_EQ_INT(chmod(g_place, 0777), 0);
     T_EQ_INT(prepare(g_db), CB_E_INVALID);
     T_EQ_INT(chmod(g_place, 0700), 0);
+    clear_settings();
+}
+
+static void the_interval_and_the_key_are_refused_when_they_do_not_hold(void) {
+    fresh();
+    clear_settings();
+    setenv("CBASE_BACKUP_DIR", g_place, 1);
+    static const char *const BAD_INTERVAL[] = { "0", "86401", "-1", "x", "1.5", "99999999999999999999" };
+    for (size_t i = 0; i < sizeof BAD_INTERVAL / sizeof BAD_INTERVAL[0]; i++) {
+        setenv("CBASE_BACKUP_INTERVAL_S", BAD_INTERVAL[i], 1);
+        T_EQ_INT(prepare(g_db), CB_E_INVALID);
+    }
+    setenv("CBASE_BACKUP_INTERVAL_S", "1", 1);
+    T_EQ_INT(prepare(g_db), CB_OK);
+    setenv("CBASE_BACKUP_INTERVAL_S", "86400", 1);
+    T_EQ_INT(prepare(g_db), CB_OK);
+    unsetenv("CBASE_BACKUP_INTERVAL_S");
+    // A key is relative and every segment of it names something.
+    static const char *const BAD_KEY[] = { "../x", "/abs/key", "a//b", "a/./b", "x/", "a/../../b", "." };
+    for (size_t i = 0; i < sizeof BAD_KEY / sizeof BAD_KEY[0]; i++) {
+        setenv("CBASE_BACKUP_KEY", BAD_KEY[i], 1);
+        T_EQ_INT(prepare(g_db), CB_E_INVALID);
+    }
+    char longkey[300];
+    memset(longkey, 'k', sizeof longkey - 1);
+    longkey[sizeof longkey - 1] = 0;
+    setenv("CBASE_BACKUP_KEY", longkey, 1);
+    T_EQ_INT(prepare(g_db), CB_E_INVALID);
+    longkey[256] = 0;   // the key's buffer holds 255 characters
+    setenv("CBASE_BACKUP_KEY", longkey, 1);
+    T_EQ_INT(prepare(g_db), CB_E_INVALID);
+    setenv("CBASE_BACKUP_KEY", "sub/ok.sqlite", 1);
+    T_EQ_INT(prepare(g_db), CB_OK);
+    // The same checks for a bucket place, before anything is opened.
+    unsetenv("CBASE_BACKUP_DIR");
+    setenv("CBASE_BACKUP_BUCKET", "some-bucket", 1);
+    setenv("CBASE_BACKUP_KEY", "../x", 1);
+    T_EQ_INT(prepare(g_db), CB_E_INVALID);
+    unsetenv("CBASE_BACKUP_BUCKET");
+    // A key that is the database file itself: a backup would be written over it.
+    char inner[600], dbp[700], symlnk[600];
+    snprintf(inner, sizeof inner, "%s/inner", g_place);
+    T_EQ_INT(mkdir(inner, 0700), 0);
+    snprintf(dbp, sizeof dbp, "%s/inner/live.sqlite", g_place);
+    setenv("CBASE_BACKUP_DIR", g_place, 1);
+    setenv("CBASE_BACKUP_KEY", "inner/live.sqlite", 1);
+    T_EQ_INT(prepare(dbp), CB_E_INVALID);   // the file does not exist yet: the paths are compared
+    char dbsym[700];
+    snprintf(symlnk, sizeof symlnk, "%s/link", g_dir);
+    T_EQ_INT(symlink(inner, symlnk), 0);
+    snprintf(dbsym, sizeof dbsym, "%s/link/live.sqlite", g_dir);
+    T_EQ_INT(prepare(dbsym), CB_E_INVALID);   // not there yet, named through a symlink to the same directory
+    char elsewhere[700];
+    snprintf(elsewhere, sizeof elsewhere, "%s/db/live.sqlite", g_dir);
+    T_EQ_INT(prepare(elsewhere), CB_OK);   // the same name in another directory is another file
+    write_file(dbp, "x", 0600);
+    T_EQ_INT(prepare(dbp), CB_E_INVALID);   // it does
+    T_EQ_INT(prepare(dbsym), CB_E_INVALID);
+    setenv("CBASE_BACKUP_KEY", "inner/other.sqlite", 1);
+    T_EQ_INT(prepare(dbsym), CB_OK);   // another file of the same directory is fine
+    setenv("CBASE_BACKUP_KEY", "inner/live.sqlite", 1);
+    char dbcopy[700];
+    snprintf(dbcopy, sizeof dbcopy, "%s/db/linked.sqlite", g_dir);
+    snprintf(dbp, sizeof dbp, "%s/inner/live.sqlite", g_place);
+    T_EQ_INT(link(dbp, dbcopy), 0);
+    T_EQ_INT(prepare(dbcopy), CB_E_INVALID);   // a hard link to it is the same file
     clear_settings();
 }
 
@@ -1257,6 +1330,7 @@ int main(void) {
     T_RUN(a_failure_does_not_use_up_the_day);
     T_RUN(serve_starts_with_the_defaults_and_says_so);
     T_RUN(the_settings_are_refused_when_they_do_not_hold);
+    T_RUN(the_interval_and_the_key_are_refused_when_they_do_not_hold);
     T_RUN(a_start_restores_from_the_directory_and_stops_when_it_cannot);
     spawner_down();
     char cmd[300];
