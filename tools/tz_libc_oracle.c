@@ -22,7 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include "tz/tz.h"
+#include "../lib/tz/tz.h"
 
 // Instants where libc and lib/tz are allowed to differ, each with its reason: [from, to) in UTC
 // seconds, in one zone. Empty while every zone agrees; a line here is a decision, and a stale line
