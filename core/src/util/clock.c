@@ -18,7 +18,7 @@ int64_t cb_thread_cpu_us(void) { return host_thread_cpu_us(); }
 void cb_sleep_ms(int64_t ms) { host_sleep_ms(ms); }
 
 // Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's
-// days_from_civil), and its inverse. No time zone database, no timegm().
+// days_from_civil), and its inverse (cb_civil_from_days, clock.h). No time zone database, no timegm().
 static int64_t days_from_civil(int64_t y, int m, int d) {
     y -= m <= 2;
     int64_t era = (y >= 0 ? y : y - 399) / 400;
@@ -28,7 +28,7 @@ static int64_t days_from_civil(int64_t y, int m, int d) {
     return era * 146097 + doe - 719468;
 }
 
-static void civil_from_days(int64_t z, int64_t *y, int *m, int *d) {
+void cb_civil_from_days(int64_t z, int64_t *y, int *m, int *d) {
     z += 719468;
     int64_t era = (z >= 0 ? z : z - 146096) / 146097;
     int64_t doe = z - era * 146097;
@@ -45,7 +45,7 @@ int cb_iso8601(int64_t ms, char *out, size_t cap) {
     int64_t days = ms >= 0 ? ms / 86400000 : -((-ms + 86399999) / 86400000);
     int64_t rem = ms - days * 86400000;
     int64_t y; int mo, d;
-    civil_from_days(days, &y, &mo, &d);
+    cb_civil_from_days(days, &y, &mo, &d);
     int h = (int)(rem / 3600000), mi = (int)(rem / 60000 % 60), s = (int)(rem / 1000 % 60);
     int frac = (int)(rem % 1000);
     int n = snprintf(out, cap, "%04lld-%02d-%02dT%02d:%02d:%02d.%03d000+00:00",
