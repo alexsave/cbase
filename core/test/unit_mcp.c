@@ -656,6 +656,18 @@ static const cb_mcp_param PAINT[] = {
     { .name = "loose", .kinds = CB_MCP_OBJECT, .props = LOOSE, .n_props = 1 },
 };
 
+// The one table of kind names: each kind by itself, nothing for none or for several.
+static void the_kind_names_are_one_table(void) {
+    static const struct { unsigned kind; const char *name; } T[] = {
+        { CB_MCP_STRING, "string" }, { CB_MCP_INTEGER, "integer" }, { CB_MCP_NUMBER, "number" }, { CB_MCP_BOOLEAN, "boolean" },
+        { CB_MCP_OBJECT, "object" }, { CB_MCP_ARRAY, "array" }, { CB_MCP_NULL, "null" },
+    };
+    for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) T_EQ_STR(cb_js_mcp_kind_name(T[i].kind), T[i].name);
+    T_CHECK(cb_js_mcp_kind_name(0) == NULL);
+    T_CHECK(cb_js_mcp_kind_name(CB_MCP_STRING | CB_MCP_NULL) == NULL);
+    T_CHECK(cb_js_mcp_kind_name(0x80) == NULL);
+}
+
 // A strict object's unknown member is named in the refusal, cut to 64 bytes at a whole character: the
 // reply is still valid JSON, which a byte cut inside a character would not be.
 static void an_unknown_member_is_cut_on_a_character(void) {
@@ -1269,6 +1281,7 @@ int main(void) {
     T_RUN(edge_refuses_what_is_not_strict_json);
     T_RUN(edge_refuses_what_is_not_one_message);
     T_RUN(validation_holds_the_table);
+    T_RUN(the_kind_names_are_one_table);
     T_RUN(an_unknown_member_is_cut_on_a_character);
     T_RUN(input_schema_byte_for_byte);
     T_RUN(tools_list_keeps_the_table);

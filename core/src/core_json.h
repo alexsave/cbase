@@ -319,6 +319,11 @@ int cb_js_mcp_strict(const char *p, size_t n);
 // A string value's decoded length in *len: CB_OK; CB_E_INVALID for no string, or one holding a NUL.
 int cb_js_mcp_str_len(cb_mcp_val v, size_t *len);
 
+// The JSON Schema name of one CB_MCP_* kind ("string", "integer", ...), or NULL for anything that is not
+// exactly one kind. The one table of them: the input schema's "type" and a refusal's "must be string or
+// null" both read it, in the order of the bits.
+const char *cb_js_mcp_kind_name(unsigned kind);
+
 // A strict object's first member whose name is none of props' (unescaped, into name with a NUL,
 // cut at a whole UTF-8 sequence to fit): true, or false when every member is known.
 bool cb_js_mcp_first_unknown(cb_mcp_val obj, const cb_mcp_param *props, int n_props, char *name, size_t cap);
