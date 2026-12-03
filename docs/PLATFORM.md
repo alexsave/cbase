@@ -478,7 +478,7 @@ RUNBOOK.md's backup section is the operator's view of these settings.
 Every number is read with `lib/num_parse.h`.
 A value out of range (the interval included), a key that is not a key or names the database file, a hook that is not an executable by an absolute path, or a URL that is not `https://` or holds a blank, a control character or `#` refuses the start.
 The day is the UTC day, from `cb_civil_from_days` (`core/src/util/clock.h`) on the wall clock.
-The first successful backup of a day also puts the daily; the oldest dailies are deleted through the blob's `del` (a place without one keeps them, said once in the log).
+The first successful backup of a day also puts the daily, which holds the SQLite database only (a write-behind layer's manifest and segments are the product's to back up); the oldest dailies are deleted through the blob's `del` (a place without one keeps them, said once in the log).
 A daily is written only for a day after the last one: a clock stepped back rewrites no earlier daily, and the log says so once.
 The sweep is skipped, with a WARN naming both days, when the day is more than two days past the last daily, so a clock that jumped forward ages nothing out.
 The last daily's day survives a restart: `<db>.backup-daily` beside the database holds it as text (written atomically after each daily), and a directory place is asked for today's daily as well; a restart on a day that has its daily keeps no second one, runs no hook and sends no check-in.
