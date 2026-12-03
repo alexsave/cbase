@@ -2632,3 +2632,10 @@ providers/local/ops/mac_app.sh health(); the test is providers/local/ops/test/ma
 - The repro first: on us-east-3 openloops serves its own /health ("openloops ok"), and the check that wanted "ok cbase " failed a good install. With the stub answering like openloops, the old health() -> red at `install succeeds`, `upgrade succeeds`, `an app with its own /health body is healthy` and 11 more (96 assertions, 14 failed).
 - The body comparison dropped (any two 200s pass) -> red at `upgrade fails when the public 200 is not the app's own answer` and `status reports a public 200 that is not the app's own answer`.
 - The retry dropped (one try) -> red at `upgrade waits out a public 502 at the start` (got `1 1`, want `0 3`).
+## The pages' form-action names the redirect URI (2026-12-03: oauth-csp-form-action)
+
+core/src/oauth/oauth_pages.c cb_page_csp_for and cb_page_send_to, core/src/oauth/oauth_authorize.c render_login and render_consent; the tests are example/mcp_todo/test/oauth_browser.mjs (headless Chrome) and core/test/unit_oauth_flow.c.
+- The repro first: on main the browser test fails at `the browser never reached http://127.0.0.1:<port>/callback: Sending form data to 'http://127.0.0.1:<port>/authorize' violates the following Content Security Policy directive: "form-action 'self'"`.
+- cb_page_send_to sending CB_PAGE_CSP ('self' alone) -> the browser test red with the same line.
+- ';' and ',' taken as path bytes (not encoded) -> red at unit_oauth_flow.c `form_action_names_the_redirect_uri` `cb_buf_cstr(&b) == want`.
+- render_consent back on cb_page_send -> red at `check_page_headers` `has_header("Content-Security-Policy", forms ? CSP_TO : CSP)` in `the_whole_flow` and `pages_escape_and_carry_headers`.

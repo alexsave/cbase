@@ -284,7 +284,8 @@ static void render_login(const cb_ctx *ctx, const azq *a, cb_http_res *res, int 
     cb_buf b;
     cb_buf_init(&b);
     cb_page_login(&b, &v);
-    cb_page_send(res, status, &b);
+    // The login's POST can end in the redirect to the client (a consent given before): form-action names it.
+    cb_page_send_to(res, status, &b, a->p.redirect_uri);
     cb_buf_free(&b);
     if (retry_s > 0) {
         char s[16];
@@ -316,7 +317,8 @@ static void render_consent(const cb_ctx *ctx, const azq *a, cb_http_res *res, co
     cb_buf b;
     cb_buf_init(&b);
     cb_page_consent(&b, &v);
-    cb_page_send(res, 200, &b);
+    // Allow and Deny both end in the redirect to the client: form-action names it.
+    cb_page_send_to(res, 200, &b, a->p.redirect_uri);
     cb_buf_free(&b);
 }
 
