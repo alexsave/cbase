@@ -96,7 +96,9 @@ int cb_hook_run(const char *exe, const char *arg, int timeout_s, cb_hook_result 
     memset(r, 0, sizeof *r);
     r->status = -1;
     int p[2];
-    if (pipe2(p, O_CLOEXEC) != 0) return CB_E_IO;
+    // pipe(2) and FD_CLOEXEC, not pipe2 (macOS has none): the ends close on exec except the one dup2 gives fd 2.
+    if (pipe(p) != 0) return CB_E_IO;
+    for (int i = 0; i < 2; i++) (void)fcntl(p[i], F_SETFD, FD_CLOEXEC);
     char **env = hook_env();
     posix_spawn_file_actions_t fa;
     posix_spawnattr_t at;
