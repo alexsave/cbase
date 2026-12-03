@@ -1,7 +1,8 @@
-// tz.h - time zones from one POSIX TZ rule per zone, transitions computed on demand.
+// tz.h - time zones: the one zone engine. A POSIX TZ rule per zone, transitions computed on demand,
+// and for a server every zone's whole history, compiled in from the same pinned tzdata.
 //
-// A zone is its IANA name and one rule string: the footer of the zone's TZif file (RFC 8536
-// section 3.3), POSIX TZ with RFC 8536's two extensions:
+// A zone is its IANA name, one rule string and an optional history (tz_hist below). The rule is the
+// footer of the zone's TZif file (RFC 8536 section 3.3), POSIX TZ with RFC 8536's two extensions:
 //
 //     std offset [dst [offset] [,start[/time],end[/time]]]
 //
@@ -13,29 +14,43 @@
 //   * a rule with no DST part is a fixed offset. A DST part with no dates takes the POSIX default
 //     dates (M3.2.0, M11.1.0); lib/tz/tzdb.tsv never holds that form.
 //
-// Every number is read by num_parse_i64. Freestanding: no allocation, no libc, no clock and no
-// libc time function (core/test/unit_time_gate.c holds that); the time comes from the caller.
+// The history is the zone file's transitions (UTC seconds), the type each one starts and the types
+// (an offset in seconds, since a local mean time has seconds; a DST flag; an abbreviation). Before
+// the first transition the zone is in type 0 (RFC 8536); between transitions in the type of the last
+// one at or before the instant; from the last transition on it follows its rule, through the same rule
+// code as a zone without a history. A zone without one is its rule at every instant.
 //
-// WHERE THE ZONES COME FROM. An app names its zones in its Makefile (APP_TZ_ZONES); cbase.mk writes
-// build/gen/tz_zones.c from lib/tz/tzdb.tsv with exactly those, in that order, and the app links
-// only those. The IANA name is a zone's key: tz_find(name) is how an app reaches a zone, and an app
-// stores the name, never the index. The index is a handle for one process (a position in
-// APP_TZ_ZONES), valid until the next build.
+// Every number is read by num_parse_i64. Freestanding: no allocation, no libc, no clock and no
+// libc time function (core/test/unit_time_gate.c holds that); the time comes from the caller, and the
+// history is const data.
+//
+// WHERE THE ZONES COME FROM. One pinned tzdata release (`make tz-update TZDATA=<dir>`, tools/tz_gen.py)
+// writes lib/tz/tzdb.tsv (every zone's rule) and lib/tz/tzhist.c (every zone with its history). A
+// product links one of two tables:
+//   * APP_TZ_ZONES (a browser page, a small product): cbase.mk writes build/gen/tz_zones.c from tzdb.tsv
+//     with exactly the zones the app names, in that order, rules only; the handle is a position in
+//     APP_TZ_ZONES. A time before a zone adopted its current rule is computed with today's rule, which
+//     can be wrong (New York before 2007): fine for upcoming events, wrong for history.
+//   * APP_TZ_HISTORY := 1 (a server): lib/tz/tzhist.c, every zone of the release sorted by name, each
+//     with its rule and history; the handle is a position in that table. About 290 KB of a binary.
+// The IANA name is a zone's key: tz_find(name) is how an app reaches a zone, and an app stores the
+// name, never the index. The index is a handle for one process, valid until the next build.
 //
 // LOCAL TIME. A local time is a day (days since 1970-01-01) and a minute of that day (0..1439).
-//   * In a spring-forward gap (a local time that never happens) the time moves forward by the gap:
-//     02:30 on the day New York springs forward is 03:30 EDT, 07:30 UTC.
-//   * In a fall-back overlap (a local time that happens twice) the first one is taken, the earlier
-//     UTC instant: 01:30 on the day New York falls back is 01:30 EDT, 05:30 UTC.
+//   * In a gap (a local time that never happens) the time moves forward by the gap: 02:30 on the day
+//     New York springs forward is 03:30 EDT, 07:30 UTC; 02:30 on 2011-03-27 in Moscow, whose standard
+//     offset went from +3 to +4, is 03:30 +4.
+//   * In an overlap (a local time that happens twice) the first one is taken, the earlier UTC instant:
+//     01:30 on the day New York falls back is 01:30 EDT, 05:30 UTC.
+// That is RFC 5545's rule, for the rule's own transitions and the history's alike.
 //
 // THE STATED LIMITS.
 //   * Four zones of tzdata 2026f are not in lib/tz/tzdb.tsv (tools/tz_skip.txt): Asia/Gaza and Asia/Hebron
 //     (DST suspended for Ramadan in explicit transitions to 2086) and America/Havana and Cuba (no DST end
-//     in 2026), whose files hold transitions their footer rule cannot say. An app that names one is
-//     stopped at build time. Supporting them (keeping their explicit future transitions) is a later decision.
-//   * Past transitions are not represented. A time before a zone adopted its current
-// rule is computed with today's rule, which can be wrong (New York before 2007, for example). That
-// is fine for upcoming events and wrong for history.
+//     in 2026), whose files hold transitions their footer rule cannot say. An app that names one in
+//     APP_TZ_ZONES is stopped at build time. They are in lib/tz/tzhist.c with those explicit transitions,
+//     so APP_TZ_HISTORY answers them right.
+//   * Without APP_TZ_HISTORY, past transitions are not represented (above).
 #ifndef SHARED_TZ_H
 #define SHARED_TZ_H
 
@@ -43,10 +58,28 @@
 
 #define TZ_ABBR_MAX 8   // an abbreviation and its NUL
 
-// A zone: what build/gen/tz_zones.c holds.
+// One type of a zone's history (RFC 8536 section 3.2's ttinfo): an offset east of UTC in seconds (a
+// local mean time has seconds), whether it is DST, and its abbreviation.
 typedef struct {
-    const char *name;   // the IANA name
-    const char *rule;   // the POSIX rule
+    int32_t utoff;
+    uint8_t isdst;
+    char    abbr[TZ_ABBR_MAX];
+} tz_type;
+
+// A zone's history: n transitions in UTC seconds, ascending, and the type each one starts. Before at[0]
+// the zone is in types[0]; from at[j] to at[j + 1] in types[idx[j]]; from at[n - 1] on, the rule.
+typedef struct {
+    int32_t        n, ntypes;
+    const int64_t *at;
+    const uint8_t *idx;
+    const tz_type *types;
+} tz_hist;
+
+// A zone: what build/gen/tz_zones.c (no history) or lib/tz/tzhist.c (APP_TZ_HISTORY) holds.
+typedef struct {
+    const char    *name;   // the IANA name
+    const char    *rule;   // the POSIX rule
+    const tz_hist *hist;   // its history, or NULL: the rule at every instant
 } tz_zone;
 
 // One end of a DST period.
@@ -64,6 +97,15 @@ typedef struct {
     tz_date start, end;   // the DST period begins at start and ends at end
 } tz_rule;
 
+// THE SUPPORTED RANGE. Days (since 1970-01-01) within +-TZ_DAY_LIMIT, about +-5.47 million years: the
+// calendar works in 32 bits, and every intermediate of a lookup (a day, a year, a rule's transition, an
+// offset either side) fits there with room to spare. tz_utc_ms takes a day in the range, and tz_local,
+// tz_offset_s and tz_isdst a UTC instant (ms) within +-TZ_MS_LIMIT, three days more than the range in ms so
+// that every answer of tz_utc_ms (a day, a minute and an offset away from its day) is itself in range;
+// outside it each returns its error value and writes nothing.
+#define TZ_DAY_LIMIT 2000000000
+#define TZ_MS_LIMIT  ((int64_t)(TZ_DAY_LIMIT + 3) * 86400000)
+
 // tz_utc_ms answers.
 enum { TZ_OK = 0, TZ_GAP = 1, TZ_OVERLAP = 2, TZ_ERR = -1 };
 
@@ -79,12 +121,18 @@ const char *tz_zone_rule(int zone);
 
 // A local day and minute in a zone to a UTC instant in ms. TZ_OK for a time that happens once,
 // TZ_GAP when it fell in a spring-forward gap and was moved forward, TZ_OVERLAP when it happens
-// twice and the first was taken; TZ_ERR (nothing written) for a bad zone or a minute outside 0..1439.
+// twice and the first was taken; TZ_ERR (nothing written) for a bad zone, a minute outside 0..1439 or a day
+// outside +-TZ_DAY_LIMIT.
 int tz_utc_ms(int zone, int32_t day, int minute, int64_t *utc_ms);
 // A UTC instant (ms) in a zone to its local day, local minute, abbreviation (TZ_ABBR_MAX bytes,
-// NUL-terminated) and offset east of UTC in whole minutes. Any output may be NULL. 0, or -1 for a bad zone.
+// NUL-terminated) and offset east of UTC in whole minutes. Any output may be NULL. 0, or -1 for a bad zone
+// or an instant outside +-TZ_MS_LIMIT.
 // (The design gave abbr as const char **: a rule is parsed per call and has no string to point into.)
 int tz_local(int zone, int64_t utc_ms, int32_t *day, int *minute, char *abbr, int *offset_min);
+// The exact offset east of UTC in seconds at a UTC instant (ms): 0, or -1 (nothing written) for a bad zone or an instant outside +-TZ_MS_LIMIT.
+int tz_offset_s(int zone, int64_t utc_ms, int *offset_s);
+// Whether a UTC instant (ms) is in DST in a zone: 1 or 0, or -1 for a bad zone or an instant outside +-TZ_MS_LIMIT.
+int tz_isdst(int zone, int64_t utc_ms);
 
 // The same two over a parsed rule, and the rule's parts, for the tests and for a caller with a rule in hand.
 int tz_rule_parse(const char *rule, tz_rule *out);   // 0, or -1 (out untouched) for text that is not a rule

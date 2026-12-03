@@ -306,17 +306,21 @@ The C library's parsers took a leading blank and `+`, `strtoull` wrapped `-1` to
 
 ## Time zones and the calendar
 
-A time zone is its IANA name and one POSIX TZ rule string, the footer of the zone's TZif file (RFC 8536 section 3.3): `EST5EDT,M3.2.0,M11.1.0`, `CET-1CEST,M3.5.0,M10.5.0/3`, `KST-9`, `<+08>-8`.
-`lib/tz/tz.h` parses the rule on each call and computes the two transitions of a year from the calendar; there is no transition table, and no libc time function, clock or allocation, so the same file compiles into a wasm module.
-A local time is a day and a minute: one in a spring-forward gap moves forward by the gap, and one in a fall-back overlap takes the first instant.
-Past transitions are not represented, so a time before a zone adopted its current rule is computed with today's rule; that is fine for upcoming events and wrong for history, and `tz.h` says so.
-An app names its zones (`APP_TZ_ZONES`), `cbase.mk` writes `build/gen/tz_zones.c` from the committed `lib/tz/tzdb.tsv` with an awk script, and the app links only those zones.
-The zone's name is its key; the handle `tz_find` answers is a position in that list, valid for one build.
-`make tz-update TZDATA=<zoneinfo dir>` is the one place Python and the tzdata files are used: `tools/tz_gen.py` reads each file's footer into `tzdb.tsv`, checks that the footer reproduces the file's own transitions after the day it runs, and writes the test oracle `lib/tz/test/transitions.tsv` from Python's zoneinfo.
-A zone whose file disagrees with its footer after that day (a rule change tzdata has already scheduled, or a DST it has suspended) stops the generator unless `tools/tz_skip.txt` lists it, which leaves it out of the tsv: a decision, and one that is refused once it is stale.
+There is one zone engine, `lib/tz/tz.h`, and one pinned tzdata release, from which every zone table is generated.
+A time zone is its IANA name, one POSIX TZ rule string (the footer of the zone's TZif file, RFC 8536 section 3.3: `EST5EDT,M3.2.0,M11.1.0`, `CET-1CEST,M3.5.0,M10.5.0/3`, `KST-9`, `<+08>-8`) and an optional history: its transitions in UTC seconds, a type per transition, and the types, each an offset in seconds, a DST flag and an abbreviation.
+Before its first transition a zone is in type 0, between transitions in the type of the last one at or before the instant, and from its last transition on it follows its rule, through the same rule code a zone without a history uses.
+The rule is parsed on each call and the two transitions of a year are computed from the calendar; the history is const data; there is no libc time function, clock or allocation, so the same file compiles into a wasm module.
+A local time is a day and a minute: one in a gap (a spring-forward, or a standard offset moving forward as Moscow's did in 2011) moves forward by the gap, and one in an overlap takes the first instant, whether the change is the rule's or an explicit transition's.
+A browser page links footers only: an app names its zones (`APP_TZ_ZONES`), `cbase.mk` writes `build/gen/tz_zones.c` from the committed `lib/tz/tzdb.tsv` with an awk script, and the app links only those zones, with no history, so a time before a zone adopted its current rule is computed with today's rule.
+A server sets `APP_TZ_HISTORY := 1` and links the committed `lib/tz/tzhist.c`, every zone of the release with its whole history (about 290 KB of a server binary), so `tz_find` answers any IANA zone and New York in 2006 or Moscow in 2011 reads as it was.
+The history is compiled in rather than read from the machine's zoneinfo at run time: the answer is deterministic, a static build depends on no file, and a server and a page built from the same commit agree, since both read the same release through the same code.
+The zone's name is its key; the handle `tz_find` answers is a position in the linked table, valid for one build, which is why the two settings cannot be combined.
+`make tz-update TZDATA=<zoneinfo dir>` is the one place Python and the tzdata files are used: `tools/tz_gen.py` reads each file's footer into `tzdb.tsv` and each file's transitions into `tzhist.c` (the trailing ones the rule reproduces trimmed, identical histories shared), and writes the test oracle `lib/tz/test/transitions.tsv` from Python's zoneinfo.
+It writes nothing until `tzhist.c` agrees with `tzdb.tsv` and `tools/tz_libc_oracle.c`, built against the new table, agrees with the C library's `localtime_r` reading the same files on every zone's transitions and a 169-hour step from 1900 to 2100.
+A zone whose file disagrees with its footer after the day the generator runs (a rule change tzdata has already scheduled, or a DST it has suspended) stops the generator unless `tools/tz_skip.txt` lists it, which leaves it out of the tsv, where its footer alone would be wrong; it stays in `tzhist.c`, whose explicit transitions say it right.
 `lib/ics` writes an RFC 5545 calendar file and a web calendar link into the caller's buffer, snprintf-style.
 A repeating event takes a zone and is written `DTSTART;TZID=<name>:<local>` with a VTIMEZONE made from the same rule, so a weekly 07:00 run keeps 07:00 across DST (written in UTC it shows an hour off in a calendar app after each change); a one-off event stays in UTC.
-`core/test/unit_time_gate.c` fails on `localtime`, `localtime_r`, `gmtime`, `mktime` or `tzset` in the sources, so a zone lookup through the C library cannot creep in.
+`core/test/unit_time_gate.c` fails on `localtime`, `localtime_r`, `gmtime`, `mktime` or `tzset` in the sources, so a zone lookup through the C library cannot creep in; the libc differential `tools/tz_libc_oracle.c` is the one file it exempts, and a test pins that list.
 
 ## Tests
 
