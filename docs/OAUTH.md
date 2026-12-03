@@ -10,6 +10,7 @@ cbase is an OAuth 2.1 authorization server for the app that links it.
 An MCP client (Claude's custom connectors first) registers itself, sends the person to a login page and a consent page, gets tokens, and calls the app's protected route (`/mcp` by default) with them.
 The people are the accounts the platform already has: a username and a password, the same rules, rate limits and lockout as `/v1/auth/signin`.
 An app turns it on with `cb_app.oauth_server = true` and protects a route with one call, `cb_oauth_require` (section 4).
+An app whose route is an MCP server of tools need not write it: `cb_app.mcp_tools` has the platform serve the tools at the resource path, behind this server and `cb_oauth_require` with the scope `mcp` (docs/PLATFORM.md section 2.13).
 
 The pieces:
 
@@ -27,6 +28,7 @@ The pieces:
 | The rows | `core/src/store/store.h` (`cb_oauth_*_row`), `providers/local/sql/schema.sql`, `core/src/store/rows_auth.c` |
 | The settings | `core/src/config.c` (`CBASE_OAUTH_*`, `CBASE_TRUSTED_PROXIES`) |
 | The viewer address behind a proxy | `core/src/net/trusted_proxy.c`, `core/src/rate_limits.c` (`cb_viewer_key`) |
+| The MCP server of tools at the resource path (`cb_app.mcp_tools`) | `core/src/mcp/mcp.c`, its JSON in `core/src/core_json.c` (docs/PLATFORM.md 2.13) |
 | The example app | `example/mcp_todo/` |
 | The tests | `core/test/unit_oauth*.c`, `core/test/unit_trusted_proxy.c`, the OAuth cases of `unit_auth.c`, `unit_jwt.c` and `core/test/conformance/auth.c`, `example/mcp_todo/test/smoke_mcp_todo.c` |
 | The fuzz targets | `core/fuzz/fz_oauth_authorize.c`, `fz_oauth_form.c`, `fz_oauth_register.c`, `fz_forwarded.c` |
@@ -215,6 +217,7 @@ The `error` attribute appears only when a token was presented (RFC 6750 section 
 The `scope` of a `401` is the route's required scope, so a client learns what to ask for.
 Every answer carries `Cache-Control: no-store`.
 Each string above was read off a running server.
+The platform's MCP route (`cb_app.mcp_tools`, docs/PLATFORM.md 2.13) calls it with the scope `mcp`, after its Origin rule and before anything else.
 
 ## 4. Settings, and turning it on
 

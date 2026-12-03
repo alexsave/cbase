@@ -280,13 +280,14 @@ JSON appears only where something outside cbase sets the format and cannot be ch
 
 1. AWS's APIs: the Lambda event and response envelope, the Runtime API's error body, DynamoDB, the self-invoke payload Lambda Invoke carries, IoT Core's custom authorizer request and its policy answer, and SSM.
 2. OpenID Connect: a provider's ID token header and claims, its published keys (JWKS), its token endpoint's answer, and the client secret Sign in with Apple wants as a signed claim set.
-3. A product's own foreign API, in the one file it names (`APP_JSON_FILES`), under the same rule. The MCP example's JSON-RPC (the Model Context Protocol, a format of Anthropic's and the connector clients') is one such file: `example/mcp_todo/src/mcp_json.c`.
+3. The Model Context Protocol's JSON-RPC (a format of Anthropic's and the connector clients'), now the platform's: the MCP module (`core/src/mcp`, docs/PLATFORM.md 2.13) keeps its strict edge parse, its argument getters and every answer in `core/src/core_json.c`, so a product that serves MCP tools writes no JSON.
+   A product's own foreign API still goes in the one file it names (`APP_JSON_FILES`), under the same rule.
 4. The admin console's API, because it is a browser page we own and JSON is what `fetch` reads.
 5. The OAuth 2.1 authorization server's documents (RFC 7591 registration, RFC 8414 and 9728 metadata, RFC 6749 token and error bodies): the RFCs set the format.
 
 ### One file holds all of it
 
-Every JSON shape lives in one file per side: `core/src/core_json.c` (the console, OpenID Connect, the OAuth server's documents) and `providers/aws/src/aws_json.c` (everything AWS's), over the low-level writer and reader `core/src/util/json.c`, which nothing else includes.
+Every JSON shape lives in one file per side: `core/src/core_json.c` (the console, OpenID Connect, the OAuth server's documents, MCP's JSON-RPC) and `providers/aws/src/aws_json.c` (everything AWS's), over the low-level writer and reader `core/src/util/json.c`, which nothing else includes.
 Everything else hands them structs and spans and gets bytes or structs back, so a reader who wants to know what cbase says in JSON reads two files.
 The functions are pure over buffers (no socket, no clock, no randomness), so each shape is checked byte for byte against a recorded body in the unit tests.
 CloudFront's API has no JSON form, so its CreateInvalidation body is the one XML shape, and it is contained the same way, in `aws_json.c`.
