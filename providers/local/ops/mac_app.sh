@@ -223,16 +223,29 @@ unload() {
 
 # Through Caddy on this Mac (--resolve), so it checks the proxy, the certificate and the app, whatever DNS says.
 health() {
-    local url="https://$HOST$PREFIX/health" n=0
+    # A 200 alone proves nothing: the public name's block answers every path no app serves. Only cbase
+    # serve's /health starts its body with "ok cbase " (core/src/routes.c h_health).
+    local url="https://$HOST$PREFIX/health" n=0 body other=""
     while [ $n -lt "$1" ]; do
-        if curl -fsS -m 5 -o /dev/null --resolve "$HOST:443:127.0.0.1" "$url" 2>/dev/null; then
-            echo "$url: ok"
-            return 0
+        if body="$(curl -fsS -m 5 --resolve "$HOST:443:127.0.0.1" "$url" 2>/dev/null)"; then
+            case "$body" in
+                "ok cbase "*)
+                    echo "$url: $body"
+                    return 0
+                    ;;
+                *) other="${body:0:80}" ;;
+            esac
         fi
         n=$((n + 1))
-        [ $n -lt "$1" ] && sleep 1
+        if [ $n -lt "$1" ]; then
+            sleep 1
+        fi
     done
-    echo "$url: no answer after $1 tries; the log is $LOG"
+    if [ -n "$other" ]; then
+        echo "$url: answered, but is not cbase serve's /health (\"$other\"): is the Caddy snippet loaded? the log is $LOG"
+    else
+        echo "$url: no answer after $1 tries; the log is $LOG"
+    fi
     return 1
 }
 
