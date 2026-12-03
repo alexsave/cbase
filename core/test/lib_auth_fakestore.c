@@ -14,6 +14,8 @@
 #define FAKE_CLIENTS  32
 #define FAKE_GRANTS   64
 #define FAKE_CODES    64
+#define FAKE_PASSKEYS 32
+#define FAKE_CHALLENGES 64
 
 typedef struct {
     pthread_mutex_t mu;
@@ -34,6 +36,10 @@ typedef struct {
     cb_oauth_code_row codes[FAKE_CODES];
     int n_codes;
     int takes;   // refresh_take calls
+    cb_passkey_row passkeys[FAKE_PASSKEYS];
+    int n_passkeys;
+    cb_passkey_challenge_row challenges[FAKE_CHALLENGES];
+    int n_challenges;
 } fake;
 
 static fake *F(cb_store *s) { return (fake *)s->impl; }
@@ -426,6 +432,109 @@ int auth_fakestore_clients(cb_store *s) {
     return n;
 }
 
+// ---- the passkeys (store.h passkey_*), with the SQL store's rules ----------------------------------
+
+static int f_challenge_put(cb_store *s, const cb_passkey_challenge_row *r) {
+    if (!cb_passkey_challenge_ok(r)) return CB_E_INVALID;
+    fake *f = F(s);
+    int rc = CB_OK;
+    pthread_mutex_lock(&f->mu);
+    for (int i = 0; i < f->n_challenges;)   // the sweep: every row past its time by the new row's clock
+        if (f->challenges[i].expires_at <= r->created_at) f->challenges[i] = f->challenges[--f->n_challenges];
+        else i++;
+    for (int i = 0; i < f->n_challenges; i++)
+        if (memcmp(f->challenges[i].challenge_hash, r->challenge_hash, 32) == 0) rc = CB_E_CONFLICT;
+    if (rc == CB_OK && f->n_challenges >= FAKE_CHALLENGES) rc = CB_E_DB;
+    if (rc == CB_OK) f->challenges[f->n_challenges++] = *r;
+    pthread_mutex_unlock(&f->mu);
+    return rc;
+}
+
+static int f_challenge_take(cb_store *s, const uint8_t hash[32], int64_t now, cb_passkey_challenge_row *out) {
+    fake *f = F(s);
+    int rc = CB_E_NOT_FOUND;
+    memset(out, 0, sizeof *out);
+    pthread_mutex_lock(&f->mu);
+    for (int i = 0; i < f->n_challenges; i++) {
+        if (memcmp(f->challenges[i].challenge_hash, hash, 32) != 0) continue;
+        if (f->challenges[i].expires_at > now) { *out = f->challenges[i]; rc = CB_OK; }
+        f->challenges[i] = f->challenges[--f->n_challenges];   // taken, or past its time: gone either way
+        break;
+    }
+    pthread_mutex_unlock(&f->mu);
+    return rc;
+}
+
+static int pk_find(fake *f, const uint8_t *id, size_t len) {
+    for (int i = 0; i < f->n_passkeys; i++)
+        if (f->passkeys[i].cred_id_len == len && memcmp(f->passkeys[i].cred_id, id, len) == 0) return i;
+    return -1;
+}
+
+static int f_passkey_put(cb_store *s, const cb_passkey_row *r) {
+    if (!cb_passkey_row_ok(r)) return CB_E_INVALID;
+    fake *f = F(s);
+    int rc = CB_OK;
+    pthread_mutex_lock(&f->mu);
+    if (pk_find(f, r->cred_id, r->cred_id_len) >= 0) rc = CB_E_CONFLICT;
+    else if (f->n_passkeys >= FAKE_PASSKEYS) rc = CB_E_DB;
+    else f->passkeys[f->n_passkeys++] = *r;
+    pthread_mutex_unlock(&f->mu);
+    return rc;
+}
+
+static int f_passkey_get(cb_store *s, const uint8_t *id, size_t len, cb_passkey_row *out) {
+    fake *f = F(s);
+    memset(out, 0, sizeof *out);
+    pthread_mutex_lock(&f->mu);
+    int i = pk_find(f, id, len);
+    if (i >= 0) *out = f->passkeys[i];
+    pthread_mutex_unlock(&f->mu);
+    return i >= 0 ? CB_OK : CB_E_NOT_FOUND;
+}
+
+static int f_passkey_use(cb_store *s, const uint8_t *id, size_t len, int64_t old_count, int64_t new_count, bool bs, int64_t now) {
+    fake *f = F(s);
+    pthread_mutex_lock(&f->mu);
+    int i = pk_find(f, id, len), rc = CB_E_NOT_FOUND;
+    if (i >= 0 && f->passkeys[i].sign_count != old_count) rc = CB_E_CONFLICT;
+    else if (i >= 0) {
+        f->passkeys[i].sign_count = new_count;
+        f->passkeys[i].backup_state = bs;
+        f->passkeys[i].last_used_at = now;
+        rc = CB_OK;
+    }
+    pthread_mutex_unlock(&f->mu);
+    return rc;
+}
+
+static int f_passkey_count(cb_store *s, const char *user_id, int64_t *out) {
+    fake *f = F(s);
+    int64_t n = 0;
+    pthread_mutex_lock(&f->mu);
+    for (int i = 0; i < f->n_passkeys; i++) n += strcmp(f->passkeys[i].user_id, user_id) == 0;
+    pthread_mutex_unlock(&f->mu);
+    *out = n;
+    return CB_OK;
+}
+
+int auth_fakestore_challenges(cb_store *s) {
+    fake *f = F(s);
+    pthread_mutex_lock(&f->mu);
+    int n = f->n_challenges;
+    pthread_mutex_unlock(&f->mu);
+    return n;
+}
+
+int auth_fakestore_passkey_at(cb_store *s, int i, cb_passkey_row *out) {
+    fake *f = F(s);
+    pthread_mutex_lock(&f->mu);
+    int rc = i >= 0 && i < f->n_passkeys ? CB_OK : CB_E_NOT_FOUND;
+    if (rc == CB_OK) *out = f->passkeys[i];
+    pthread_mutex_unlock(&f->mu);
+    return rc;
+}
+
 static void f_close(cb_store *s) { auth_fakestore_free(s); }
 
 static const cb_store_ops FAKE_OPS = {
@@ -455,7 +564,27 @@ static const cb_store_ops FAKE_OPS = {
     .oauth_code_bind = f_oauth_code_bind,
     .oauth_grant_put = f_oauth_grant_put,
     .oauth_grant_get = f_oauth_grant_get,
+    .passkey_challenge_put = f_challenge_put,
+    .passkey_challenge_take = f_challenge_take,
+    .passkey_put = f_passkey_put,
+    .passkey_get = f_passkey_get,
+    .passkey_use = f_passkey_use,
+    .passkey_count = f_passkey_count,
 };
+
+// The same store with the passkey entries left NULL, as the item layout leaves them.
+static cb_store_ops g_no_passkey_ops;
+
+void auth_fakestore_drop_passkey_ops(cb_store *s) {
+    g_no_passkey_ops = FAKE_OPS;
+    g_no_passkey_ops.passkey_challenge_put = NULL;
+    g_no_passkey_ops.passkey_challenge_take = NULL;
+    g_no_passkey_ops.passkey_put = NULL;
+    g_no_passkey_ops.passkey_get = NULL;
+    g_no_passkey_ops.passkey_use = NULL;
+    g_no_passkey_ops.passkey_count = NULL;
+    s->ops = &g_no_passkey_ops;
+}
 
 cb_store *auth_fakestore_new(void) {
     cb_store *s = calloc(1, sizeof *s);

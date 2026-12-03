@@ -27,6 +27,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #define CB_EMAIL_MAX     320
 #define CB_USERNAME_MAX  64    // a product that shows names holds its own cap equal
@@ -167,6 +168,52 @@ typedef struct {
     int64_t expires_at;                           // ms: the session's end
 } cb_oauth_grant_row;
 
+// THE PASSKEYS OF THE OAUTH LOGIN PAGE (docs/OAUTH.md, "Passkeys"; auth/webauthn.h). A passkey is a WebAuthn
+// credential an account registered: the authenticator's credential id is its key, and the row keeps what an
+// assertion is verified against (the COSE_Key as the authenticator wrote it, its algorithm) and what each one
+// moves on (the signature counter, the backup state). A challenge is what one ceremony was issued: single use,
+// five minutes, bound to its kind, to the authorization request it was shown for and, to register, to the
+// account. The store keeps only the challenge's SHA-256, so a row read from the console is no challenge a
+// browser could answer. Nothing in either row is a secret: a public key and counters.
+#define CB_PASSKEY_ID_MAX  1023   // WebAuthn's limit on a credential id (L3 section 7.1)
+#define CB_PASSKEY_KEY_MAX 256    // a COSE_Key: an ES256 key is 77 bytes, an Ed25519 key 42
+#define CB_PASSKEY_FMT_MAX 32     // the attestation statement format's name ("none", "packed", ...)
+
+typedef struct {
+    uint8_t  cred_id[CB_PASSKEY_ID_MAX];
+    size_t   cred_id_len;                          // 1 .. CB_PASSKEY_ID_MAX
+    cb_uuid  user_id;
+    uint8_t  public_key[CB_PASSKEY_KEY_MAX];       // the COSE_Key's bytes
+    size_t   public_key_len;
+    int      alg;                                  // the COSE algorithm: -7 ES256, -8 EdDSA
+    int64_t  sign_count;                           // 0 .. 2^32 - 1
+    bool     backup_eligible, backup_state;        // the BE and BS flags, as last seen
+    char     fmt[CB_PASSKEY_FMT_MAX + 1];
+    int64_t  created_at, last_used_at;             // ms; last_used_at 0 until the first sign-in
+} cb_passkey_row;
+
+typedef enum { CB_PASSKEY_REGISTER = 1, CB_PASSKEY_AUTHENTICATE = 2 } cb_passkey_kind;
+
+typedef struct {
+    uint8_t challenge_hash[32];                    // SHA-256 of the 32 challenge bytes the browser was given
+    int     kind;                                  // cb_passkey_kind
+    uint8_t bind[32];                              // oauth.h cb_oauth_form_bind of the authorization request
+    cb_uuid user_id;                               // CB_PASSKEY_REGISTER: the account; "" otherwise
+    int64_t created_at, expires_at;                // ms
+} cb_passkey_challenge_row;
+
+// The one validity rule of each row, which every backend's put holds (a key past its size, a kind that is none, a
+// non-positive time).
+static inline bool cb_passkey_row_ok(const cb_passkey_row *r) {
+    return r && r->cred_id_len >= 1 && r->cred_id_len <= CB_PASSKEY_ID_MAX && r->public_key_len >= 1 &&
+           r->public_key_len <= CB_PASSKEY_KEY_MAX && r->user_id[0] && r->sign_count >= 0 && r->sign_count <= 0xffffffffLL &&
+           r->created_at > 0 && memchr(r->fmt, 0, sizeof r->fmt) != NULL;
+}
+static inline bool cb_passkey_challenge_ok(const cb_passkey_challenge_row *r) {
+    return r && (r->kind == CB_PASSKEY_REGISTER || r->kind == CB_PASSKEY_AUTHENTICATE) &&
+           (r->kind == CB_PASSKEY_AUTHENTICATE || r->user_id[0]) && r->created_at > 0 && r->expires_at > r->created_at;
+}
+
 typedef bool (*cb_name_fn)(const char *name, void *ud);   // an id, a collection name
 typedef bool (*cb_user_fn)(const cb_user_row *r, void *ud);
 // The admin console's raw browse: one row as name/value text pairs.
@@ -195,7 +242,7 @@ typedef struct cb_store_ops {
     // session_gen one up, none kept (a global sign-out).
     int (*user_end_sessions)(cb_store *s, const char *id);
     int (*user_touch_sign_in)(cb_store *s, const char *id, int64_t at);
-    // Deletes the user and their refresh tokens and identities, and what the product hangs
+    // Deletes the user and their refresh tokens, identities and passkeys, and what the product hangs
     // off the account (cb_store_app delete_keys and delete_txn), the cascade
     // auth.admin.deleteUser had. The product has already redacted what it
     // keeps of the user elsewhere.
@@ -286,6 +333,25 @@ typedef struct cb_store_ops {
     // grant: put replaces; get is CB_E_NOT_FOUND when absent or past expires_at (now_ms).
     int (*oauth_grant_put)(cb_store *s, const cb_oauth_grant_row *r);
     int (*oauth_grant_get)(cb_store *s, const char *session_id, int64_t now_ms, cb_oauth_grant_row *out);
+
+    // The passkeys (cb_passkey_row, cb_passkey_challenge_row). A backend that keeps them sets all six; the item
+    // layout leaves them NULL (CB_E_NOTIMPL), and the OAuth routes refuse to start with CBASE_OAUTH_PASSKEYS=1 on a
+    // store without them (oauth_http.c). Each put refuses a row its rule refuses with CB_E_INVALID.
+    // challenge_put: fresh (CB_E_CONFLICT for a hash that is stored); it first removes every challenge past its
+    // expires_at by the new row's created_at. challenge_take is ATOMIC: it removes the row in the write that reads
+    // it and returns it, so of any number of takes exactly one gets it; CB_E_NOT_FOUND for an unknown hash or a
+    // row past expires_at (now_ms), which goes too.
+    int (*passkey_challenge_put)(cb_store *s, const cb_passkey_challenge_row *r);
+    int (*passkey_challenge_take)(cb_store *s, const uint8_t challenge_hash[32], int64_t now_ms, cb_passkey_challenge_row *out);
+    // passkey_put: fresh (CB_E_CONFLICT when the credential id is registered, to any account). get: by credential
+    // id, CB_E_NOT_FOUND for none. use: the sign-in moves the counter and the backup state on, ONLY when the stored
+    // counter is still old_count (a compare and set: CB_E_CONFLICT when another sign-in moved it first, CB_E_NOT_FOUND
+    // when the passkey is gone). count: how many passkeys the account has.
+    int (*passkey_put)(cb_store *s, const cb_passkey_row *r);
+    int (*passkey_get)(cb_store *s, const uint8_t *cred_id, size_t len, cb_passkey_row *out);
+    int (*passkey_use)(cb_store *s, const uint8_t *cred_id, size_t len, int64_t old_count, int64_t new_count, bool backup_state,
+                       int64_t now_ms);
+    int (*passkey_count)(cb_store *s, const char *user_id, int64_t *out);
 
     // migration (a product's importer): the user as given, insert
     // or replace, with no side effects: unlike user_create, no product items.
@@ -562,7 +628,8 @@ void cb_store_throttle_note(bool gave_up);
 // 10: the product's own upgrade step from 9 (cb_store_app sql_upgrade).
 // 11: the OAuth server's tables (oauth_clients, oauth_codes, oauth_grants).
 // 12: cb_app_schema, the version of the product's own numbered migrations (cb_store_app sql_migrations).
-#define CB_SCHEMA_VERSION 12
+// 13: the OAuth login page's passkeys (passkeys, passkey_challenges).
+#define CB_SCHEMA_VERSION 13
 extern const char cbase_schema_sql[];
 extern const unsigned long cbase_schema_sql_len;
 
