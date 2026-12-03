@@ -115,6 +115,7 @@ static void serve_conn(tls_srv *s, SSL_CTX *ctx, int fd) {
             break;
         }
         if (a == TLS_LATE) poll(NULL, 0, 200);
+        if (a == TLS_LATER) poll(NULL, 0, 1000);
         if (io_write(ssl, fd, out.p, (int)out.len) <= 0) break;
         if (a == TLS_CLOSE) { if (ssl) SSL_shutdown(ssl); break; }
         if (a == TLS_DROP) drop_next = true;
