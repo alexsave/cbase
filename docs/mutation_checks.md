@@ -2329,3 +2329,18 @@ All in core/src/rate_limits.c unless named (app_limits.c holds the three calls a
 - rate_limits.c: a NULL table with entries accepted -> `boot_refuses_each_invalid_table` aborts (SIGSEGV on the copy) at `boot_with(NULL, 1, ...)`.
 - boot.c: the call that checks and installs the table dropped -> `boot_refuses_each_invalid_table` `boot_with(...) == CB_E_INVALID`, and `a_route_answers_429_once_exhausted` `post(...) == 200`.
 - boot.c: the table's refusal ignored (boot goes on) -> `boot_refuses_each_invalid_table` `boot_with(...) == CB_E_INVALID`.
+## lib/tz: every zone's history compiled in (APP_TZ_HISTORY, 2026-12-03)
+
+Each was run on the test named, restored by editing back, and the file touched a second later, because make compares whole seconds.
+Oracle data: the history section of `lib/tz/test/transitions.tsv` (Python's zoneinfo, tools/tz_gen.py) and `lib/tz/tzhist.c`, both from tzdata 2026f.
+
+- lib/tz/tz.c: the transition search off by one (`at[mid] < t` for `<=`, the transition instant read as before it) -> tz_hist_test's `history oracle: a second before, at and after each change zoneinfo reports, 1800..2100` red (Africa/Addis_Ababa at -1946168836: 8836 LMT, zoneinfo 9000 +0230) and `history oracle: a 169-hour step from 1900 through 2100` red.
+- lib/tz/tz.c: the time before the first transition read in the first transition's type, not type 0 -> `history oracle: a second before, at and after each change zoneinfo reports, 1800..2100` red (Africa/Abidjan a second before 1912-01-01: 0 GMT, zoneinfo -968 LMT) and the 169-hour step red.
+- lib/tz/tz.c: the rule not used past the last transition (the last type kept forever) -> `history oracle: a second before, at and after each change zoneinfo reports, 1800..2100` red (Africa/Cairo at 1698354000: EEST, zoneinfo EET) and the 169-hour step red.
+- lib/tz/tz.c: a gap at an explicit transition read in the later offset (moved back, not forward) -> `fixed: New York in 2006 (first Sunday of April) and 2007 (second Sunday of March)`, `fixed: Moscow 2011 (+3 to +4) and 2014 (+4 to +3), standard both sides, a gap and an overlap at explicit transitions`, `fixed: Lord Howe's 30-minute DST, in its history and under its rule` and `fixed: a gap moves forward and an overlap takes the first instant, in the history and under the rule` red (Moscow 02:30 on 2011-03-27 an hour early).
+- lib/tz/tz.c: an overlap at an explicit transition taking the later instant -> `fixed: a local mean time offset with seconds` (New York 12:00 on 1883-11-18), `fixed: Moscow 2011 (+3 to +4) and 2014 (+4 to +3), ...` (01:30 on 2014-10-26), `fixed: Lord Howe's 30-minute DST, ...` and `fixed: a gap moves forward and an overlap takes the first instant, ...` red.
+- tools/tz_gen.py: the agreement check between tzhist.c and tzdb.tsv not comparing the rules (`if False:`) -> tools/tz_zones_test.sh red at `tz_gen.py --self-test` (`a rule that differs: 0 disagreements, want 1`).
+- tools/tz_libc_oracle.c: a disagreement not refused (the exit status always 0) -> tools/tz_zones_test.sh red (`New York without its history: status 0, not 1`).
+- tools/tz_libc_oracle.c: only the offset compared -> tools/tz_zones_test.sh red (`an abbreviation alone that differs is not refused`); the DST flag not compared -> the same test red (`a DST flag alone that differs is not refused`).
+- tools/tz_gen.py: the trimming checking only the start of each span (`ok = rule.state(a) == want`) -> `make tz-update` on tzdata 2026f refused by the libc differential, nothing written (America/Havana at 1320555600, 2011-11-06T05:00:00Z: lib/tz -18000 CST, libc -14400 CDT).
+- core/test/unit_time_gate.c: a third exemption (`lib/tz/tz.c`) added to EXEMPT -> `the_exemptions_are_two` red (the count, and lib/tz/tz.c not exempt).
