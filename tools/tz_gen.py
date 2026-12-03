@@ -14,8 +14,8 @@ Writes three files and stops, naming the zone, on anything lib/tz cannot represe
                              and local-time cases at its transitions (local_cases: zoneinfo's fold=0 answer).
 
 Nothing is written until every check has passed: the outputs go to build/tz_gen/ first and are moved
-into place last, each file atomically but not the three as one set (a failure of the second move leaves the
-first in place). The checks, beyond the two refusals below: each zone's rule in tzhist.c equals its
+into place last, and the three are each moved atomically, after every check, but not as one set.
+The checks, beyond the three refusals below: each zone's rule in tzhist.c equals its
 line in the tzdb.tsv just written (the zones tools/tz_skip.txt names are in tzhist.c only); and the
 libc differential: tools/tz_libc_oracle.c, built against the new tzhist.c and lib/tz/tz.c, reads every
 zone through localtime_r with TZ=":<this zoneinfo dir>/<zone>", the very bytes read here, and any
