@@ -1,7 +1,11 @@
 // backup.c - see backup.h.
 #include "store/backup.h"
 
+#include "store/backup_hook.h"
+#include "store/blob_dir.h"
 #include "store/store.h"
+#include "net/https.h"
+#include "tz/tz.h"
 #include "util/clock.h"
 #include "util/err.h"
 #include "util/log.h"
@@ -10,6 +14,7 @@
 #include "num_parse.h"
 
 #include <sqlite3.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +38,21 @@ struct cb_backup {
     cb_store_file *up;      // the layer's files the last manifest named, at the sizes uploaded
     int      n_up;
     atomic_long ok, failed;
+    // Dailies, the hook, the check-in (cb_backup_configure) and what they did.
+    int      keep_days;
+    char     dir[600];      // the directory place's root, "" for a bucket
+    char     hook[600];
+    int      hook_timeout_s;
+    bool     ping_on;
+    char     ping_host[256], ping_path[300], ping_query[200];
+    int      ping_port;
+    int64_t (*now_ms)(void *ud);
+    void    *now_ud;
+    int64_t  daily_day;     // the UTC day of the last daily kept (INT64_MIN: none yet)
+    long     fail_streak;   // backups failed in a row
+    bool     del_said;      // "this place cannot delete" has been logged
+    pthread_mutex_t mu;     // guards st (the job thread writes, the console reads)
+    cb_backup_status st;
 };
 
 // ---- the manifest ----------------------------------------------------------------------
@@ -237,6 +257,169 @@ static void learn_listed(cb_backup *b) {
     b->listed = true;
 }
 
+// ---- dailies, the hook, the check-in, the status -----------------------------------------------
+
+#define DAY_MS 86400000
+// Days from the dailies kept to the oldest still looked for when old ones are swept: a restart, or a
+// KEEP_DAYS lowered, leaves older ones behind, and the blob cannot list.
+#define SWEEP_DAYS 31
+
+static bool ping_parse(const char *url, char *host, size_t hcap, int *port, char *path, size_t pcap, char *query, size_t qcap);
+
+static int64_t b_now(const cb_backup *b) { return b->now_ms ? b->now_ms(b->now_ud) : cb_now_ms(); }
+
+// The UTC day (days since 1970-01-01) of a wall-clock time.
+static int64_t day_of(int64_t ms) { return ms >= 0 ? ms / DAY_MS : -((-ms + DAY_MS - 1) / DAY_MS); }
+
+static void day_text(int64_t day, char *out, size_t cap) {
+    int64_t y;
+    int m, d;
+    tz_civil_from_days(day, &y, &m, &d);
+    snprintf(out, cap, "%04lld-%02d-%02d", (long long)y, m, d);
+}
+
+static void daily_key(const cb_backup *b, int64_t day, char *out, size_t cap) {
+    char date[32];
+    day_text(day, date, sizeof date);
+    snprintf(out, cap, "%s.daily/%s", b->key, date);
+}
+
+void cb_backup_configure(cb_backup *b, const cb_backup_opts *o) {
+    b->keep_days = o->keep_days;
+    snprintf(b->dir, sizeof b->dir, "%s", o->dir ? o->dir : "");
+    snprintf(b->hook, sizeof b->hook, "%s", o->hook ? o->hook : "");
+    b->hook_timeout_s = o->hook_timeout_s > 0 ? o->hook_timeout_s : 600;
+    b->now_ms = o->now_ms;
+    b->now_ud = o->now_ud;
+    b->ping_on = o->ping_url && *o->ping_url && ping_parse(o->ping_url, b->ping_host, sizeof b->ping_host, &b->ping_port, b->ping_path,
+                                                          sizeof b->ping_path, b->ping_query, sizeof b->ping_query);
+    if (o->ping_url && *o->ping_url && !b->ping_on) CB_ERROR(MOD, "CBASE_BACKUP_PING_URL is not an https URL: no check-in is sent");
+}
+
+void cb_backup_get_status(const cb_backup *b, cb_backup_status *out) {
+    pthread_mutex_lock((pthread_mutex_t *)&b->mu);
+    *out = b->st;
+    pthread_mutex_unlock((pthread_mutex_t *)&b->mu);
+    out->ok = atomic_load(&b->ok);
+    out->failed = atomic_load(&b->failed);
+}
+
+// A failure of `what`, for the status.
+static void note_failure(cb_backup *b, int64_t now, const char *what, const char *why) {
+    pthread_mutex_lock(&b->mu);
+    b->st.last_fail_ms = now;
+    snprintf(b->st.last_fail_reason, sizeof b->st.last_fail_reason, "%s: %s", what, why);
+    pthread_mutex_unlock(&b->mu);
+}
+
+static void time_text(int64_t ms, char *out, size_t cap) {
+    if (ms <= 0 || cb_iso8601(ms, out, cap) < 0) snprintf(out, cap, "never");
+    else out[19] = 0;   // to the second
+}
+
+// The one INFO line per backup: when the last good one, the last daily and the last failure were, and the counts.
+static void log_status(cb_backup *b) {
+    cb_backup_status s;
+    cb_backup_get_status(b, &s);
+    char ok[40], daily[40], fail[40];
+    time_text(s.last_ok_ms, ok, sizeof ok);
+    time_text(s.last_daily_ms, daily, sizeof daily);
+    time_text(s.last_fail_ms, fail, sizeof fail);
+    CB_INFO(MOD, "backup status: last ok %s, last daily %s, ok=%ld failed=%ld dailies=%ld off-site ok=%ld off-site failed=%ld; last failure %s%s%s",
+            ok, daily, s.ok, s.failed, s.dailies, s.offsite_ok, s.offsite_failed, fail, s.last_fail_ms > 0 ? ": " : "",
+            s.last_fail_ms > 0 ? s.last_fail_reason : "");
+}
+
+// Dailies from keep_days back (the day that just aged out) and older are deleted.
+static void sweep_dailies(cb_backup *b, int64_t today) {
+    if (!b->blob.del) {
+        if (!b->del_said) CB_WARN(MOD, "this backup place cannot delete: daily copies older than %d days stay", b->keep_days);
+        b->del_said = true;
+        return;
+    }
+    int failed = 0;
+    char key[300];
+    for (int k = b->keep_days; k < b->keep_days + SWEEP_DAYS; k++) {
+        daily_key(b, today - k, key, sizeof key);
+        if (b->blob.del(b->blob.ud, key) != CB_OK) failed++;
+    }
+    if (failed) CB_WARN(MOD, "%d old daily copy(ies) could not be deleted: they stay", failed);
+}
+
+// The off-site hook for the daily at `dkey`: true when there is none or it exited 0.
+static bool run_hook(cb_backup *b, int64_t now, const char *dkey) {
+    if (!b->hook[0]) return true;
+    char arg[900];
+    if (b->dir[0]) {
+        if (cb_blob_dir_key_path(b->dir, dkey, arg, sizeof arg) != CB_OK) snprintf(arg, sizeof arg, "%s", dkey);
+    } else {
+        snprintf(arg, sizeof arg, "%s", dkey);
+    }
+    cb_hook_result hr;
+    const int rc = cb_hook_run(b->hook, arg, b->hook_timeout_s, &hr);
+    char tail[sizeof hr.tail];
+    snprintf(tail, sizeof tail, "%s", hr.tail);
+    for (char *c = tail; *c; c++) if (*c == '\n' || *c == '\r') *c = '|';
+    pthread_mutex_lock(&b->mu);
+    if (rc == CB_OK) b->st.offsite_ok++;
+    else b->st.offsite_failed++;
+    pthread_mutex_unlock(&b->mu);
+    if (rc == CB_OK) {
+        CB_INFO(MOD, "off-site hook exited 0%s%s", tail[0] ? ": " : "", tail);
+        return true;
+    }
+    char why[96];
+    if (hr.timed_out) snprintf(why, sizeof why, "timed out after %d s", b->hook_timeout_s);
+    else if (hr.status >= 0) snprintf(why, sizeof why, "exit status %d", hr.status);
+    else snprintf(why, sizeof why, "did not run");
+    CB_ERROR(MOD, "off-site hook failed (%s, status %d): %s", why, hr.status, tail);
+    note_failure(b, now, "off-site hook failed", why);
+    return false;
+}
+
+// https://host[:port][/path][?query]: the parts, or false.
+static bool ping_parse(const char *url, char *host, size_t hcap, int *port, char *path, size_t pcap, char *query, size_t qcap) {
+    static const char HTTPS[] = "https://";
+    if (strncmp(url, HTTPS, sizeof HTTPS - 1) != 0) return false;
+    const char *h = url + sizeof HTTPS - 1;
+    const char *end = h + strcspn(h, "/?");
+    const char *colon = memchr(h, ':', (size_t)(end - h));
+    const size_t hl = (size_t)((colon ? colon : end) - h);
+    if (hl == 0 || hl >= hcap || memchr(h, '@', (size_t)(end - h)) || memchr(h, '[', (size_t)(end - h))) return false;
+    memcpy(host, h, hl);
+    host[hl] = 0;
+    int64_t p = 443;
+    if (colon && !num_parse_i64(colon + 1, (size_t)(end - colon - 1), 1, 65535, &p)) return false;
+    *port = (int)p;
+    const char *q = strchr(end, '?');
+    const size_t pl = q ? (size_t)(q - end) : strlen(end);
+    if (pl >= pcap || (q && strlen(q) >= qcap)) return false;
+    memcpy(path, end, pl);
+    path[pl] = 0;
+    snprintf(query, qcap, "%s", q ? q : "");
+    return true;
+}
+
+// POST to the check-in URL, or to "<url>/fail". The URL is a secret of the service's (it names the check):
+// the log says the host only. A check-in that does not get through is logged, never a failed backup.
+static void send_ping(cb_backup *b, bool fail) {
+    if (!b->ping_on) return;
+    char path[sizeof b->ping_path + sizeof b->ping_query + 8];
+    if (fail) {
+        size_t n = strlen(b->ping_path);
+        while (n > 0 && b->ping_path[n - 1] == '/') n--;
+        snprintf(path, sizeof path, "%.*s/fail%s", (int)n, b->ping_path, b->ping_query);
+    } else {
+        snprintf(path, sizeof path, "%s%s", b->ping_path[0] ? b->ping_path : "/", b->ping_query);
+    }
+    cb_https_response r;
+    memset(&r, 0, sizeof r);
+    const int rc = cb_https_request(b->ping_host, b->ping_port, "POST", path, "", "", 0, 10000, &r);
+    if (rc != CB_OK) CB_WARN(MOD, "the check-in to %s did not get through: %s", b->ping_host, r.why);
+    else if (r.status < 200 || r.status > 299) CB_WARN(MOD, "the check-in to %s answered %d", b->ping_host, r.status);
+    cb_https_response_free(&r);
+}
+
 int cb_backup_once(cb_backup *b) {
     // The database is copied only when it changed; a write-behind layer's files (the move
     // journal's segments) go beside it, so no move waits for the tables to be copied.
@@ -247,15 +430,27 @@ int cb_backup_once(cb_backup *b) {
     if (wb && !b->listed && rc == CB_OK) learn_listed(b);
     unsigned long seen = cb_store_local_changes(st);
     int64_t t0 = cb_mono_us();
-    bool sent = false;
-    if (rc == CB_OK && (!b->db_up || seen != b->synced)) {
+    const int64_t now = b_now(b);
+    const int64_t day = day_of(now);
+    const bool want_daily = b->keep_days > 0 && day != b->daily_day;
+    const bool changed = !b->db_up || seen != b->synced;
+    bool sent = false, daily_put = false;
+    char dkey[300];
+    if (rc == CB_OK && (changed || want_daily)) {
         rc = cb_backup_copy(b->ctx->cfg->db_path, b->tmp);
-        if (rc == CB_OK) rc = b->blob.put(b->blob.ud, b->key, b->tmp);
+        if (rc == CB_OK && changed) rc = b->blob.put(b->blob.ud, b->key, b->tmp);
+        if (rc == CB_OK && want_daily) {
+            daily_key(b, day, dkey, sizeof dkey);
+            rc = b->blob.put(b->blob.ud, dkey, b->tmp);
+            daily_put = rc == CB_OK;
+        }
         (void)unlink(b->tmp);
         if (rc == CB_OK) {
-            b->synced = seen;
-            b->db_up = true;
-            b->db_mark = mark;
+            if (changed) {
+                b->synced = seen;
+                b->db_up = true;
+                b->db_mark = mark;
+            }
             sent = true;
         }
     }
@@ -299,11 +494,31 @@ int cb_backup_once(cb_backup *b) {
     if (rc != CB_OK) {
         atomic_fetch_add(&b->failed, 1);
         CB_ERROR(MOD, "backup failed (%s): the next tick retries", cb_strerror(rc));
+        note_failure(b, now, "backup", cb_strerror(rc));
+        b->fail_streak++;
+        // Told on the first failure of a run and then now and then, not on every tick.
+        if (b->fail_streak == 1 || b->fail_streak % 10 == 0) send_ping(b, true);
+        log_status(b);
         return rc < 0 ? rc : CB_E_IO;
     }
+    b->fail_streak = 0;
     if (!sent) return 0;
     atomic_fetch_add(&b->ok, 1);
+    pthread_mutex_lock(&b->mu);
+    b->st.last_ok_ms = now;
+    pthread_mutex_unlock(&b->mu);
     CB_INFO(MOD, "backed up to %s in %lld ms (%d file(s) beside it)", b->key, (long long)((cb_mono_us() - t0) / 1000), n);
+    if (daily_put) {
+        b->daily_day = day;
+        pthread_mutex_lock(&b->mu);
+        b->st.last_daily_ms = now;
+        b->st.dailies++;
+        pthread_mutex_unlock(&b->mu);
+        sweep_dailies(b, day);
+        const bool offsite = run_hook(b, now, dkey);
+        send_ping(b, !offsite);
+    }
+    log_status(b);
     return 1;
 }
 
@@ -332,6 +547,8 @@ cb_backup *cb_backup_start(cb_ctx *ctx, const cb_blob *blob, const char *key, in
     b->ctx = ctx;
     b->blob = *blob;
     b->interval_ms = interval_ms;
+    b->daily_day = INT64_MIN;
+    pthread_mutex_init(&b->mu, NULL);
     snprintf(b->key, sizeof b->key, "%s", key);
     snprintf(b->tmp, sizeof b->tmp, "%s.backup", ctx->cfg->db_path);
     // The first tick uploads a copy whatever it finds: a start may have replayed a
@@ -343,6 +560,7 @@ cb_backup *cb_backup_start(cb_ctx *ctx, const cb_blob *blob, const char *key, in
 void cb_backup_stop(cb_backup *b) {
     if (!b) return;
     free(b->up);
+    pthread_mutex_destroy(&b->mu);
     free(b);
 }
 
@@ -353,32 +571,100 @@ void cb_backup_counts(const cb_backup *b, long *ok, long *failed) {
 
 // ---- serve ---------------------------------------------------------------------------------
 
-static int env_blob(cb_blob *blob, char *key, size_t kcap, int64_t *interval_ms) {
-    const char *bucket = getenv("CBASE_BACKUP_BUCKET");
-    if (!bucket || !*bucket) return CB_E_NOT_FOUND;
-    const char *region = getenv("CBASE_BACKUP_REGION");
-    const char *k = getenv("CBASE_BACKUP_KEY");
-    snprintf(key, kcap, "%s", k && *k ? k : "cbase/latest.sqlite");
+// What the environment says: the place, the key, the interval and the dailies, hook and check-in.
+typedef struct { const char *path; } db_where;
+
+typedef struct {
+    cb_blob        blob;
+    char           key[256];
+    int64_t        interval_ms;
+    char           dir[600];    // the directory place's root, "" for a bucket
+    char           hook[600];
+    char           ping[400];
+    cb_backup_opts o;           // points into this struct's own strings: copied by cb_backup_configure
+} place;
+
+static const char *env_str(const char *name) {
+    const char *v = getenv(name);
+    return v && *v ? v : NULL;
+}
+
+// An integer setting in lo..hi, `dflt` when unset; CB_E_INVALID (logged) when it does not parse or is out of range.
+static int env_int(const char *name, int dflt, int lo, int hi, int *out) {
+    const char *v = env_str(name);
+    int64_t n = dflt;
+    if (v && !num_parse_i64(v, strlen(v), lo, hi, &n)) {
+        CB_ERROR(MOD, "%s=%s is not a whole number from %d to %d", name, v, lo, hi);
+        return CB_E_INVALID;
+    }
+    *out = (int)n;
+    return CB_OK;
+}
+
+// CB_OK with *pl filled, CB_E_NOT_FOUND when no place is configured, CB_E_INVALID (logged) for a setting
+// that is refused, or the open's CB_E_*. The blob is the caller's to close.
+static int env_place(place *pl, const db_where *db) {
+    memset(pl, 0, sizeof *pl);
+    const char *bucket = env_str("CBASE_BACKUP_BUCKET"), *dir = env_str("CBASE_BACKUP_DIR");
+    if (bucket && dir) {
+        CB_ERROR(MOD, "CBASE_BACKUP_BUCKET and CBASE_BACKUP_DIR are both set: name one place for the backups");
+        return CB_E_INVALID;
+    }
+    if (!bucket && !dir) return CB_E_NOT_FOUND;
+    const char *k = env_str("CBASE_BACKUP_KEY");
+    snprintf(pl->key, sizeof pl->key, "%s", k ? k : "cbase/latest.sqlite");
     int64_t secs = 60;
-    const char *iv = getenv("CBASE_BACKUP_INTERVAL_S");
-    if (iv && *iv && !num_parse_i64(iv, strlen(iv), 1, 86400, &secs)) secs = 60;
-    *interval_ms = secs * 1000;
-    const cb_blob_backend *b = cb_blob_backends[0];
-    if (!b) {
+    const char *iv = env_str("CBASE_BACKUP_INTERVAL_S");
+    if (iv && !num_parse_i64(iv, strlen(iv), 1, 86400, &secs)) secs = 60;
+    pl->interval_ms = secs * 1000;
+    int keep, hook_s;
+    if (env_int("CBASE_BACKUP_KEEP_DAYS", 14, 1, 3650, &keep) != CB_OK) return CB_E_INVALID;
+    if (env_int("CBASE_BACKUP_HOOK_TIMEOUT_S", 600, 1, 86400, &hook_s) != CB_OK) return CB_E_INVALID;
+    const char *hook = env_str("CBASE_BACKUP_HOOK"), *ping = env_str("CBASE_BACKUP_PING_URL");
+    if (hook) {
+        struct stat st;
+        if (hook[0] != '/' || stat(hook, &st) != 0 || !S_ISREG(st.st_mode) || access(hook, X_OK) != 0) {
+            CB_ERROR(MOD, "CBASE_BACKUP_HOOK=%s is not an executable file named by its absolute path", hook);
+            return CB_E_INVALID;
+        }
+        snprintf(pl->hook, sizeof pl->hook, "%s", hook);
+    }
+    if (ping) {
+        char h[256], p[300], q[200];
+        int port;
+        if (strlen(ping) >= sizeof pl->ping || !ping_parse(ping, h, sizeof h, &port, p, sizeof p, q, sizeof q)) {
+            CB_ERROR(MOD, "CBASE_BACKUP_PING_URL must be an https URL (https://host[:port]/path)");
+            return CB_E_INVALID;
+        }
+        snprintf(pl->ping, sizeof pl->ping, "%s", ping);
+    }
+    pl->o = (cb_backup_opts){ .keep_days = keep, .dir = pl->dir, .hook = pl->hook, .hook_timeout_s = hook_s, .ping_url = pl->ping };
+    if (dir) {
+        if (strlen(dir) >= sizeof pl->dir) {
+            CB_ERROR(MOD, "CBASE_BACKUP_DIR is longer than %zu characters", sizeof pl->dir - 1);
+            return CB_E_INVALID;
+        }
+        snprintf(pl->dir, sizeof pl->dir, "%s", dir);
+        return cb_blob_dir_open(dir, db->path, &pl->blob);
+    }
+    const char *region = env_str("CBASE_BACKUP_REGION");
+    const cb_blob_backend *be = cb_blob_backends[0];
+    if (!be) {
         CB_ERROR(MOD, "CBASE_BACKUP_BUCKET is set, and this binary links no object store to send backups to");
         return CB_E_NOTIMPL;
     }
-    return b->open(bucket, region && *region ? region : "us-east-1", blob);
+    return be->open(bucket, region ? region : "us-east-1", &pl->blob);
 }
 
 int cb_backup_serve_prepare(const cb_config *cfg) {
-    cb_blob blob;
-    char key[256];
-    int64_t iv;
-    int rc = env_blob(&blob, key, sizeof key, &iv);
-    if (rc == CB_E_NOT_FOUND) return CB_OK;   // no bucket configured: no backups
+    place pl;
+    const db_where db = { .path = cfg->db_path };
+    int rc = env_place(&pl, &db);
+    if (rc == CB_E_NOT_FOUND) return CB_OK;   // no place configured: no backups
     if (rc != CB_OK) return rc;
-    return cb_backup_restore(&blob, key, cfg->db_path);
+    rc = cb_backup_restore(&pl.blob, pl.key, cfg->db_path);
+    if (pl.blob.close) pl.blob.close(pl.blob.ud);
+    return rc;
 }
 
 int cb_backup_push_pre_upgrade(const cb_blob *blob, const char *key, const char *db_path) {
@@ -401,16 +687,31 @@ int cb_backup_push_pre_upgrade(const cb_blob *blob, const char *key, const char 
     return 1;
 }
 
+// What serve started: the loop's timer owns each for the life of the process, and this list keeps them reachable
+// (a test starts a few).
+static cb_backup *g_serving[8];
+static int g_n_serving;
+
 void cb_backup_serve_start(cb_ctx *ctx) {
-    cb_blob blob;
-    char key[256];
-    int64_t iv;
+    place pl;
     if (!ctx->store) {   // a storeless app (cbase/app.h): there is no database of the platform's to back up
-        const char *bucket = getenv("CBASE_BACKUP_BUCKET");
-        if (bucket && *bucket) CB_WARN(MOD, "CBASE_BACKUP_BUCKET is set, and the app keeps no platform store: nothing is backed up");
+        if (env_str("CBASE_BACKUP_BUCKET") || env_str("CBASE_BACKUP_DIR"))
+            CB_WARN(MOD, "CBASE_BACKUP_BUCKET or CBASE_BACKUP_DIR is set, and the app keeps no platform store: nothing is backed up");
         return;
     }
-    if (env_blob(&blob, key, sizeof key, &iv) != CB_OK) return;
-    (void)cb_backup_push_pre_upgrade(&blob, key, ctx->cfg->db_path);
-    if (cb_backup_start(ctx, &blob, key, iv)) CB_INFO(MOD, "backing up to %s every %lld s when the database changed", key, (long long)(iv / 1000));
+    const db_where db = { .path = ctx->cfg->db_path };
+    if (env_place(&pl, &db) != CB_OK) {
+        if (env_str("CBASE_BACKUP_HOOK") || env_str("CBASE_BACKUP_PING_URL"))
+            CB_WARN(MOD, "CBASE_BACKUP_HOOK or CBASE_BACKUP_PING_URL is set without a backup place: nothing is backed up");
+        return;
+    }
+    (void)cb_backup_push_pre_upgrade(&pl.blob, pl.key, ctx->cfg->db_path);
+    cb_backup *b = cb_backup_start(ctx, &pl.blob, pl.key, pl.interval_ms);
+    if (!b) return;
+    if (g_n_serving < (int)(sizeof g_serving / sizeof g_serving[0])) g_serving[g_n_serving++] = b;
+    cb_backup_configure(b, &pl.o);
+    char hook[64] = "";
+    if (pl.hook[0]) snprintf(hook, sizeof hook, ", off-site hook set (timeout %d s)", pl.o.hook_timeout_s);
+    CB_INFO(MOD, "backing up to %s %s every %lld s when the database changed; %d daily copies kept%s%s", pl.dir[0] ? pl.dir : "the bucket",
+            pl.key, (long long)(pl.interval_ms / 1000), pl.o.keep_days, hook, pl.ping[0] ? ", check-in set" : "");
 }

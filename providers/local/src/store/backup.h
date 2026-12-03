@@ -32,13 +32,48 @@ int cb_backup_once(cb_backup *b);
 // Backups that finished, and that failed; for the tests and the log.
 void cb_backup_counts(const cb_backup *b, long *ok, long *failed);
 
+// DAILIES, THE HOOK, THE CHECK-IN. Set once after cb_backup_start, before the first tick; strings are copied.
+//   keep_days  0: no dailies. Else once per UTC day the first successful backup is also kept under
+//              "<key>.daily/<YYYY-MM-DD>", and dailies from keep_days days back and older are deleted
+//              (the blob's del; a place without one keeps them, said once in the log).
+//   dir        the directory place's root (the hook is handed the copy's path under it), NULL for a bucket
+//              (the hook is handed the key).
+//   hook       an executable run after each daily copy (backup_hook.h), timeout hook_timeout_s.
+//   ping_url   an https URL: POSTed after a daily copy (and its hook) succeeded, "<url>/fail" after a failure.
+//   now_ms     the clock (NULL: the platform's); a test sets its own.
+typedef struct {
+    int keep_days;
+    const char *dir;
+    const char *hook;
+    int hook_timeout_s;
+    const char *ping_url;
+    int64_t (*now_ms)(void *ud);
+    void *now_ud;
+} cb_backup_opts;
+void cb_backup_configure(cb_backup *b, const cb_backup_opts *o);
+
+// WHAT THE LAST BACKUPS DID, for the console and the log (one INFO line per backup says the same). Times are
+// ms since the epoch, 0 for never.
+typedef struct {
+    int64_t last_ok_ms;      // the last backup that finished
+    int64_t last_daily_ms;   // the last daily copy kept
+    int64_t last_fail_ms;    // the last failure of the backup, or of the off-site step
+    char    last_fail_reason[128];
+    long    ok, failed;      // backups that finished, and that failed
+    long    dailies;         // daily copies kept
+    long    offsite_ok, offsite_failed;   // the hook's runs that exited 0, and that did not
+} cb_backup_status;
+void cb_backup_get_status(const cb_backup *b, cb_backup_status *out);
+
 // THE COPY BEFORE AN UPGRADE, sent once (store.h cb_store_local_pre_upgrade_path): when it exists beside
 // db_path and "<copy>.sent" does not, it is put under "<key>.pre-schema<N>" and the marker written. 1 sent,
 // 0 nothing to send, or the put's CB_E_* (the next start tries again). The server never deletes the copy.
 int cb_backup_push_pre_upgrade(const cb_blob *blob, const char *key, const char *db_path);
 
 // The serve hooks of the local provider: restore before boot, the timer after listen, from the environment
-// (CBASE_BACKUP_BUCKET, CBASE_BACKUP_REGION, CBASE_BACKUP_KEY, CBASE_BACKUP_INTERVAL_S). No bucket: nothing.
+// (CBASE_BACKUP_BUCKET or CBASE_BACKUP_DIR, CBASE_BACKUP_REGION, CBASE_BACKUP_KEY, CBASE_BACKUP_INTERVAL_S,
+// CBASE_BACKUP_KEEP_DAYS, CBASE_BACKUP_HOOK, CBASE_BACKUP_HOOK_TIMEOUT_S, CBASE_BACKUP_PING_URL). Neither
+// bucket nor directory: nothing. Both, or a setting that does not parse: refused, the log says why.
 int cb_backup_serve_prepare(const cb_config *cfg);
 void cb_backup_serve_start(cb_ctx *ctx);
 
