@@ -286,9 +286,11 @@ typedef struct {
     const char *client_id, *redirect_uri, *response_type, *challenge, *method, *scope, *resource, *state;
 } authz_args;
 
+static const char *g_resource = RESOURCE;   // the protected resource's URL under the issuer of the next setup
+
 static authz_args args_for(const char *client_id) {
     return (authz_args){ .client_id = client_id, .redirect_uri = REDIRECT, .response_type = "code", .challenge = CHALLENGE,
-                         .method = "S256", .scope = "mcp", .resource = RESOURCE, .state = "st-1 &x" };
+                         .method = "S256", .scope = "mcp", .resource = g_resource, .state = "st-1 &x" };
 }
 
 static void args_to(const authz_args *a, form *f) {
@@ -818,7 +820,11 @@ static void relying_party_of_the_issuer(void) {
 
 // ON, the whole trip: a password sign-in, a passkey added from the consent page, then a sign-in with the passkey alone
 // to a code, a token and the protected route.
-static void add_then_sign_in_with_the_passkey(void) {
+// The whole trip for both algorithms: sign in with the password, add a passkey, sign in with it alone, consent, a code,
+// a token, the protected route. `prefix` is the issuer's path ("" for none): the same host and origin either way.
+static void whole_trip(const char *public_url, const char *resource) {
+    g_public_url = public_url;
+    g_resource = resource;
     for (int alg = -8; alg <= -7; alg++) {
         setup();
         flow fl;
@@ -867,7 +873,15 @@ static void add_then_sign_in_with_the_passkey(void) {
         sa_free(&c);
         teardown();
     }
+    g_public_url = ISSUER "/";
+    g_resource = RESOURCE;
 }
+
+static void add_then_sign_in_with_the_passkey(void) { whole_trip(ISSUER "/", RESOURCE); }
+
+// The same trip under a path prefix (issuer https://api.example/openloops): the page's script, its form actions, the
+// relying party, the challenge's binding and the token's resource all hold with the prefix on the issuer.
+static void whole_trip_under_a_path_prefix(void) { whole_trip(ISSUER "/openloops", ISSUER "/openloops/mcp"); }
 
 // Each refusal of step=passkey: the login page again (401, its error line), and the log names the step that refused.
 static void sign_in_refusals(void) {
@@ -1235,6 +1249,7 @@ int main(void) {
     T_RUN(relying_party_of_the_issuer);
     T_RUN(on_the_pages_offer_a_passkey);
     T_RUN(add_then_sign_in_with_the_passkey);
+    T_RUN(whole_trip_under_a_path_prefix);
     T_RUN(sign_in_refusals);
     T_RUN(add_refusals);
     T_RUN(passkey_attempts_are_limited);
