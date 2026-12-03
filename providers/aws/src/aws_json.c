@@ -8,6 +8,7 @@
 
 #include "util/err.h"
 #include "util/log.h"
+#define NUM_PARSE_F64
 #include "num_parse.h"
 #include "util/clock.h"
 #include "realtime/realtime.h"
@@ -1413,11 +1414,8 @@ double dw_top_consumed(const dw_top *t) {
         if (dw_array_next(cc, &pos, &e)) found = obj_get(e, "CapacityUnits", &v) == CB_JSON_NUM;
     }
     if (!found) return 0;
-    char tx[32];
-    if (v.n >= sizeof tx) return 0;
-    memcpy(tx, v.p, v.n);
-    tx[v.n] = 0;
-    return strtod(tx, NULL);
+    double units = 0;
+    return num_parse_f64(v.p, v.n, &units) ? units : 0;
 }
 
 void dw_execute(dw_req *r, const char *statement, const char *next_token) {

@@ -30,7 +30,19 @@
  * code that reads untrusted text calls this file instead.
  *
  * The test is cbase's test/unit_num.c, and fuzz/fz_num.c holds it against a
- * model that accumulates in __int128. */
+ * model that accumulates in __int128.
+ *
+ * THE FLOATING-POINT PAIR (num_parse_f64, num_format_f64) is the one home of
+ * the C library's floating parsers and of "%g" for a number written out:
+ * cbase's test/unit_num_gate.c refuses strtod, strtof and strtold in every
+ * other file. They need libc (stdlib.h, locale.h, stdio.h, a POSIX 2008
+ * C-locale object), so they are there only for a file that asks:
+ *
+ *     #define NUM_PARSE_F64
+ *     #include "num_parse.h"
+ *
+ * A freestanding includer (a wasm kernel) never defines it and sees nothing
+ * more than the integer parser. Their test is lib/num_parse_test.c. */
 #ifndef SHARED_NUM_PARSE_H
 #define SHARED_NUM_PARSE_H
 
@@ -79,5 +91,127 @@ static inline bool num_parse_i64_cstr(const char *s, int64_t lo, int64_t hi, int
     while (s[n]) n++;
     return num_parse_i64(s, n, lo, hi, out);
 }
+
+#ifdef NUM_PARSE_F64
+
+#include <locale.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The longest JSON number text num_parse_f64 takes, in bytes. A double needs
+ * 17 significant digits to be told from its neighbours; the rest of 64 is the
+ * sign, the point and an exponent, and a longer text is refused. */
+#define NUM_F64_TEXT_MAX 64
+
+/* The "C" locale, made once and kept: strtod_l with it reads '.' whatever
+ * LC_NUMERIC the program (or a library it links) has set, and setlocale is
+ * never called here, so no other thread's locale moves. Racing threads each
+ * make one and the compare-and-swap keeps the first; the loser frees its own. */
+static inline locale_t num_c_locale(void)
+{
+    static locale_t loc;
+    locale_t l = __atomic_load_n(&loc, __ATOMIC_ACQUIRE);
+    if (l) return l;
+    l = newlocale(LC_ALL_MASK, "C", (locale_t)0);
+    if (!l) return (locale_t)0;
+    locale_t none = (locale_t)0;
+    if (!__atomic_compare_exchange_n(&loc, &none, l, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        freelocale(l);
+        l = none;
+    }
+    return l;
+}
+
+/* The n bytes at s as a double: exactly a JSON number,
+ *
+ *     -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?
+ *
+ * (no '+', no hex, no inf or nan, no blank, no empty string, no NUL), at most
+ * NUM_F64_TEXT_MAX bytes. A value past the double range is refused; underflow
+ * to 0 or to a subnormal is taken, with its sign. On failure *out is untouched.
+ *
+ * The grammar is checked here, byte by byte, and the value is strtod_l's with
+ * the C locale: strtod alone would take what this refuses (hex, "inf", a
+ * leading blank) and read the point by the program's locale. The conversion
+ * itself is the library's because getting the nearest double exactly right
+ * for every digit string is what it is for; a hand-written converter is a
+ * second place to be wrong. */
+static inline bool num_parse_f64(const char *s, size_t n, double *out)
+{
+    if (!s || n == 0 || n > NUM_F64_TEXT_MAX) return false;
+    size_t i = 0;
+    if (s[i] == '-') i++;
+    if (i == n) return false;
+    if (s[i] == '0') {
+        i++;
+    } else if (s[i] >= '1' && s[i] <= '9') {
+        while (i < n && s[i] >= '0' && s[i] <= '9') i++;
+    } else {
+        return false;
+    }
+    if (i < n && s[i] == '.') {
+        size_t at = ++i;
+        while (i < n && s[i] >= '0' && s[i] <= '9') i++;
+        if (i == at) return false;
+    }
+    if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+        i++;
+        if (i < n && (s[i] == '+' || s[i] == '-')) i++;
+        size_t at = i;
+        while (i < n && s[i] >= '0' && s[i] <= '9') i++;
+        if (i == at) return false;
+    }
+    if (i != n) return false;
+    locale_t loc = num_c_locale();
+    if (!loc) return false;
+    char t[NUM_F64_TEXT_MAX + 1];
+    memcpy(t, s, n);
+    t[n] = 0;
+    char *end = NULL;
+    double d = strtod_l(t, &end, loc);
+    if (end != t + n) return false;
+    if (d > 1.7976931348623157e308 || d < -1.7976931348623157e308) return false;   /* overflow made it infinity */
+    *out = d;
+    return true;
+}
+
+/* A finite double as the shortest of 15, 16 and 17 significant digits that
+ * num_parse_f64 reads back as the same value, in buf (cap bytes with the NUL;
+ * 32 always suffice). The text is a JSON number ("-0" for negative zero,
+ * "1e+21" for a large one). false, with buf untouched, for NaN or infinity
+ * (the caller decides what those are written as: null in JSON) and for a
+ * buffer too small.
+ *
+ * snprintf writes the program's decimal separator, so the separator (whatever
+ * bytes it is, ',' or a multibyte one) is put back to '.' in snprintf's text,
+ * and only then is the read-back check made, which is locale-free. */
+static inline bool num_format_f64(double v, char *buf, size_t cap)
+{
+    if (!buf || cap == 0 || v != v || v > 1.7976931348623157e308 || v < -1.7976931348623157e308) return false;
+    char t[48];
+    for (int prec = 15; prec <= 17; prec++) {
+        int k = snprintf(t, sizeof t, "%.*g", prec, v);
+        if (k <= 0 || (size_t)k >= sizeof t) return false;
+        size_t at = (t[0] == '-') ? 1u : 0u;
+        while (t[at] >= '0' && t[at] <= '9') at++;
+        if (t[at] && t[at] != 'e' && t[at] != 'E') {   /* the separator: up to the next digit */
+            size_t e = at;
+            while (t[e] && !(t[e] >= '0' && t[e] <= '9')) e++;
+            t[at] = '.';
+            memmove(t + at + 1, t + e, strlen(t + e) + 1);
+        }
+        double back;
+        if (num_parse_f64(t, strlen(t), &back) && (back == v || prec == 17)) {
+            size_t n = strlen(t);
+            if (n + 1 > cap) return false;
+            memcpy(buf, t, n + 1);
+            return true;
+        }
+    }
+    return false;
+}
+
+#endif /* NUM_PARSE_F64 */
 
 #endif
