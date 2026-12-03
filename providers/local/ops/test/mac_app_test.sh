@@ -54,7 +54,8 @@ case "$1" in
         printf "%s = {\n\tstate = running\n\tpid = 4242\n\tlast exit code = 0\n\truns = 1\n}\n" "$2" ;;
 esac
 exit 0'
-stub caddy 'echo "caddy $*" >> "$FAKE_LOG"; [ "$1" = validate ] && exit "${FAKE_CADDY_RC:-0}"; exit 0'
+# caddy: validate answers FAKE_CADDY_RC; anything else (a reload) fails, as nothing under --root may reach Caddy.
+stub caddy 'echo "caddy $*" >> "$FAKE_LOG"; [ "$1" = validate ] && exit "${FAKE_CADDY_RC:-0}"; exit 1'
 stub sleep ':'
 stub curl 'echo "curl $*" >> "$FAKE_LOG"; exit "${FAKE_CURL_RC:-0}"'
 
@@ -181,8 +182,8 @@ check "upgrade leaves the plist alone" "$(stat -f '%i %Fm' "$root$PLIST")" "$pli
 export FAKE_CURL_RC=22
 check "upgrade fails when the health check does" "$(run upgrade openloops --binary "$tmp/cbase-v1")" "1"
 unset FAKE_CURL_RC
-check "upgrade of an app that is not installed is refused" "$(run upgrade nosuch --binary "$tmp/cbase-v1")" "1"
-check "the refusal says it is not installed" "$(out_has 'nosuch is not installed')" "yes"
+check "upgrade of an app that is not installed is refused, saying so" \
+    "$(run upgrade nosuch --binary "$tmp/cbase-v1") $(out_has 'nosuch is not installed')" "1 yes"
 
 # ---- status --------------------------------------------------------------------
 echo "serve: listening on 127.0.0.1:8642" >> "$root$LOG"
@@ -200,8 +201,8 @@ done
 check "a refused prefix writes no env file" "$(ls "$root/etc/cbase-mac/apps" | grep -c '^bad')" "0"
 check "the prefix /a/b-c_d.e~f is taken" "$(run install other --binary "$tmp/cbase-v1" --port 8700 --prefix /a/b-c_d.e~f --user "$me")" "0"
 run remove other > /dev/null
-check "a bad name is refused" "$(run install 'Bad/name' --binary "$tmp/cbase-v1" --port 8701 --user "$me")" "1"
-check "the refusal says what a name is" "$(out_has "is not a lowercase letter")" "yes"
+check "a bad name is refused, saying what a name is" \
+    "$(run install 'Bad/name' --binary "$tmp/cbase-v1" --port 8701 --user "$me") $(out_has "is not a lowercase letter")" "1 yes"
 check "a port another app's env file holds is refused" "$(run install second --binary "$tmp/cbase-v1" --port 8642 --user "$me")" "1"
 check "the refusal names the app that holds the port" "$(out_has "openloops.env")" "yes"
 check "a refused port writes no env file" "$(exists /etc/cbase-mac/apps/second.env)" "no"
@@ -213,8 +214,8 @@ unset FAKE_CADDY_RC
 run remove third > /dev/null
 cp "$root/etc/cbase-mac/Caddyfile" "$tmp/Caddyfile.kept"
 grep -v 'import /etc/cbase-mac/sites/' "$tmp/Caddyfile.kept" > "$root/etc/cbase-mac/Caddyfile"
-check "a Caddyfile that does not import the sites is refused" "$(run install fourth --binary "$tmp/cbase-v1" --port 8703 --user "$me")" "1"
-check "the refusal says to re-run mac_setup.sh" "$(out_has 're-run mac_setup.sh')" "yes"
+check "a Caddyfile that does not import the sites is refused, saying to re-run mac_setup.sh" \
+    "$(run install fourth --binary "$tmp/cbase-v1" --port 8703 --user "$me") $(out_has 're-run mac_setup.sh')" "1 yes"
 cp "$tmp/Caddyfile.kept" "$root/etc/cbase-mac/Caddyfile"
 run remove fourth > /dev/null
 
