@@ -398,8 +398,11 @@ static void the_oldest_daily_is_deleted_past_keep_days(void) {
     T_CHECK(!daily_exists("2026-12-02"));
     T_CHECK(daily_exists("2026-12-03") && daily_exists("2026-12-04"));
     // A month boundary counts days, not months.
+    T_EQ_INT(step(&r, at(2026, 12, 30, 10, 0, 0, 0)), 1);
+    T_EQ_INT(step(&r, at(2026, 12, 31, 10, 0, 0, 0)), 1);
     T_EQ_INT(step(&r, at(2027, 1, 1, 10, 0, 0, 0)), 1);
-    T_CHECK(!daily_exists("2026-12-04"));
+    T_CHECK(!daily_exists("2026-12-30"));
+    T_CHECK(daily_exists("2026-12-31") && daily_exists("2027-01-01"));
     if (b.close) b.close(b.ud);
     rig_close(&r);
 }
@@ -451,6 +454,77 @@ static void the_day_is_the_utc_day(void) {
     T_CHECK(daily_exists("2026-12-04"));
     T_EQ_INT(step(&r, at(2026, 12, 4, 23, 59, 59, 999)), 1);
     T_CHECK(!daily_exists("2026-12-05"));
+    rig_close(&r);
+}
+
+// A clock that steps back must not rewrite an earlier day's daily (a daily is the day's first backup).
+static void a_clock_going_back_does_not_overwrite_a_daily(void) {
+    fresh();
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14 }, true);
+    T_EQ_INT(step(&r, at(2026, 12, 2, 10, 0, 0, 0)), 1);
+    T_EQ_INT(step(&r, at(2026, 12, 3, 10, 0, 0, 0)), 1);
+    char d2[700], d3[700];
+    snprintf(d2, sizeof d2, "%s/cbase/latest.sqlite.daily/2026-12-02", g_place);
+    snprintf(d3, sizeof d3, "%s/cbase/latest.sqlite.daily/2026-12-03", g_place);
+    const char *const rows = "SELECT count(*) FROM signin_fails WHERE email LIKE 'p%'";
+    T_EQ_INT(count_rows(d2, rows), 1);
+    T_EQ_INT(count_rows(d3, rows), 2);
+    const uint64_t seq = cb_log_last_seq();
+    T_EQ_INT(step(&r, at(2026, 12, 2, 20, 0, 0, 0)), 1);   // the clock is a day back: the backup itself still goes up
+    T_EQ_INT(step(&r, at(2026, 12, 2, 21, 0, 0, 0)), 1);
+    cb_backup_status s;
+    cb_backup_get_status(r.b, &s);
+    T_EQ_INT(s.dailies, 2);
+    T_EQ_INT(count_rows(d2, rows), 1);   // the old daily is intact
+    T_EQ_INT(count_rows(d3, rows), 2);
+    cb_log_entry e[64];
+    size_t n = cb_log_read(seq, CB_LOG_WARN, e, 64);
+    int said = 0;
+    for (size_t i = 0; i < n; i++)
+        if (strstr(e[i].msg, "2026-12-03") && strstr(e[i].msg, "behind")) said++;
+    T_EQ_INT(said, 1);   // said once, not on every backup
+    T_EQ_INT(step(&r, at(2026, 12, 4, 10, 0, 0, 0)), 1);   // once the clock is past the last daily, the day gets its own
+    T_CHECK(daily_exists("2026-12-04"));
+    rig_close(&r);
+}
+
+// A clock that jumps forward must not age out every daily: the sweep is skipped, and said.
+static void a_clock_jump_forward_does_not_wipe_the_dailies(void) {
+    fresh();
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14 }, true);
+    for (int d = 1; d <= 5; d++) T_EQ_INT(step(&r, at(2026, 12, d, 10, 0, 0, 0)), 1);
+    const uint64_t seq = cb_log_last_seq();
+    T_EQ_INT(step(&r, at(2026, 12, 25, 10, 0, 0, 0)), 1);   // twenty days on
+    for (int d = 1; d <= 5; d++) {
+        char date[16];
+        snprintf(date, sizeof date, "2026-12-%02d", d);
+        T_CHECK(daily_exists(date));
+    }
+    T_CHECK(daily_exists("2026-12-25"));
+    cb_log_entry e[64];
+    size_t n = cb_log_read(seq, CB_LOG_WARN, e, 64);
+    bool said = false;
+    for (size_t i = 0; i < n; i++)
+        if (strstr(e[i].msg, "2026-12-05") && strstr(e[i].msg, "2026-12-25")) said = true;
+    T_CHECK(said);
+    rig_close(&r);
+}
+
+// The sweep is skipped for a gap of more than two days, not for two.
+static void the_sweep_skips_a_gap_of_more_than_two_days_only(void) {
+    fresh();
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 3 }, true);
+    for (int d = 1; d <= 3; d++) T_EQ_INT(step(&r, at(2026, 12, d, 10, 0, 0, 0)), 1);
+    T_EQ_INT(step(&r, at(2026, 12, 5, 10, 0, 0, 0)), 1);   // two days on: swept as usual
+    T_CHECK(!daily_exists("2026-12-02") && !daily_exists("2026-12-01"));
+    T_CHECK(daily_exists("2026-12-03") && daily_exists("2026-12-05"));
+    T_EQ_INT(step(&r, at(2026, 12, 8, 10, 0, 0, 0)), 1);   // three days on: not swept
+    T_CHECK(daily_exists("2026-12-03") && daily_exists("2026-12-05") && daily_exists("2026-12-08"));
+    T_EQ_INT(step(&r, at(2026, 12, 9, 10, 0, 0, 0)), 1);   // the next day is
+    T_CHECK(!daily_exists("2026-12-03") && !daily_exists("2026-12-05"));
     rig_close(&r);
 }
 
@@ -759,12 +833,20 @@ static void a_check_in_follows_success_and_failure(void) {
     T_EQ_INT(step(&r, at(2026, 12, 2, 21, 0, 0, 0)), 1);   // the day's daily at last
     T_EQ_INT(g_nreq, 4);
     T_EQ_STR(g_reqs[3], "POST /abc-123 HTTP/1.1");
+    T_EQ_INT(step(&r, at(2026, 12, 2, 21, 30, 0, 0)), 1);   // nothing owed after a success: no check-in
+    T_EQ_INT(g_nreq, 4);
     // A failure after a success is a new run: told again.
     g_fail_put = 1;
     T_CHECK(step(&r, at(2026, 12, 2, 22, 0, 0, 0)) < 0);
     g_fail_put = 0;
     T_EQ_INT(g_nreq, 5);
     T_EQ_STR(g_reqs[4], "POST /abc-123/fail HTTP/1.1");
+    // The next success tells the check it recovered, though the day's daily is already done.
+    T_EQ_INT(step(&r, at(2026, 12, 2, 23, 0, 0, 0)), 1);
+    T_EQ_INT(g_nreq, 6);
+    T_EQ_STR(g_reqs[5], "POST /abc-123 HTTP/1.1");
+    T_EQ_INT(step(&r, at(2026, 12, 2, 23, 30, 0, 0)), 1);   // and once, not on every backup
+    T_EQ_INT(g_nreq, 6);
     // A check-in the peer refuses is logged and counted by nobody: the backup is whole.
     g_ping_status = 500;
     T_EQ_INT(step(&r, at(2026, 12, 3, 10, 0, 0, 0)), 1);
@@ -798,6 +880,14 @@ static void a_failing_hook_pings_fail_and_not_success(void) {
     T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
     T_EQ_INT(g_nreq, 1);
     T_EQ_STR(g_reqs[0], "POST /hc/fail HTTP/1.1");
+    // The day's off-site step failed: a later backup that recovers from a failure does not say all is well.
+    g_fail_put = 1;
+    T_CHECK(step(&r, at(2026, 12, 1, 11, 0, 0, 0)) < 0);
+    T_EQ_INT(g_nreq, 2);
+    T_EQ_STR(g_reqs[1], "POST /hc/fail HTTP/1.1");
+    g_fail_put = 0;
+    T_EQ_INT(step(&r, at(2026, 12, 1, 12, 0, 0, 0)), 1);
+    T_EQ_INT(g_nreq, 2);
     rig_close(&r);
     tls_srv_stop(&s);
 }
@@ -811,6 +901,83 @@ static void a_check_in_that_cannot_connect_does_not_fail_the_backup(void) {
     cb_backup_get_status(r.b, &s);
     T_EQ_INT(s.ok, 1);
     T_EQ_INT(s.failed, 0);
+    rig_close(&r);
+}
+
+// A restart on a day that already has its daily keeps no second one, runs no hook and sends no check-in.
+static void a_restart_in_the_middle_of_a_day_keeps_one_daily(void) {
+    fresh();
+    g_nreq = 0;
+    g_ping_status = 200;
+    tls_srv s;
+    T_EQ_INT(tls_srv_start(&s, ping_handler, NULL), 0);
+    T_EQ_INT(cb_https_set_ca_file(s.ca_file), CB_OK);
+    char url[200];
+    snprintf(url, sizeof url, "https://localhost:%d/hc", s.port);
+    hook_script(0, "", "");
+    rig r;
+    cb_backup_opts o = { .keep_days = 14, .hook = g_hook, .hook_timeout_s = 20, .ping_url = url };
+    rig_open(&r, o, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    T_EQ_INT(runs(), 1);
+    T_EQ_INT(g_nreq, 1);
+    char marker[400];
+    snprintf(marker, sizeof marker, "%s.backup-daily", g_db);
+    char *m = slurp(marker);
+    T_EQ_STR(m, "2026-12-01\n");
+    free(m);
+    T_CHECK(!exists("%s.backup-daily.new%s", g_db, ""));
+    rig_close(&r);
+    // The restart: a new process has no memory of the day.
+    rig_open(&r, o, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 15, 0, 0, 0)), 1);   // its first backup is a copy, not a daily
+    cb_backup_status st;
+    cb_backup_get_status(r.b, &st);
+    T_EQ_INT(st.dailies, 0);
+    T_EQ_INT(st.offsite_ok, 0);
+    T_EQ_INT(runs(), 1);
+    T_EQ_INT(g_nreq, 1);
+    char dp[700];
+    snprintf(dp, sizeof dp, "%s/cbase/latest.sqlite.daily/2026-12-01", g_place);
+    T_EQ_INT(count_rows(dp, "SELECT count(*) FROM signin_fails WHERE email LIKE 'p%'"), 1);   // the first daily, not rewritten
+    T_EQ_INT(step(&r, at(2026, 12, 2, 10, 0, 0, 0)), 1);   // the next day is a daily again
+    T_EQ_INT(runs(), 2);
+    T_EQ_INT(g_nreq, 2);
+    rig_close(&r);
+    tls_srv_stop(&s);
+}
+
+// The marker alone (a place that cannot be asked) and the directory alone (a marker lost) each tell the day.
+static void a_restart_finds_the_day_in_the_marker_or_in_the_directory(void) {
+    fresh();
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14, .dir = "" }, true);   // dir "": a bucket, only the marker
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    rig_close(&r);
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14, .dir = "" }, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 15, 0, 0, 0)), 1);
+    cb_backup_status st;
+    cb_backup_get_status(r.b, &st);
+    T_EQ_INT(st.dailies, 0);
+    rig_close(&r);
+    // The marker is lost: the directory place has today's daily.
+    char marker[400];
+    snprintf(marker, sizeof marker, "%s.backup-daily", g_db);
+    T_EQ_INT(unlink(marker), 0);
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14 }, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 16, 0, 0, 0)), 1);
+    cb_backup_get_status(r.b, &st);
+    T_EQ_INT(st.dailies, 0);
+    rig_close(&r);
+    // A marker that is not a date says nothing: the day gets its daily.
+    write_file(marker, "garbage\n", 0600);
+    char dp[700];
+    snprintf(dp, sizeof dp, "%s/cbase/latest.sqlite.daily/2026-12-01", g_place);
+    T_EQ_INT(unlink(dp), 0);
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14 }, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 17, 0, 0, 0)), 1);
+    cb_backup_get_status(r.b, &st);
+    T_EQ_INT(st.dailies, 1);
     rig_close(&r);
 }
 
@@ -1059,6 +1226,9 @@ int main(void) {
     T_RUN(a_place_without_del_keeps_them_and_says_so_once);
     T_RUN(a_day_of_failures_keeps_no_daily);
     T_RUN(the_day_is_the_utc_day);
+    T_RUN(a_clock_going_back_does_not_overwrite_a_daily);
+    T_RUN(a_clock_jump_forward_does_not_wipe_the_dailies);
+    T_RUN(the_sweep_skips_a_gap_of_more_than_two_days_only);
     T_RUN(no_keep_days_keeps_no_dailies);
     T_RUN(the_hook_runs_after_each_daily_with_its_path);
     T_RUN(a_bucket_place_hands_the_hook_the_key);
@@ -1071,6 +1241,8 @@ int main(void) {
     T_RUN(a_check_in_follows_success_and_failure);
     T_RUN(a_failing_hook_pings_fail_and_not_success);
     T_RUN(a_check_in_that_cannot_connect_does_not_fail_the_backup);
+    T_RUN(a_restart_in_the_middle_of_a_day_keeps_one_daily);
+    T_RUN(a_restart_finds_the_day_in_the_marker_or_in_the_directory);
     T_RUN(a_restore_at_start_reads_the_directory);
     T_RUN(the_status_and_the_log_line_carry_the_times_and_counts);
     T_RUN(a_failure_does_not_use_up_the_day);

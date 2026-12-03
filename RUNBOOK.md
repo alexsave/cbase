@@ -62,6 +62,9 @@ A bad value in any of these refuses the start with a sentence naming the setting
 
 Daily copies: besides the latest object, the first successful backup of each UTC day is also kept as `<key>.daily/<YYYY-MM-DD>` (in a directory place, a file under `CBASE_BACKUP_DIR`).
 A day on which the database did not change still gets its daily, so each day has one.
+A restart on a day that has its daily keeps no second one, runs no hook and sends no check-in: `<CBASE_DB>.backup-daily`, beside the database, holds the day of the last daily (and a directory place is asked for today's file).
+A clock stepped back rewrites no earlier day's daily; the log says the clock is behind.
+A clock that jumped forward more than two days past the last daily skips that run's sweep of old dailies, and the log names both days.
 Dailies from `CBASE_BACKUP_KEEP_DAYS` days back and older are deleted when a new one is kept; a place that cannot delete keeps them and the log says so once.
 The daily holds the database copy; the write-behind files of an app that has them (the manifest's) are kept only beside the latest object.
 To restore from a daily by hand, stop serve, copy the file to `CBASE_DB`, and start serve (a start finds the database and restores nothing).
@@ -81,7 +84,7 @@ A failing hook counts as a failed off-site step and not as a failed backup: the 
 The hook runs again with the next day's daily; it is not retried within the day.
 
 The check-in: `CBASE_BACKUP_PING_URL` (healthchecks.io's ping URL, say) gets a POST after each daily copy whose hook, if there is one, exited 0, and `<url>/fail` (before any query) after a failure.
-A run of failed backups is told on the first and then on every tenth, not on every tick.
+A run of failed backups is told on the first and then on every tenth, not on every tick; the next successful backup says the check recovered (a POST to the plain URL), even when the day's daily is already done.
 Set the check's period to a day plus a grace.
 A check-in that does not get through is logged and never fails a backup.
 The log names the host and never the URL.
