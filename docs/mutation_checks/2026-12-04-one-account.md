@@ -22,3 +22,8 @@ The store's cases are core/test/conformance/auth.c `ca_one_account_run`, run by 
 - core/src/auth/auth_http.c: CB_AUTH_E_CLOSED given no wire code (its case dropped from account_code) -> `one_account_signup_and_apple` signup("SECOND") == 403 and refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_CLOSED).
 - core/src/oauth/oauth_authorize.c: the login page offers sign-up whatever cb_auth_signup_offered says -> `one_account_login_page` !body_has("Create account") (both pages after the owner's account).
 - core/src/oauth/oauth_authorize.c: the sign-up step's CB_AUTH_E_CLOSED case dropped (a server error page instead) -> `one_account_login_page` post("/authorize", ...) == 403 and body_has("Sign-up is closed").
+
+- core/src/store/rows_auth.c: the one-account item written with no condition -> `one_account_items` conds == 3 (providers/aws/test/unit_dynamo_ops.c, the scripted transport `make check` runs).
+- core/src/store/rows_auth.c: an account the index lists but a consistent read no longer finds counted as held (the CB_E_NOT_FOUND skip dropped in one_seen_step) -> `one_account_items` user_create(&u) == CB_OK (the creation after a delete the index lags).
+- core/src/store/rows_auth.c: the account's delete keeps the one-account item -> `one_account_items` the script's step "TransactWriteItems ... ACCOUNT#ONE" (the request lacks what the script expects).
+- core/src/store/rows_auth.c: the one-account item written whatever the switch -> `one_account_unset_reads_nothing` strstr(sc_.bodies[0], "ACCOUNT#ONE") == NULL.
