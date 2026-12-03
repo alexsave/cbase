@@ -315,25 +315,37 @@ static int add_off(int32_t *offs, int n, int32_t o)
 
 static int32_t iabs32(int32_t v) { return v < 0 ? -v : v; }
 
-// A local second L to UTC, in a zone with a history. Every solution is t = L - o for an offset o in
-// force within [L - M, L + M] (M the zone's largest |offset|) with the zone at offset o at t. One
-// solution is TZ_OK; two or more an overlap, which takes the earliest; none a gap, which moves forward
-// by the gap: L read in the offset in force before it, the smallest o whose t = L - o lands after the
-// change (where the zone's offset is larger than o). A window wholly at or past the last transition is
-// the rule's, through tz_rule_utc_ms, so the rule's years answer as a zone without a history does.
-static int hist_utc_ms(const tz_hist *h, const tz_rule *r, int32_t day, int minute, int64_t *utc_ms)
-{
-    int64_t L = (int64_t)day * 86400 + (int64_t)minute * 60;
-    int32_t m = iabs32(r->std_off) > iabs32(r->dst_off) ? iabs32(r->std_off) : iabs32(r->dst_off);
-    for (int32_t i = 0; i < h->ntypes; i++)
-        if (iabs32(h->types[i].utoff) > m) m = iabs32(h->types[i].utoff);
-    int64_t lo = L - m, hi = L + m, last = h->at[h->n - 1];
-    if (lo >= last) return tz_rule_utc_ms(r, day, minute, utc_ms);
+// What the walk over a window's transitions gathers: the offsets in force (pass 1), and the first gap
+// that holds the local second (pass 2).
+typedef struct {
+    const tz_hist *h;
+    const tz_rule *r;
+    int64_t        L;
+    int32_t        offs[TZ_WINDOW_OFFS];
+    int            n;
+    int            have;
+    int64_t        gap_t;
+} window;
 
-    // The offsets in force on [lo, hi]: at lo, and from each transition in it, the file's and the rule's.
-    int32_t offs[TZ_WINDOW_OFFS];
-    int n = add_off(offs, 0, state_at(h, r, lo).off);
-    for (int32_t j = last_at(h, lo) + 1; j < h->n && h->at[j] <= hi; j++) n = add_off(offs, n, state_at(h, r, h->at[j]).off);
+static void note_off(window *w, int64_t at) { w->n = add_off(w->offs, w->n, state_at(w->h, w->r, at).off); }
+
+// A gap is a transition whose offset rises across L: the local times at + before .. at + after never
+// happen. The zone moves forward by the gap, so L is read in the offset in force before it.
+static void note_gap(window *w, int64_t at)
+{
+    int32_t before = state_at(w->h, w->r, at - 1).off, after = state_at(w->h, w->r, at).off;
+    if (w->have || before >= after || at + before > w->L || w->L >= at + after) return;
+    w->have = 1;
+    w->gap_t = w->L - before;
+}
+
+// Calls f for each transition in (lo, hi], earliest first: the file's, then the rule's after the last.
+static void walk(window *w, int64_t lo, int64_t hi, void (*f)(window *, int64_t))
+{
+    const tz_hist *h = w->h;
+    const tz_rule *r = w->r;
+    int64_t last = h->at[h->n - 1];
+    for (int32_t j = last_at(h, lo) + 1; j < h->n && h->at[j] <= hi; j++) f(w, h->at[j]);
     if (hi > last && r->has_dst) {
         int64_t y0, y1;
         int mo, d;
@@ -342,16 +354,38 @@ static int hist_utc_ms(const tz_hist *h, const tz_rule *r, int32_t day, int minu
         for (int64_t y = y0 - 1; y <= y1 + 1; y++) {
             int64_t s[2];
             year_trans(r, y, s);
+            if (s[0] > s[1]) { int64_t x = s[0]; s[0] = s[1]; s[1] = x; }   // southern: the end is the earlier
             for (int k = 0; k < 2; k++)
-                if (s[k] > last && s[k] >= lo && s[k] <= hi) n = add_off(offs, n, state_at(h, r, s[k]).off);
+                if (s[k] > last && s[k] > lo && s[k] <= hi) f(w, s[k]);
         }
     }
+}
+
+// A local second L to UTC, in a zone with a history. Every solution is t = L - o for an offset o in
+// force within [L - M, L + M] (M the zone's largest |offset|) with the zone at offset o at t. One
+// solution is TZ_OK; two or more an overlap, which takes the earliest; none a gap, which moves forward
+// by the gap: the transition whose offset rises across L (at + before <= L < at + after) says it, and L
+// is read in the offset before it. A window wholly at or past the last transition is the rule's, through
+// tz_rule_utc_ms, so the rule's years answer as a zone without a history does.
+static int hist_utc_ms(const tz_hist *h, const tz_rule *r, int32_t day, int minute, int64_t *utc_ms)
+{
+    int64_t L = (int64_t)day * 86400 + (int64_t)minute * 60;
+    int32_t m = iabs32(r->std_off) > iabs32(r->dst_off) ? iabs32(r->std_off) : iabs32(r->dst_off);
+    for (int32_t i = 0; i < h->ntypes; i++)
+        if (iabs32(h->types[i].utoff) > m) m = iabs32(h->types[i].utoff);
+    int64_t lo = L - m, hi = L + m;
+    if (lo >= h->at[h->n - 1]) return tz_rule_utc_ms(r, day, minute, utc_ms);
+
+    // The offsets in force on [lo, hi]: at lo, and from each transition in it, the file's and the rule's.
+    window w = { h, r, L, { 0 }, 0, 0, 0 };
+    w.n = add_off(w.offs, 0, state_at(h, r, lo).off);
+    walk(&w, lo, hi, note_off);
 
     int found = 0;
     int64_t t = 0;
-    for (int i = 0; i < n; i++) {
-        int64_t c = L - offs[i];
-        if (state_at(h, r, c).off != offs[i]) continue;
+    for (int i = 0; i < w.n; i++) {
+        int64_t c = L - w.offs[i];
+        if (state_at(h, r, c).off != w.offs[i]) continue;
         if (!found || c < t) t = c;
         found++;
     }
@@ -359,17 +393,9 @@ static int hist_utc_ms(const tz_hist *h, const tz_rule *r, int32_t day, int minu
         *utc_ms = t * 1000;
         return found == 1 ? TZ_OK : TZ_OVERLAP;
     }
-    int have = 0;
-    int32_t pre = offs[0];
-    for (int i = 0; i < n; i++) {
-        if (state_at(h, r, L - offs[i]).off <= offs[i]) continue;
-        if (!have || offs[i] < pre) pre = offs[i];
-        have = 1;
-    }
-    if (!have)
-        for (int i = 0; i < n; i++)
-            if (offs[i] < pre) pre = offs[i];
-    *utc_ms = (L - pre) * 1000;
+    w.gap_t = L - w.offs[0];   // a gap is always found below; this is only the initial value
+    walk(&w, lo, hi, note_gap);
+    *utc_ms = w.gap_t * 1000;
     return TZ_GAP;
 }
 

@@ -13,6 +13,27 @@
 #include "tz.h"
 #include "../num_parse.h"
 
+/* Three made-up histories for the local-to-UTC cases of a zone with a history (hist_gaps below), each with a
+ * fixed-offset footer equal to its last type. Times are UTC seconds; every one is a whole minute. */
+
+/* Offsets 0, +1:00, +2:00: two gaps of 1 h, the second inside the +-2 h window of the first's offsets. */
+static const int64_t at_up[] = { 1000020, 1001220 };
+static const uint8_t ix_up[] = { 1, 2 };
+static const tz_type ty_up[] = { { 0, 0, "AAA" }, { 3600, 0, "BBB" }, { 7200, 0, "CCC" } };
+static const tz_hist h_up = { 2, 3, at_up, ix_up, ty_up };
+
+/* Offsets 0, +0:30, +1:30: a gap of 30 min and, 10 minutes later, one of an hour. */
+static const int64_t at_two[] = { 1000020, 1000620 };
+static const uint8_t ix_two[] = { 1, 2 };
+static const tz_type ty_two[] = { { 0, 0, "AAA" }, { 1800, 0, "BBB" }, { 5400, 0, "CCC" } };
+static const tz_hist h_two = { 2, 3, at_two, ix_two, ty_two };
+
+/* Offsets +1:00, 0, +2:00: an overlap of an hour (+1 to 0), then 30 minutes later a gap of two (0 to +2). */
+static const int64_t at_od[] = { 1000020, 1001820 };
+static const uint8_t ix_od[] = { 1, 2 };
+static const tz_type ty_od[] = { { 3600, 0, "AAA" }, { 0, 0, "BBB" }, { 7200, 0, "CCC" } };
+static const tz_hist h_od = { 2, 3, at_od, ix_od, ty_od };
+
 /* The zones this test links, as an app names its own (Makefile: APP_TZ_ZONES). */
 const tz_zone tz_zones[] = {
     { "America/New_York", "EST5EDT,M3.2.0,M11.1.0", 0 },
@@ -20,8 +41,11 @@ const tz_zone tz_zones[] = {
     { "Europe/Oslo", "CET-1CEST,M3.5.0,M10.5.0/3", 0 },
     { "Asia/Seoul", "KST-9", 0 },
     { "Asia/Singapore", "<+08>-8", 0 },
+    { "Test/Up", "CCC-2", &h_up },
+    { "Test/Two", "CCC-1:30", &h_two },
+    { "Test/OverlapGap", "CCC-2", &h_od },
 };
-const int tz_zone_count = 5;
+const int tz_zone_count = 8;
 
 static FILE *open_data(const char *rel)
 {
@@ -169,7 +193,7 @@ static void gap_and_overlap(void)
     u = 7;
     CHECK(tz_utc_ms(ny, 0, 1440, &u) == TZ_ERR && tz_utc_ms(ny, 0, -1, &u) == TZ_ERR && tz_utc_ms(99, 0, 0, &u) == TZ_ERR && tz_utc_ms(-1, 0, 0, &u) == TZ_ERR && u == 7, "refused");
     CHECK(tz_local(99, 0, NULL, NULL, NULL, NULL) == -1 && tz_find("Mars/Olympus") == -1 && tz_find(NULL) == -1 && tz_find("America/New_Yorkx") == -1 && tz_find("America/New_Yor") == -1, "unknown zones");
-    CHECK(tz_find("Asia/Singapore") == 4 && tz_find("America/New_York") == 0 && !strcmp(tz_zone_name(2), "Europe/Oslo") && tz_zone_name(5) == NULL, "the handles are positions");
+    CHECK(tz_find("Asia/Singapore") == 4 && tz_find("America/New_York") == 0 && !strcmp(tz_zone_name(2), "Europe/Oslo") && tz_zone_name(8) == NULL, "the handles are positions");
 }
 
 static void weekly(void)
@@ -293,8 +317,45 @@ static void parser(void)
     CHECK(tz_rule_parse(NULL, &r) == -1, "NULL");
 }
 
+/* A local second L of a made-up zone to UTC. */
+static void local_s(const char *zone, int64_t L, int rc, int64_t want_s, const char *what)
+{
+    int z = tz_find(zone);
+    int64_t u = 0;
+    int got = z < 0 ? -2 : tz_utc_ms(z, (int32_t)(L / 86400), (int)(L % 86400 / 60), &u);
+    CHECK(got == rc && u == want_s * 1000, "%s: %s L=%lld: rc %d, %lld ms (want rc %d, %lld ms)", zone, what, (long long)L, got, (long long)u, rc, (long long)want_s * 1000);
+}
+
+static void hist_gaps(void)
+{
+    TEST("history gap: the gap is found from its own transition, not the smallest offset that would move forward");
+    /* Up: the second gap is local 1004820..1008420 (+1:00 to +2:00 at 1001220). The offset 0 of the first
+     * type is in the window and would answer L itself, a time an hour late. */
+    local_s("Test/Up", 1001220 + 3600 + 1800, TZ_GAP, 1001220 + 1800, "the middle of the second gap moves forward by an hour");
+    local_s("Test/Up", 1001220 + 3600, TZ_GAP, 1001220, "the start of the second gap");
+    local_s("Test/Up", 1001220 + 7200 - 60, TZ_GAP, 1001220 + 3600 - 60, "the last minute of the second gap");
+    local_s("Test/Up", 1001220 + 7200, TZ_OK, 1001220, "the first minute after it");
+    local_s("Test/Up", 1000020 + 1800, TZ_GAP, 1000020 + 1800, "the middle of the first gap (moved forward by the hour read in +0)");
+    local_s("Test/Up", 1000020 - 60, TZ_OK, 1000020 - 60, "a minute before the first");
+
+    TEST("history gap: two gaps of different sizes close together");
+    /* Two: gaps local 1000020..1001820 (30 min, in +0) and 1002420..1006020 (an hour, read in +0:30). */
+    local_s("Test/Two", 1000920, TZ_GAP, 1000920, "the 30-minute gap is read in +0");
+    local_s("Test/Two", 1004220, TZ_GAP, 1004220 - 1800, "the one-hour gap is read in +0:30");
+    local_s("Test/Two", 1002420, TZ_GAP, 1002420 - 1800, "its first minute");
+    local_s("Test/Two", 1006020, TZ_OK, 1006020 - 5400, "the first minute after it");
+    local_s("Test/Two", 1001820, TZ_OK, 1000020, "between them, the last minute of the +0:30 stretch happens once");
+
+    TEST("history gap: an overlap, then a gap, in one window");
+    /* OverlapGap: 1000020..1003620 happens twice; the gap is local 1001820..1009020. */
+    local_s("Test/OverlapGap", 1000920, TZ_OVERLAP, 1000920 - 3600, "the overlap takes the earliest instant (+1)");
+    local_s("Test/OverlapGap", 1005000, TZ_GAP, 1005000, "the gap is read in +0");
+    local_s("Test/OverlapGap", 1009020, TZ_OK, 1009020 - 7200, "the first minute after the gap");
+}
+
 int main(void)
 {
+    hist_gaps();
     oracle();
     gap_and_overlap();
     weekly();

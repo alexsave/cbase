@@ -2344,3 +2344,13 @@ Oracle data: the history section of `lib/tz/test/transitions.tsv` (Python's zone
 - tools/tz_libc_oracle.c: only the offset compared -> tools/tz_zones_test.sh red (`an abbreviation alone that differs is not refused`); the DST flag not compared -> the same test red (`a DST flag alone that differs is not refused`).
 - tools/tz_gen.py: the trimming checking only the start of each span (`ok = rule.state(a) == want`) -> `make tz-update` on tzdata 2026f refused by the libc differential, nothing written (America/Havana at 1320555600, 2011-11-06T05:00:00Z: lib/tz -18000 CST, libc -14400 CDT).
 - core/test/unit_time_gate.c: a third exemption (`lib/tz/tz.c`) added to EXEMPT -> `the_exemptions_are_two` red (the count, and lib/tz/tz.c not exempt).
+
+### Review fixes on PR 81 (2026-12-03)
+
+Each was run on the test named, restored by editing back, and the file touched a second later.
+
+- Item 1, `hist_utc_ms`'s gap found from the transition itself. The algorithm before the fix (the smallest offset whose t lands after the change) -> tz_test's `history gap: the gap is found from its own transition, not the smallest offset that would move forward` red (Test/Up 1006620 answered L itself, an hour late) and `history gap: two gaps of different sizes close together` red.
+- lib/tz/tz.c: the gap read in the later offset (`L - after`) -> `history gap: the gap is found ...`, `history gap: two gaps ...` red.
+- lib/tz/tz.c: the gap test without its upper bound (`L < at + after` dropped) -> `history gap: the gap is found ...` (Test/Up 1006620, 1004820) and `history gap: two gaps ...` red.
+- lib/tz/tz.c: the gap test without its lower bound (`at + before <= L` dropped) survives, and is equivalent: the gap pass runs only when no solution exists, and then the earliest rising transition in the walk is the one whose gap holds L.
+- lib/tz/tz.c: an overlap taking the latest instant (`c > t`) -> `history gap: an overlap, then a gap, in one window` red (Test/OverlapGap 1000920).
