@@ -61,6 +61,11 @@ static void getters_say_absent_null_or_another_kind(void) {
     T_EQ_STR(out, "h\xc3\xa9llo");
     // A NUL inside the string: no C string carries it.
     T_EQ_INT(cb_mcp_arg_str(d, "z", out, sizeof out, NULL), CB_E_INVALID);
+    // A surrogate pair written as two escapes is one code point above U+FFFF, in four bytes.
+    T_EQ_INT(cb_mcp_str(V("\"\\ud83d\\ude00\""), out, sizeof out, &len), CB_OK);
+    T_EQ_MEM(out, len, "\xf0\x9f\x98\x80", 4);
+    T_EQ_INT(cb_mcp_str(V("\"a\\uDBFF\\uDFFFb\""), out, sizeof out, &len), CB_OK);   // U+10FFFF, in capitals
+    T_EQ_MEM(out, len, "a\xf4\x8f\xbf\xbf" "b", 6);
     // A key is compared unescaped.
     T_EQ_INT(cb_mcp_arg_str(d, "\xc3\xa9t\xc3\xa9", out, sizeof out, NULL), CB_OK);
     T_EQ_STR(out, "summer");
@@ -206,6 +211,14 @@ static void edge_refuses_what_is_not_strict_json(void) {
     T_EQ_INT(ping_with("\"\xed\xa0\x80\""), CB_JS_MCP_BAD_JSON);                 // a surrogate's code point, raw
     T_EQ_INT(ping_with("\"\xf4\x90\x80\x80\""), CB_JS_MCP_BAD_JSON);             // past U+10FFFF
     T_EQ_INT(ping_with("\"\xff\""), CB_JS_MCP_BAD_JSON);
+    T_EQ_INT(ping_with("\"\xe0\x80\x80\""), CB_JS_MCP_BAD_JSON);               // overlong, three bytes
+    T_EQ_INT(ping_with("\"\xe0\x9f\xbf\""), CB_JS_MCP_BAD_JSON);               // the last overlong one
+    T_EQ_INT(ping_with("\"\xe0\xa0\x80\""), CB_JS_MCP_REQUEST);                // U+0800, the first three-byte one
+    T_EQ_INT(ping_with("\"\xf0\x8f\xbf\xbf\""), CB_JS_MCP_BAD_JSON);           // overlong, four bytes
+    T_EQ_INT(ping_with("\"\xf0\x90\x80\x80\""), CB_JS_MCP_REQUEST);           // U+10000, the first four-byte one
+    T_EQ_INT(ping_with("\"\xf5\x80\x80\x80\""), CB_JS_MCP_BAD_JSON);           // a lead past U+10FFFF
+    T_EQ_INT(ping_with("\"\xf8\""), CB_JS_MCP_BAD_JSON);                         // a five-byte lead
+    T_EQ_INT(ping_with("\"\xf8\x88\x80\x80\""), CB_JS_MCP_BAD_JSON);           // and with its continuation bytes
     T_EQ_INT(ping_with("\"\\ud800\""), CB_JS_MCP_BAD_JSON);                      // a lone high surrogate
     T_EQ_INT(ping_with("\"\\ud800x\""), CB_JS_MCP_BAD_JSON);
     T_EQ_INT(ping_with("\"\\udc00\""), CB_JS_MCP_BAD_JSON);                      // a lone low one
@@ -642,6 +655,37 @@ static const cb_mcp_param PAINT[] = {
     { .name = "bag", .kinds = CB_MCP_OBJECT | CB_MCP_ARRAY | CB_MCP_BOOLEAN },
     { .name = "loose", .kinds = CB_MCP_OBJECT, .props = LOOSE, .n_props = 1 },
 };
+
+// A strict object's unknown member is named in the refusal, cut to 64 bytes at a whole character: the
+// reply is still valid JSON, which a byte cut inside a character would not be.
+static void an_unknown_member_is_cut_on_a_character(void) {
+    setup();
+    sign_in();
+    static const struct {
+        const char *tail;   // follows the 'a' bytes of the key
+        int         as;     // how many 'a' bytes
+        int         kept;   // how many 'a' bytes the refusal names, and then tail if whole
+        bool        whole;  // the character fits within 64 bytes
+    } CASES[] = {
+        { "\xc3\xa9", 63, 63, false },        // 2 bytes at 63..64: byte 64 is cut off
+        { "\xc3\xa9", 62, 62, true },         // ends at byte 63: kept
+        { "\xe2\x82\xac", 62, 62, false },   // 3 bytes at 62..64
+        { "\xf0\x9f\x98\x80", 61, 61, false },   // 4 bytes at 61..64
+        { "\xf0\x9f\x98\x80", 60, 60, true },
+        { "\xf0\x9f\x98\x80", 70, 64, false },   // all 'a': plainly cut at 64
+    };
+    for (size_t i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
+        char key[200], args[400], want[200], m[256];
+        memset(key, 'a', (size_t)CASES[i].as);
+        strcpy(key + CASES[i].as, CASES[i].tail);
+        snprintf(args, sizeof args, "{\"text\":\"t\",\"opts\":{\"depth\":1,\"%s\":1}}", key);
+        memset(want, 0, sizeof want);
+        snprintf(want, sizeof want, "argument opts: has an unknown member \"%.*s%s\"", CASES[i].kept, key, CASES[i].whole ? CASES[i].tail : "");
+        T_EQ_STR(refusal_of(args, m, sizeof m), want);
+        T_EQ_INT(cb_js_mcp_strict(g_a.body, g_a.len), CB_OK);
+    }
+    teardown();
+}
 
 static void input_schema_byte_for_byte(void) {
     cb_mcp_tool t = { .name = "paint", .params = PAINT, .n_params = 8, .fn = t_other };
@@ -1225,6 +1269,7 @@ int main(void) {
     T_RUN(edge_refuses_what_is_not_strict_json);
     T_RUN(edge_refuses_what_is_not_one_message);
     T_RUN(validation_holds_the_table);
+    T_RUN(an_unknown_member_is_cut_on_a_character);
     T_RUN(input_schema_byte_for_byte);
     T_RUN(tools_list_keeps_the_table);
     T_RUN(before_runs_first_and_may_answer);
