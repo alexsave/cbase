@@ -22,7 +22,8 @@ typedef struct {
 // (cb_spawn_wait): the backup job is one.
 int cb_hook_run(cb_spawner *sp, const char *exe, const char *arg, int timeout_s, cb_hook_result *r);
 
-// Whether the variable `name` (without its value) is left out of the hook's environment.
+// Whether the variable `name` (without its value) is left out of the hook's environment: every name that
+// starts with CBASE_, and every name that ends with _SECRET, _KEY, _TOKEN or _PASSWORD.
 bool cb_hook_env_withheld(const char *name);
 
 #endif
