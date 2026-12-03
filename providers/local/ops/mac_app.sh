@@ -52,7 +52,9 @@ case "$VERB" in install|upgrade|remove|status) ;; *) usage ;; esac
 # The name is in a launchd label, a Caddy matcher, file names and sed replacements: lowercase letters, digits, -.
 [[ $NAME =~ ^[a-z][a-z0-9-]{0,31}$ ]] || die "the name '$NAME' is not a lowercase letter then up to 31 of a-z 0-9 -"
 if [ -n "$ROOT" ]; then
-    [ "${ROOT:0:1}" = / ] && [ -d "$ROOT" ] || die "--root must be an existing absolute directory"
+    if [ "${ROOT:0:1}" != / ] || [ ! -d "$ROOT" ]; then
+        die "--root must be an existing absolute directory"
+    fi
 elif [ "$(id -u)" -ne 0 ]; then
     die "run it with sudo: it writes /Library/LaunchDaemons, /usr/local and /etc/cbase-mac"
 fi
@@ -90,7 +92,9 @@ set_owner() {
 
 forget_owner() {
     local f="$ROOT/.mac_app_owners"
-    [ -n "$ROOT" ] && [ -f "$f" ] || return 0
+    if [ -z "$ROOT" ] || [ ! -f "$f" ]; then
+        return 0
+    fi
     awk -v p="$1" '$1 != p' "$f" > "$STAGE/owners"
     cmp -s "$STAGE/owners" "$f" || mv -f "$STAGE/owners" "$f"
 }
@@ -156,7 +160,9 @@ prefix_ok() {
     while :; do
         seg="${rest%%/*}"
         [[ $seg =~ $re ]] || return 1
-        [ "$seg" != . ] && [ "$seg" != .. ] || return 1
+        if [ "$seg" = . ] || [ "$seg" = .. ]; then
+            return 1
+        fi
         [ "$rest" = "$seg" ] && return 0
         rest="${rest#*/}"
     done
@@ -187,11 +193,15 @@ settle_port_and_prefix() {
     fi
     PREFIX=${PREFIX:-/$NAME}
     [ -n "$PORT" ] || die "--port N is needed for a new app"
-    [[ $PORT =~ ^[0-9]{4,5}$ ]] && [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] || die "the port $PORT is not 1024-65535"
+    if ! [[ $PORT =~ ^[0-9]{4,5}$ ]] || [ "$PORT" -lt 1024 ] || [ "$PORT" -gt 65535 ]; then
+        die "the port $PORT is not 1024-65535"
+    fi
     prefix_ok "$PREFIX" || die "the prefix '$PREFIX' breaks the issuer path rule: /segment..., each of A-Z a-z 0-9 - . _ ~, none . or .., no trailing /"
     local f
     for f in "$ROOT$CONF"/apps/*.env; do
-        [ -f "$f" ] && [ "$f" != "$ROOT$ENVF" ] || continue
+        if [ ! -f "$f" ] || [ "$f" = "$ROOT$ENVF" ]; then
+            continue
+        fi
         [ "$(env_port "$f")" != "$PORT" ] || die "the port $PORT is taken: ${f#"$ROOT"} listens on it"
         [ "$(env_prefix "$f")" != "$PREFIX" ] || die "the prefix $PREFIX is taken: ${f#"$ROOT"} serves under it"
     done
@@ -259,7 +269,9 @@ validate_sites() {
 do_install() {
     read_caddy_plist
     [ -n "$BINARY" ] || die "--binary PATH is needed"
-    [ -f "$BINARY" ] && [ -x "$BINARY" ] || die "$BINARY is not an executable file"
+    if [ ! -f "$BINARY" ] || [ ! -x "$BINARY" ]; then
+        die "$BINARY is not an executable file"
+    fi
     APP_USER=${APP_USER:-${SUDO_USER:-$(id -un)}}
     if ! [[ $APP_USER =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || ! id -u "$APP_USER" > /dev/null 2>&1; then
         die "no user '$APP_USER'"
@@ -340,12 +352,18 @@ do_upgrade() {
     read_caddy_plist
     [ -f "$ROOT$PLIST" ] || die "$NAME is not installed ($PLIST is missing): run install"
     [ -n "$BINARY" ] || die "--binary PATH is needed"
-    [ -f "$BINARY" ] && [ -x "$BINARY" ] || die "$BINARY is not an executable file"
+    if [ ! -f "$BINARY" ] || [ ! -x "$BINARY" ]; then
+        die "$BINARY is not an executable file"
+    fi
     PREFIX="$(env_prefix "$ROOT$ENVF")"
 
     step "$NAME: the binary $BIN"
     put_file "$BINARY" 755 root:wheel "$BIN"
-    [ "$CHANGED" = 1 ] && echo "swapped" || echo "already this binary; restarting anyway"
+    if [ "$CHANGED" = 1 ]; then
+        echo "swapped"
+    else
+        echo "already this binary; restarting anyway"
+    fi
     launchctl kickstart -k "system/$LABEL" || die "launchctl could not restart $LABEL: is it loaded? run install"
 
     step "Health"
