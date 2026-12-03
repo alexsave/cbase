@@ -328,7 +328,7 @@ else ifneq ($(CB_LOCAL),)
 build/gen/tz_zones.c: CB_FORCE_TZ
 	@mkdir -p $(@D)
 	@{ printf '// tz_zones.c - written by cbase.mk: no zones (APP_TZ_ZONES is empty); lib/tz is linked for its calendar.\n'; \
-	   printf '#include "tz/tz.h"\nconst tz_zone tz_zones[] = { { "", "" } };\nconst int tz_zone_count = 0;\n'; \
+	   printf '#include "tz/tz.h"\nconst tz_zone tz_zones[] = { { 0 } };\nconst int tz_zone_count = 0;\n'; \
 	 } > $@.new && { cmp -s $@.new $@ && rm -f $@.new || mv $@.new $@; }
 .PHONY: CB_FORCE_TZ
 CB_FORCE_TZ:
