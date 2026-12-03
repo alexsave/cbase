@@ -1,0 +1,991 @@
+// unit_backup_local.c - local backups (store/backup.h, blob_dir.h, backup_hook.h): the directory as a
+// place, one daily copy per UTC day and the days kept, the off-site hook, the check-in and the status.
+// The clock is the test's own (cb_backup_opts.now_ms); the hook is a shell script the test writes; the
+// check-in goes to lib_tls's loopback TLS server.
+#include "store/backup.h"
+#include "store/backup_hook.h"
+#include "store/blob_dir.h"
+#include "store/store.h"
+#include "t.h"
+#include "lib_tls.h"
+#include "net/https.h"
+#include "tz/tz.h"
+#include "util/err.h"
+#include "util/log.h"
+
+#include <errno.h>
+#include <sqlite3.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+static char g_dir[256];     // the test's scratch directory
+static char g_place[512];   // the backup directory
+static char g_db[300];
+
+static void sh(const char *fmt, const char *a, const char *b) {
+    char cmd[1400];
+    snprintf(cmd, sizeof cmd, fmt, a, b);
+    T_CHECK(system(cmd) == 0);
+}
+
+static void fresh(void) {
+    snprintf(g_dir, sizeof g_dir, "/tmp/unit_backup_local_%d", (int)getpid());
+    sh("rm -rf '%s' && mkdir -p '%s'", g_dir, g_dir);
+    snprintf(g_place, sizeof g_place, "%s/place", g_dir);
+    T_EQ_INT(mkdir(g_place, 0700), 0);
+    snprintf(g_db, sizeof g_db, "%s/db/cbase.sqlite", g_dir);
+    char d[300];
+    snprintf(d, sizeof d, "%s/db", g_dir);
+    T_EQ_INT(mkdir(d, 0700), 0);
+}
+
+static bool exists(const char *fmt, const char *a, const char *b) {
+    char p[1100];
+    snprintf(p, sizeof p, fmt, a, b);
+    return access(p, F_OK) == 0;
+}
+
+static char *slurp(const char *path) {
+    FILE *f = fopen(path, "rb");
+    char *s = calloc(1, 65536);
+    if (f) { size_t n = fread(s, 1, 65535, f); s[n] = 0; fclose(f); }
+    return s;
+}
+
+static void write_file(const char *path, const char *text, mode_t mode) {
+    FILE *f = fopen(path, "wb");
+    T_CHECK(f != NULL);
+    if (f) { fputs(text, f); fclose(f); }
+    (void)chmod(path, mode);
+}
+
+static void put_text(const cb_blob *b, const char *key, const char *text) {
+    char src[400];
+    snprintf(src, sizeof src, "%s/src.tmp", g_dir);
+    write_file(src, text, 0600);
+    T_EQ_INT(b->put(b->ud, key, src), CB_OK);
+}
+
+static char *get_text(const cb_blob *b, const char *key, int *rc) {
+    char dst[400];
+    snprintf(dst, sizeof dst, "%s/dst.tmp", g_dir);
+    (void)unlink(dst);
+    *rc = b->get(b->ud, key, dst);
+    return slurp(dst);
+}
+
+// ---- the directory blob ---------------------------------------------------------------------
+
+static void the_directory_blob_round_trips(void) {
+    fresh();
+    cb_blob b;
+    T_EQ_INT(cb_blob_dir_open(g_place, g_db, &b), CB_OK);
+    put_text(&b, "cbase/latest.sqlite", "one");
+    put_text(&b, "cbase/latest.sqlite.daily/2026-12-03", "daily");
+    int rc;
+    char *s = get_text(&b, "cbase/latest.sqlite", &rc);
+    T_EQ_INT(rc, CB_OK);
+    T_EQ_STR(s, "one");
+    free(s);
+    put_text(&b, "cbase/latest.sqlite", "two");   // replaced as a whole
+    s = get_text(&b, "cbase/latest.sqlite", &rc);
+    T_EQ_STR(s, "two");
+    free(s);
+    s = get_text(&b, "cbase/latest.sqlite.daily/2026-12-03", &rc);
+    T_EQ_STR(s, "daily");
+    free(s);
+    s = get_text(&b, "cbase/none", &rc);
+    T_EQ_INT(rc, CB_E_NOT_FOUND);
+    free(s);
+    T_CHECK(b.del != NULL);
+    T_EQ_INT(b.del(b.ud, "cbase/latest.sqlite.daily/2026-12-03"), CB_OK);
+    T_CHECK(!exists("%s/cbase/latest.sqlite.daily/2026-12-03%s", g_place, ""));
+    T_EQ_INT(b.del(b.ud, "cbase/latest.sqlite.daily/2026-12-03"), CB_OK);   // none left is not an error
+    T_CHECK(exists("%s/cbase/latest.sqlite%s", g_place, ""));
+    // The directories a put made are the owner's alone, and no temporary file is left.
+    char p[600];
+    snprintf(p, sizeof p, "%s/cbase", g_place);
+    struct stat st;
+    T_EQ_INT(stat(p, &st), 0);
+    T_EQ_INT(st.st_mode & 0777, 0700);
+    snprintf(p, sizeof p, "%s/cbase/latest.sqlite", g_place);
+    T_EQ_INT(stat(p, &st), 0);
+    T_EQ_INT(st.st_mode & 077, 0);
+    char cmd[700];
+    snprintf(cmd, sizeof cmd, "test -z \"$(ls %s/cbase | grep -v '^latest.sqlite')\"", g_place);
+    T_EQ_INT(system(cmd), 0);
+    if (b.close) b.close(b.ud);
+}
+
+static void a_key_cannot_leave_the_directory(void) {
+    fresh();
+    cb_blob b;
+    T_EQ_INT(cb_blob_dir_open(g_place, g_db, &b), CB_OK);
+    static const char *const BAD[] = { "../x", "a/../x", "/abs", "a//b", "a/./b", "", ".", "a/", "a/.." };
+    char src[400], dst[400];
+    snprintf(src, sizeof src, "%s/src.tmp", g_dir);
+    snprintf(dst, sizeof dst, "%s/dst.tmp", g_dir);
+    write_file(src, "x", 0600);
+    for (size_t i = 0; i < sizeof BAD / sizeof BAD[0]; i++) {
+        T_EQ_INT(b.put(b.ud, BAD[i], src), CB_E_INVALID);
+        T_EQ_INT(b.get(b.ud, BAD[i], dst), CB_E_INVALID);
+        T_EQ_INT(b.del(b.ud, BAD[i]), CB_E_INVALID);
+    }
+    T_CHECK(!exists("%s/../x%s", g_place, ""));
+    char out[64];
+    T_EQ_INT(cb_blob_dir_key_path("/r", "a/b", out, sizeof out), CB_OK);
+    T_EQ_STR(out, "/r/a/b");
+    T_EQ_INT(cb_blob_dir_key_path("/r", "a/b", out, 5), CB_E_INVALID);   // does not fit
+    if (b.close) b.close(b.ud);
+}
+
+static int failing_rename(const char *from, const char *to) {
+    (void)from, (void)to;
+    errno = EIO;
+    return -1;
+}
+
+static void a_crash_before_the_rename_leaves_the_old_object(void) {
+    fresh();
+    cb_blob b;
+    T_EQ_INT(cb_blob_dir_open(g_place, g_db, &b), CB_OK);
+    put_text(&b, "k", "old");
+    char src[400];
+    snprintf(src, sizeof src, "%s/src.tmp", g_dir);
+    write_file(src, "new", 0600);
+    cb_blob_dir_rename = failing_rename;
+    T_EQ_INT(b.put(b.ud, "k", src), CB_E_IO);
+    cb_blob_dir_rename = NULL;
+    int rc;
+    char *s = get_text(&b, "k", &rc);
+    T_EQ_STR(s, "old");   // the old object is whole
+    free(s);
+    char cmd[700];
+    snprintf(cmd, sizeof cmd, "test \"$(ls %s | wc -l)\" = 1", g_place);   // and no temporary file stays
+    T_EQ_INT(system(cmd), 0);
+    // A first put that fails leaves no object at all.
+    cb_blob_dir_rename = failing_rename;
+    T_EQ_INT(b.put(b.ud, "fresh", src), CB_E_IO);
+    cb_blob_dir_rename = NULL;
+    s = get_text(&b, "fresh", &rc);
+    T_EQ_INT(rc, CB_E_NOT_FOUND);
+    free(s);
+    T_EQ_INT(b.put(b.ud, "k", src), CB_OK);   // and the place works again
+    if (b.close) b.close(b.ud);
+}
+
+static void a_directory_that_is_not_safe_is_refused(void) {
+    fresh();
+    cb_blob b;
+    char p[600];
+    snprintf(p, sizeof p, "%s/missing", g_dir);
+    T_EQ_INT(cb_blob_dir_open(p, g_db, &b), CB_E_NOT_FOUND);
+    snprintf(p, sizeof p, "%s/afile", g_dir);
+    write_file(p, "x", 0600);
+    T_EQ_INT(cb_blob_dir_open(p, g_db, &b), CB_E_INVALID);
+    T_EQ_INT(cb_blob_dir_open("", g_db, &b), CB_E_INVALID);
+    T_EQ_INT(chmod(g_place, 0770), 0);   // group-writable
+    T_EQ_INT(cb_blob_dir_open(g_place, g_db, &b), CB_E_INVALID);
+    T_EQ_INT(chmod(g_place, 0702), 0);   // world-writable
+    T_EQ_INT(cb_blob_dir_open(g_place, g_db, &b), CB_E_INVALID);
+    T_EQ_INT(chmod(g_place, 0755), 0);   // readable by others is fine: only the owner writes
+    T_EQ_INT(cb_blob_dir_open(g_place, g_db, &b), CB_OK);
+    if (b.close) b.close(b.ud);
+    T_EQ_INT(chmod(g_place, 0700), 0);
+    // The database's own directory is not a place for its backup.
+    char dbdir[300];
+    snprintf(dbdir, sizeof dbdir, "%s/db", g_dir);
+    T_EQ_INT(cb_blob_dir_open(dbdir, g_db, &b), CB_E_INVALID);
+    snprintf(p, sizeof p, "%s/db/../db", g_dir);   // the same directory by another name
+    T_EQ_INT(cb_blob_dir_open(p, g_db, &b), CB_E_INVALID);
+    // A directory of another user: root's /usr when this process is not root, else a directory given away.
+    if (geteuid() == 0) {
+        T_EQ_INT(chown(g_place, 12345, (gid_t)-1), 0);
+        T_EQ_INT(cb_blob_dir_open(g_place, g_db, &b), CB_E_INVALID);
+        T_EQ_INT(chown(g_place, 0, (gid_t)-1), 0);
+    } else {
+        T_EQ_INT(cb_blob_dir_open("/usr", g_db, &b), CB_E_INVALID);
+    }
+    T_EQ_INT(cb_blob_dir_open(g_place, g_db, &b), CB_OK);
+    if (b.close) b.close(b.ud);
+}
+
+// ---- a backup with a clock, and a place that fails on demand -------------------------------
+
+static int64_t g_now;
+static int64_t clock_now(void *ud) { (void)ud; return g_now; }
+
+static int g_fail_put, g_dels, g_latest_puts;
+static cb_blob g_inner;
+// g_fail_put 1: every put fails; 2: only a daily copy's.
+static int w_put(void *ud, const char *key, const char *path) {
+    (void)ud;
+    if (g_fail_put == 1 || (g_fail_put == 2 && strstr(key, ".daily/"))) return CB_E_IO;
+    if (!strstr(key, ".daily/")) g_latest_puts++;
+    return g_inner.put(g_inner.ud, key, path);
+}
+static int w_get(void *ud, const char *key, const char *path) { (void)ud; return g_inner.get(g_inner.ud, key, path); }
+static int w_del(void *ud, const char *key) { (void)ud; g_dels++; return g_inner.del(g_inner.ud, key); }
+
+static int64_t at(int y, int m, int d, int hh, int mm, int ss, int ms) {
+    return ((int64_t)tz_days_from_civil(y, m, d) * 86400 + hh * 3600 + mm * 60 + ss) * 1000 + ms;
+}
+
+typedef struct {
+    cb_store *st;
+    cb_config cfg;
+    cb_ctx ctx;
+    cb_blob blob;
+    cb_backup *b;
+    int n;
+} rig;
+
+static void put_item(cb_store *st, const char *pk) {
+    cb_signin_fails f = { .n = 1 };
+    T_EQ_INT(CB_STORE_CALL(st, signin_fails_put, pk, &f, 0), CB_OK);
+}
+
+static void rig_open(rig *r, cb_backup_opts o, bool with_del) {
+    memset(r, 0, sizeof *r);
+    g_fail_put = g_dels = g_latest_puts = 0;
+    T_EQ_INT(cb_blob_dir_open(g_place, g_db, &g_inner), CB_OK);
+    r->blob = (cb_blob){ .put = w_put, .get = w_get, .del = with_del ? w_del : NULL };
+    T_EQ_INT(cb_store_open_sqlite(g_db, &r->st), CB_OK);
+    snprintf(r->cfg.db_path, sizeof r->cfg.db_path, "%s", g_db);
+    r->ctx.cfg = &r->cfg;
+    r->ctx.store = r->st;
+    r->b = cb_backup_start(&r->ctx, &r->blob, "cbase/latest.sqlite", 0);
+    T_CHECK(r->b != NULL);
+    o.now_ms = clock_now;
+    if (!o.dir) o.dir = g_place;
+    cb_backup_configure(r->b, &o);
+}
+
+static void rig_close(rig *r) {
+    cb_backup_stop(r->b);
+    cb_store_close(r->st);
+    if (g_inner.close) g_inner.close(g_inner.ud);
+}
+
+// A change, then a backup, at `now`.
+static int step(rig *r, int64_t now) {
+    char pk[24];
+    snprintf(pk, sizeof pk, "p%d", r->n++);
+    put_item(r->st, pk);
+    g_now = now;
+    return cb_backup_once(r->b);
+}
+
+static bool daily_exists(const char *date) {
+    return exists("%s/cbase/latest.sqlite.daily/%s", g_place, date);
+}
+
+static int count_rows(const char *path, const char *sql) {
+    sqlite3 *db = NULL;
+    int n = -1;
+    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK) {
+        sqlite3_stmt *s = NULL;
+        if (sqlite3_prepare_v2(db, sql, -1, &s, NULL) == SQLITE_OK && sqlite3_step(s) == SQLITE_ROW) n = sqlite3_column_int(s, 0);
+        sqlite3_finalize(s);
+    }
+    sqlite3_close(db);
+    return n;
+}
+
+// ---- dailies --------------------------------------------------------------------------------
+
+static void three_days_keep_one_daily_each(void) {
+    fresh();
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14 }, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 15, 0, 0, 0)), 1);   // a second backup the same day
+    T_EQ_INT(step(&r, at(2026, 12, 2, 9, 0, 0, 0)), 1);
+    T_EQ_INT(step(&r, at(2026, 12, 3, 9, 0, 0, 0)), 1);
+    T_CHECK(daily_exists("2026-12-01"));
+    T_CHECK(daily_exists("2026-12-02"));
+    T_CHECK(daily_exists("2026-12-03"));
+    cb_backup_status s;
+    cb_backup_get_status(r.b, &s);
+    T_EQ_INT(s.dailies, 3);   // one per day, not one per backup
+    T_EQ_INT(s.ok, 4);
+    // The daily is the database as of the day's first backup: the second backup's row is not in it.
+    char p[700];
+    snprintf(p, sizeof p, "%s/cbase/latest.sqlite.daily/2026-12-01", g_place);
+    T_EQ_INT(count_rows(p, "SELECT count(*) FROM signin_fails WHERE email LIKE 'p%'"), 1);
+    snprintf(p, sizeof p, "%s/cbase/latest.sqlite", g_place);
+    T_EQ_INT(count_rows(p, "SELECT count(*) FROM signin_fails WHERE email LIKE 'p%'"), 4);
+    // Nothing changed, the same day: nothing is sent.
+    g_now = at(2026, 12, 3, 20, 0, 0, 0);
+    T_EQ_INT(cb_backup_once(r.b), 0);
+    rig_close(&r);
+}
+
+static void a_quiet_day_still_keeps_its_daily(void) {
+    fresh();
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14 }, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    g_now = at(2026, 12, 2, 10, 0, 0, 0);   // no change since: the day's daily is still made
+    const int puts = g_latest_puts;
+    T_EQ_INT(cb_backup_once(r.b), 1);
+    T_CHECK(daily_exists("2026-12-02"));
+    T_EQ_INT(g_latest_puts, puts);   // the latest object was not sent again: it is what the daily holds
+    T_EQ_INT(cb_backup_once(r.b), 0);
+    rig_close(&r);
+}
+
+static void the_oldest_daily_is_deleted_past_keep_days(void) {
+    fresh();
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 2 }, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    T_EQ_INT(step(&r, at(2026, 12, 2, 10, 0, 0, 0)), 1);
+    T_CHECK(daily_exists("2026-12-01") && daily_exists("2026-12-02"));
+    T_EQ_INT(step(&r, at(2026, 12, 3, 10, 0, 0, 0)), 1);
+    T_CHECK(!daily_exists("2026-12-01"));   // three days back, with two kept
+    T_CHECK(daily_exists("2026-12-02") && daily_exists("2026-12-03"));
+    // One left over from before a restart (older than the day that just aged out) goes too.
+    cb_blob b;
+    T_EQ_INT(cb_blob_dir_open(g_place, g_db, &b), CB_OK);
+    put_text(&b, "cbase/latest.sqlite.daily/2026-11-20", "old");
+    T_EQ_INT(step(&r, at(2026, 12, 4, 10, 0, 0, 0)), 1);
+    T_CHECK(!daily_exists("2026-11-20"));
+    T_CHECK(!daily_exists("2026-12-02"));
+    T_CHECK(daily_exists("2026-12-03") && daily_exists("2026-12-04"));
+    // A month boundary counts days, not months.
+    T_EQ_INT(step(&r, at(2027, 1, 1, 10, 0, 0, 0)), 1);
+    T_CHECK(!daily_exists("2026-12-04"));
+    if (b.close) b.close(b.ud);
+    rig_close(&r);
+}
+
+static void a_place_without_del_keeps_them_and_says_so_once(void) {
+    fresh();
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 1 }, false);
+    const uint64_t seq = cb_log_last_seq();
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    T_EQ_INT(step(&r, at(2026, 12, 2, 10, 0, 0, 0)), 1);
+    T_EQ_INT(step(&r, at(2026, 12, 3, 10, 0, 0, 0)), 1);
+    T_CHECK(daily_exists("2026-12-01") && daily_exists("2026-12-02") && daily_exists("2026-12-03"));
+    cb_log_entry e[64];
+    size_t n = cb_log_read(seq, CB_LOG_WARN, e, 64);
+    int said = 0;
+    for (size_t i = 0; i < n; i++) if (strstr(e[i].msg, "cannot delete")) said++;
+    T_EQ_INT(said, 1);
+    rig_close(&r);
+}
+
+static void a_day_of_failures_keeps_no_daily(void) {
+    fresh();
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14 }, true);
+    g_fail_put = 1;
+    T_CHECK(step(&r, at(2026, 12, 1, 10, 0, 0, 0)) < 0);
+    T_CHECK(step(&r, at(2026, 12, 1, 22, 0, 0, 0)) < 0);
+    T_CHECK(!daily_exists("2026-12-01"));
+    cb_backup_status s;
+    cb_backup_get_status(r.b, &s);
+    T_EQ_INT(s.dailies, 0);
+    T_EQ_INT(s.failed, 2);
+    g_fail_put = 0;
+    T_EQ_INT(step(&r, at(2026, 12, 2, 1, 0, 0, 0)), 1);
+    T_CHECK(!daily_exists("2026-12-01"));   // the failed day stays without one
+    T_CHECK(daily_exists("2026-12-02"));
+    // A failure of the daily's own put after the latest went up does not count the day as kept.
+    rig_close(&r);
+}
+
+static void the_day_is_the_utc_day(void) {
+    fresh();
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14 }, true);
+    T_EQ_INT(step(&r, at(2026, 12, 3, 23, 59, 59, 999)), 1);
+    T_CHECK(daily_exists("2026-12-03") && !daily_exists("2026-12-04"));
+    T_EQ_INT(step(&r, at(2026, 12, 4, 0, 0, 0, 0)), 1);   // one ms later: the next day
+    T_CHECK(daily_exists("2026-12-04"));
+    T_EQ_INT(step(&r, at(2026, 12, 4, 23, 59, 59, 999)), 1);
+    T_CHECK(!daily_exists("2026-12-05"));
+    // The process's own zone does not move it.
+    setenv("TZ", "Pacific/Kiritimati", 1);
+    tzset();
+    T_EQ_INT(step(&r, at(2026, 12, 5, 0, 0, 1, 0)), 1);
+    T_CHECK(daily_exists("2026-12-05"));
+    unsetenv("TZ");
+    tzset();
+    rig_close(&r);
+}
+
+static void no_keep_days_keeps_no_dailies(void) {
+    fresh();
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 0 }, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    T_CHECK(!exists("%s/cbase/latest.sqlite.daily%s", g_place, ""));
+    rig_close(&r);
+}
+
+// ---- the hook -------------------------------------------------------------------------------
+
+static char g_hook[400], g_arg[400], g_envf[400], g_count[400];
+
+// A hook that records its argument and environment, writes `err` to stderr, runs `extra`, exits `code`.
+static void hook_script(int code, const char *err, const char *extra) {
+    snprintf(g_hook, sizeof g_hook, "%s/hook.sh", g_dir);
+    snprintf(g_arg, sizeof g_arg, "%s/hook.arg", g_dir);
+    snprintf(g_envf, sizeof g_envf, "%s/hook.env", g_dir);
+    snprintf(g_count, sizeof g_count, "%s/hook.count", g_dir);
+    char body[1800];
+    snprintf(body, sizeof body,
+             "#!/bin/sh\nprintf '%%s' \"$1\" > '%s'\nenv > '%s'\necho run >> '%s'\necho '%s' >&2\n%s\nexit %d\n",
+             g_arg, g_envf, g_count, err, extra, code);
+    write_file(g_hook, body, 0700);
+}
+
+static int runs(void) {
+    char *s = slurp(g_count);
+    int n = 0;
+    for (char *p = s; (p = strstr(p, "run")); p += 3) n++;
+    free(s);
+    return n;
+}
+
+static void the_hook_runs_after_each_daily_with_its_path(void) {
+    fresh();
+    hook_script(0, "all well", "");
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14, .hook = g_hook, .hook_timeout_s = 20 }, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    T_EQ_INT(runs(), 1);
+    char want[700];
+    snprintf(want, sizeof want, "%s/cbase/latest.sqlite.daily/2026-12-01", g_place);
+    char *a = slurp(g_arg);
+    T_EQ_STR(a, want);
+    free(a);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 11, 0, 0, 0)), 1);   // not a daily: no hook
+    T_EQ_INT(runs(), 1);
+    T_EQ_INT(step(&r, at(2026, 12, 2, 11, 0, 0, 0)), 1);
+    T_EQ_INT(runs(), 2);
+    cb_backup_status s;
+    cb_backup_get_status(r.b, &s);
+    T_EQ_INT(s.offsite_ok, 2);
+    T_EQ_INT(s.offsite_failed, 0);
+    rig_close(&r);
+}
+
+static void a_bucket_place_hands_the_hook_the_key(void) {
+    fresh();
+    hook_script(0, "", "");
+    rig r;
+    // dir NULL in the options means the rig's place; a bucket is told by dir "".
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14, .hook = g_hook, .hook_timeout_s = 20, .dir = "" }, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    char *a = slurp(g_arg);
+    T_EQ_STR(a, "cbase/latest.sqlite.daily/2026-12-01");
+    free(a);
+    rig_close(&r);
+}
+
+static void a_failing_hook_is_a_failed_off_site_step_not_a_failed_backup(void) {
+    fresh();
+    hook_script(3, "disk full on the far side", "");
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14, .hook = g_hook, .hook_timeout_s = 20 }, true);
+    const uint64_t seq = cb_log_last_seq();
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);   // the backup itself succeeded
+    T_CHECK(daily_exists("2026-12-01"));
+    cb_backup_status s;
+    cb_backup_get_status(r.b, &s);
+    T_EQ_INT(s.ok, 1);
+    T_EQ_INT(s.failed, 0);
+    T_EQ_INT(s.offsite_failed, 1);
+    T_EQ_INT(s.offsite_ok, 0);
+    T_CHECK(s.last_fail_ms == at(2026, 12, 1, 10, 0, 0, 0));
+    T_CHECK(strstr(s.last_fail_reason, "off-site") != NULL);
+    cb_log_entry e[64];
+    size_t n = cb_log_read(seq, CB_LOG_INFO, e, 64);
+    bool status = false, tail = false;
+    for (size_t i = 0; i < n; i++) {
+        if (strstr(e[i].msg, "disk full on the far side") && strstr(e[i].msg, "status 3")) tail = true;
+        if (strstr(e[i].msg, "off-site failed=1")) status = true;
+    }
+    T_CHECK(tail);     // the exit status and the last lines of stderr are logged
+    T_CHECK(status);
+    rig_close(&r);
+}
+
+static void a_hook_that_runs_too_long_is_killed(void) {
+    fresh();
+    char flag[400];
+    snprintf(flag, sizeof flag, "%s/child.alive", g_dir);
+    char extra[600];
+    // A child that outlives the script unless the whole group is killed, and holds stderr open.
+    snprintf(extra, sizeof extra, "(sleep 2; echo alive > '%s') &\nsleep 30", flag);
+    hook_script(0, "started", extra);
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14, .hook = g_hook, .hook_timeout_s = 1 }, true);
+    int64_t t0 = (int64_t)time(NULL);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    T_CHECK((int64_t)time(NULL) - t0 < 6);
+    cb_backup_status s;
+    cb_backup_get_status(r.b, &s);
+    T_EQ_INT(s.offsite_failed, 1);
+    T_CHECK(strstr(s.last_fail_reason, "timed out") != NULL);
+    sleep(3);
+    T_CHECK(!exists("%s/child.alive%s", g_dir, ""));   // the child did not outlive its group
+    rig_close(&r);
+}
+
+static void the_hook_gets_no_secrets_and_no_shell(void) {
+    fresh();
+    setenv("CBASE_JWT_SECRET", "jwt-secret-value", 1);
+    setenv("CBASE_ADMIN_TOKEN", "admin-token-value", 1);
+    setenv("CBASE_APPLE_PRIVATE_KEY", "apple-key-value", 1);
+    setenv("CBASE_OTHER_SECRET", "other-secret-value", 1);
+    setenv("CBASE_SOME_KEY", "some-key-value", 1);
+    setenv("CBASE_PLAIN", "plain-value", 1);
+    setenv("UNIT_BACKUP_MARK", "mark-value", 1);
+    hook_script(0, "", "");
+    // A place whose path has a space and a semicolon: a shell would split or run it.
+    char odd[400];
+    snprintf(odd, sizeof odd, "%s/a b; touch pwned", g_dir);
+    T_EQ_INT(mkdir(odd, 0700), 0);
+    char saved[sizeof g_place];
+    snprintf(saved, sizeof saved, "%s", g_place);
+    snprintf(g_place, sizeof g_place, "%s", odd);
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14, .hook = g_hook, .hook_timeout_s = 20 }, true);
+    char cwd[512];
+    T_CHECK(getcwd(cwd, sizeof cwd) != NULL);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    char want[900];
+    snprintf(want, sizeof want, "%s/cbase/latest.sqlite.daily/2026-12-01", odd);
+    char *a = slurp(g_arg);
+    T_EQ_STR(a, want);   // one argument, whole
+    free(a);
+    char *e = slurp(g_envf);
+    T_CHECK(strstr(e, "UNIT_BACKUP_MARK=mark-value") != NULL);   // the rest of the environment is passed
+    T_CHECK(strstr(e, "CBASE_PLAIN=plain-value") != NULL);
+    T_CHECK(strstr(e, "CBASE_JWT_SECRET") == NULL && strstr(e, "jwt-secret-value") == NULL);
+    T_CHECK(strstr(e, "CBASE_ADMIN_TOKEN") == NULL && strstr(e, "admin-token-value") == NULL);
+    T_CHECK(strstr(e, "CBASE_APPLE_PRIVATE_KEY") == NULL && strstr(e, "apple-key-value") == NULL);
+    T_CHECK(strstr(e, "CBASE_OTHER_SECRET") == NULL && strstr(e, "other-secret-value") == NULL);
+    T_CHECK(strstr(e, "CBASE_SOME_KEY") == NULL && strstr(e, "some-key-value") == NULL);
+    free(e);
+    T_CHECK(!exists("%s/pwned%s", cwd, ""));
+    T_CHECK(!exists("%s/pwned%s", g_dir, ""));
+    T_CHECK(!exists("%s/pwned%s", odd, ""));
+    rig_close(&r);
+    snprintf(g_place, sizeof g_place, "%s", saved);
+    unsetenv("CBASE_JWT_SECRET"), unsetenv("CBASE_ADMIN_TOKEN"), unsetenv("CBASE_APPLE_PRIVATE_KEY");
+    unsetenv("CBASE_OTHER_SECRET"), unsetenv("CBASE_SOME_KEY"), unsetenv("CBASE_PLAIN"), unsetenv("UNIT_BACKUP_MARK");
+}
+
+static void the_withheld_names(void) {
+    T_CHECK(cb_hook_env_withheld("CBASE_JWT_SECRET"));
+    T_CHECK(cb_hook_env_withheld("CBASE_ADMIN_TOKEN"));
+    T_CHECK(cb_hook_env_withheld("CBASE_APPLE_PRIVATE_KEY"));
+    T_CHECK(cb_hook_env_withheld("CBASE_ANY_SECRET"));
+    T_CHECK(cb_hook_env_withheld("CBASE_ANY_KEY"));
+    T_CHECK(cb_hook_env_withheld("CBASE_ANY_PASSWORD"));
+    T_CHECK(!cb_hook_env_withheld("CBASE_KEYBOARD"));
+    T_CHECK(!cb_hook_env_withheld("CBASE_SECRETARY"));
+    T_CHECK(!cb_hook_env_withheld("PATH"));
+    T_CHECK(!cb_hook_env_withheld("AWS_SECRET_ACCESS_KEY"));   // the hook's own credentials pass through
+    T_CHECK(!cb_hook_env_withheld("HOME"));
+}
+
+static void a_hook_that_does_not_start_is_a_failed_step(void) {
+    cb_hook_result hr;
+    T_EQ_INT(cb_hook_run("/nonexistent/hook", "x", 5, &hr), CB_E_IO);
+    T_EQ_INT(hr.status, -1);
+    T_CHECK(!hr.timed_out);
+    // A long stderr keeps its last lines only.
+    fresh();
+    char extra[300];
+    snprintf(extra, sizeof extra, "i=0; while [ $i -lt 400 ]; do echo \"line $i\" >&2; i=$((i+1)); done");
+    hook_script(0, "", extra);
+    T_EQ_INT(cb_hook_run(g_hook, "x", 20, &hr), CB_OK);
+    T_EQ_INT(hr.status, 0);
+    T_CHECK(strstr(hr.tail, "line 399") != NULL);
+    T_CHECK(strstr(hr.tail, "line 0\n") == NULL);
+    T_CHECK(strncmp(hr.tail, "line ", 5) == 0);   // it starts at a line, not in the middle of one
+    T_CHECK(strlen(hr.tail) < sizeof hr.tail);
+}
+
+// ---- the check-in ---------------------------------------------------------------------------
+
+static char g_reqs[16][160];
+static int g_nreq, g_ping_status;
+
+static tls_action ping_handler(const cb_buf *req, cb_buf *resp, void *ud) {
+    (void)ud;
+    if (g_nreq < 16) {
+        const char *e = memchr(req->p, '\r', req->len);
+        size_t n = e ? (size_t)(e - (const char *)req->p) : req->len;
+        if (n > 159) n = 159;
+        memcpy(g_reqs[g_nreq], req->p, n);
+        g_reqs[g_nreq][n] = 0;
+    }
+    g_nreq++;
+    cb_buf_printf(resp, "HTTP/1.1 %d X\r\nContent-Length: 2\r\n\r\nOK", g_ping_status);
+    return TLS_KEEP;
+}
+
+static void a_check_in_follows_success_and_failure(void) {
+    fresh();
+    g_nreq = 0;
+    g_ping_status = 200;
+    tls_srv s;
+    T_EQ_INT(tls_srv_start(&s, ping_handler, NULL), 0);
+    T_EQ_INT(cb_https_set_ca_file(s.ca_file), CB_OK);
+    char url[200];
+    snprintf(url, sizeof url, "https://localhost:%d/abc-123", s.port);
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14, .ping_url = url }, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    T_EQ_INT(g_nreq, 1);
+    T_EQ_STR(g_reqs[0], "POST /abc-123 HTTP/1.1");
+    T_EQ_INT(step(&r, at(2026, 12, 1, 11, 0, 0, 0)), 1);   // not a daily: no check-in
+    T_EQ_INT(g_nreq, 1);
+    g_fail_put = 1;
+    T_CHECK(step(&r, at(2026, 12, 2, 10, 0, 0, 0)) < 0);
+    T_EQ_INT(g_nreq, 2);
+    T_EQ_STR(g_reqs[1], "POST /abc-123/fail HTTP/1.1");
+    // A run of failures is told once, then now and then, not every tick.
+    for (int i = 0; i < 8; i++) T_CHECK(step(&r, at(2026, 12, 2, 11 + i, 0, 0, 0)) < 0);
+    T_EQ_INT(g_nreq, 2);
+    T_CHECK(step(&r, at(2026, 12, 2, 20, 0, 0, 0)) < 0);   // the tenth in a row
+    T_EQ_INT(g_nreq, 3);
+    T_EQ_STR(g_reqs[2], "POST /abc-123/fail HTTP/1.1");
+    g_fail_put = 0;
+    T_EQ_INT(step(&r, at(2026, 12, 2, 21, 0, 0, 0)), 1);   // the day's daily at last
+    T_EQ_INT(g_nreq, 4);
+    T_EQ_STR(g_reqs[3], "POST /abc-123 HTTP/1.1");
+    // A failure after a success is a new run: told again.
+    g_fail_put = 1;
+    T_CHECK(step(&r, at(2026, 12, 2, 22, 0, 0, 0)) < 0);
+    g_fail_put = 0;
+    T_EQ_INT(g_nreq, 5);
+    T_EQ_STR(g_reqs[4], "POST /abc-123/fail HTTP/1.1");
+    // A check-in the peer refuses is logged and counted by nobody: the backup is whole.
+    g_ping_status = 500;
+    T_EQ_INT(step(&r, at(2026, 12, 3, 10, 0, 0, 0)), 1);
+    rig_close(&r);
+    // The URL with a query: the fail path goes before it.
+    snprintf(url, sizeof url, "https://localhost:%d/abc-123/?rid=7", s.port);
+    g_ping_status = 200;
+    g_nreq = 0;
+    fresh();
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14, .ping_url = url }, true);
+    g_fail_put = 1;
+    T_CHECK(step(&r, at(2026, 12, 1, 10, 0, 0, 0)) < 0);
+    T_EQ_STR(g_reqs[0], "POST /abc-123/fail?rid=7 HTTP/1.1");
+    g_fail_put = 0;
+    rig_close(&r);
+    tls_srv_stop(&s);
+}
+
+static void a_failing_hook_pings_fail_and_not_success(void) {
+    fresh();
+    g_nreq = 0;
+    g_ping_status = 200;
+    tls_srv s;
+    T_EQ_INT(tls_srv_start(&s, ping_handler, NULL), 0);
+    T_EQ_INT(cb_https_set_ca_file(s.ca_file), CB_OK);
+    char url[200];
+    snprintf(url, sizeof url, "https://localhost:%d/hc", s.port);
+    hook_script(1, "no", "");
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14, .hook = g_hook, .hook_timeout_s = 20, .ping_url = url }, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    T_EQ_INT(g_nreq, 1);
+    T_EQ_STR(g_reqs[0], "POST /hc/fail HTTP/1.1");
+    rig_close(&r);
+    tls_srv_stop(&s);
+}
+
+static void a_check_in_that_cannot_connect_does_not_fail_the_backup(void) {
+    fresh();
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14, .ping_url = "https://localhost:1/x" }, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    cb_backup_status s;
+    cb_backup_get_status(r.b, &s);
+    T_EQ_INT(s.ok, 1);
+    T_EQ_INT(s.failed, 0);
+    rig_close(&r);
+}
+
+// ---- restore, status -------------------------------------------------------------------------
+
+static void a_restore_at_start_reads_the_directory(void) {
+    fresh();
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14 }, true);
+    for (int i = 0; i < 3; i++) T_EQ_INT(step(&r, at(2026, 12, 1 + i, 10, 0, 0, 0)), 1);
+    rig_close(&r);
+    char fresh_db[400];
+    snprintf(fresh_db, sizeof fresh_db, "%s/db/restored.sqlite", g_dir);
+    cb_blob b;
+    T_EQ_INT(cb_blob_dir_open(g_place, g_db, &b), CB_OK);
+    T_EQ_INT(cb_backup_restore(&b, "cbase/latest.sqlite", fresh_db), CB_OK);
+    T_EQ_INT(count_rows(fresh_db, "SELECT count(*) FROM signin_fails WHERE email LIKE 'p%'"), 3);
+    // With no backup stored, a start is empty and logged.
+    snprintf(fresh_db, sizeof fresh_db, "%s/db/other.sqlite", g_dir);
+    T_EQ_INT(cb_backup_restore(&b, "cbase/never.sqlite", fresh_db), CB_OK);
+    T_CHECK(!exists("%s%s", fresh_db, ""));
+    if (b.close) b.close(b.ud);
+}
+
+static void the_status_and_the_log_line_carry_the_times_and_counts(void) {
+    fresh();
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14 }, true);
+    cb_backup_status s;
+    cb_backup_get_status(r.b, &s);
+    T_EQ_INT(s.last_ok_ms, 0);
+    T_EQ_INT(s.last_daily_ms, 0);
+    T_EQ_INT(s.last_fail_ms, 0);
+    const int64_t t1 = at(2026, 12, 1, 10, 0, 0, 0), t2 = at(2026, 12, 1, 12, 0, 0, 0), t3 = at(2026, 12, 1, 13, 0, 0, 0);
+    uint64_t seq = cb_log_last_seq();
+    T_EQ_INT(step(&r, t1), 1);
+    cb_log_entry e[64];
+    size_t n = cb_log_read(seq, CB_LOG_INFO, e, 64), lines = 0;
+    for (size_t i = 0; i < n; i++)
+        if (strstr(e[i].msg, "backup status:")) {
+            lines++;
+            T_CHECK(strstr(e[i].msg, "last ok 2026-12-01T10:00:00") != NULL);
+            T_CHECK(strstr(e[i].msg, "last daily 2026-12-01T10:00:00") != NULL);
+            T_CHECK(strstr(e[i].msg, "last failure never") != NULL);
+            T_CHECK(strstr(e[i].msg, "ok=1 failed=0 dailies=1") != NULL);
+        }
+    T_EQ_INT(lines, 1);   // one line per backup
+    g_fail_put = 1;
+    seq = cb_log_last_seq();
+    T_CHECK(step(&r, t2) < 0);
+    g_fail_put = 0;
+    n = cb_log_read(seq, CB_LOG_INFO, e, 64);
+    lines = 0;
+    for (size_t i = 0; i < n; i++)
+        if (strstr(e[i].msg, "backup status:")) {
+            lines++;
+            T_CHECK(strstr(e[i].msg, "last ok 2026-12-01T10:00:00") != NULL);
+            T_CHECK(strstr(e[i].msg, "ok=1 failed=1 dailies=1") != NULL);
+            T_CHECK(strstr(e[i].msg, "last failure 2026-12-01T12:00:00: backup: ") != NULL);
+        }
+    T_EQ_INT(lines, 1);   // a failed backup says it too
+    cb_backup_get_status(r.b, &s);
+    T_EQ_INT(s.last_ok_ms, t1);
+    T_EQ_INT(s.last_daily_ms, t1);
+    T_EQ_INT(s.last_fail_ms, t2);
+    T_CHECK(strstr(s.last_fail_reason, "CB_E_IO") != NULL || strstr(s.last_fail_reason, "I/O") != NULL || s.last_fail_reason[0]);
+    T_EQ_INT(s.ok, 1);
+    T_EQ_INT(s.failed, 1);
+    T_EQ_INT(step(&r, t3), 1);
+    cb_backup_get_status(r.b, &s);
+    T_EQ_INT(s.last_ok_ms, t3);
+    T_EQ_INT(s.last_daily_ms, t1);   // a second backup the same day is not a daily
+    T_EQ_INT(s.last_fail_ms, t2);    // the last failure stays
+    T_EQ_INT(s.ok, 2);
+    T_EQ_INT(s.failed, 1);
+    T_EQ_INT(s.dailies, 1);
+    rig_close(&r);
+}
+
+// ---- the settings ---------------------------------------------------------------------------
+
+static const char *const SETTINGS[] = { "CBASE_BACKUP_BUCKET", "CBASE_BACKUP_DIR", "CBASE_BACKUP_KEEP_DAYS", "CBASE_BACKUP_HOOK",
+                                        "CBASE_BACKUP_HOOK_TIMEOUT_S", "CBASE_BACKUP_PING_URL", "CBASE_BACKUP_KEY" };
+
+static void clear_settings(void) {
+    for (size_t i = 0; i < sizeof SETTINGS / sizeof SETTINGS[0]; i++) unsetenv(SETTINGS[i]);
+}
+
+static int prepare(const char *db) {
+    cb_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    snprintf(cfg.db_path, sizeof cfg.db_path, "%s", db);
+    return cb_backup_serve_prepare(&cfg);
+}
+
+static void the_settings_are_refused_when_they_do_not_hold(void) {
+    fresh();
+    clear_settings();
+    T_EQ_INT(prepare(g_db), CB_OK);   // no place: nothing to do
+    setenv("CBASE_BACKUP_DIR", g_place, 1);
+    T_EQ_INT(prepare(g_db), CB_OK);   // a directory with nothing stored: an empty start
+    setenv("CBASE_BACKUP_BUCKET", "some-bucket", 1);
+    T_EQ_INT(prepare(g_db), CB_E_INVALID);   // both places
+    unsetenv("CBASE_BACKUP_BUCKET");
+    static const char *const BAD_DAYS[] = { "0", "3651", "-1", "x", "1.5", "99999999999999999999" };
+    for (size_t i = 0; i < sizeof BAD_DAYS / sizeof BAD_DAYS[0]; i++) {
+        setenv("CBASE_BACKUP_KEEP_DAYS", BAD_DAYS[i], 1);
+        T_EQ_INT(prepare(g_db), CB_E_INVALID);
+    }
+    setenv("CBASE_BACKUP_KEEP_DAYS", "1", 1);
+    T_EQ_INT(prepare(g_db), CB_OK);
+    setenv("CBASE_BACKUP_KEEP_DAYS", "3650", 1);
+    T_EQ_INT(prepare(g_db), CB_OK);
+    unsetenv("CBASE_BACKUP_KEEP_DAYS");
+    setenv("CBASE_BACKUP_HOOK_TIMEOUT_S", "0", 1);
+    T_EQ_INT(prepare(g_db), CB_E_INVALID);
+    setenv("CBASE_BACKUP_HOOK_TIMEOUT_S", "86401", 1);
+    T_EQ_INT(prepare(g_db), CB_E_INVALID);
+    unsetenv("CBASE_BACKUP_HOOK_TIMEOUT_S");
+    setenv("CBASE_BACKUP_HOOK", "relative/hook.sh", 1);
+    T_EQ_INT(prepare(g_db), CB_E_INVALID);   // not an absolute path
+    hook_script(0, "", "");
+    char cwd[512];
+    T_CHECK(getcwd(cwd, sizeof cwd) != NULL);
+    T_EQ_INT(chdir(g_dir), 0);
+    setenv("CBASE_BACKUP_HOOK", "hook.sh", 1);   // a real executable, named relative to the working directory
+    T_EQ_INT(prepare(g_db), CB_E_INVALID);
+    T_EQ_INT(chdir(cwd), 0);
+    setenv("CBASE_BACKUP_HOOK", g_dir, 1);
+    T_EQ_INT(prepare(g_db), CB_E_INVALID);   // a directory
+    hook_script(0, "", "");
+    T_EQ_INT(chmod(g_hook, 0600), 0);
+    setenv("CBASE_BACKUP_HOOK", g_hook, 1);
+    T_EQ_INT(prepare(g_db), CB_E_INVALID);   // not executable
+    T_EQ_INT(chmod(g_hook, 0700), 0);
+    T_EQ_INT(prepare(g_db), CB_OK);
+    unsetenv("CBASE_BACKUP_HOOK");
+    static const char *const BAD_URL[] = { "http://hc.example/x", "hc.example/x", "https://", "https://:443/x", "https://u@hc.example/x",
+                                           "https://hc.example:0/x", "https://hc.example:99999/x", "https://hc.example:80a/x" };
+    for (size_t i = 0; i < sizeof BAD_URL / sizeof BAD_URL[0]; i++) {
+        setenv("CBASE_BACKUP_PING_URL", BAD_URL[i], 1);
+        T_EQ_INT(prepare(g_db), CB_E_INVALID);
+    }
+    setenv("CBASE_BACKUP_PING_URL", "https://hc-ping.example:8443/uuid?x=1", 1);
+    T_EQ_INT(prepare(g_db), CB_OK);
+    unsetenv("CBASE_BACKUP_PING_URL");
+    // The directory is checked at start: one that is not safe stops it.
+    T_EQ_INT(chmod(g_place, 0777), 0);
+    T_EQ_INT(prepare(g_db), CB_E_INVALID);
+    T_EQ_INT(chmod(g_place, 0700), 0);
+    clear_settings();
+}
+
+static void a_start_restores_from_the_directory_and_stops_when_it_cannot(void) {
+    fresh();
+    clear_settings();
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14 }, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    rig_close(&r);
+    T_EQ_INT(unlink(g_db), 0);   // the machine lost its database
+    setenv("CBASE_BACKUP_DIR", g_place, 1);
+    T_EQ_INT(prepare(g_db), CB_OK);
+    T_EQ_INT(count_rows(g_db, "SELECT count(*) FROM signin_fails WHERE email = 'p0'"), 1);
+    T_EQ_INT(prepare(g_db), CB_OK);   // a database that is there is left alone
+    // A stored copy that does not open is not started over.
+    T_EQ_INT(unlink(g_db), 0);
+    char bad[700];
+    snprintf(bad, sizeof bad, "%s/cbase/latest.sqlite", g_place);
+    write_file(bad, "this is not a database, it is a long enough string to look like a header and then some", 0600);
+    T_EQ_INT(prepare(g_db), CB_E_DB);
+    T_CHECK(!exists("%s%s", g_db, ""));
+    // The key names the object: another key is another (empty) start.
+    setenv("CBASE_BACKUP_KEY", "other/key.sqlite", 1);
+    T_EQ_INT(prepare(g_db), CB_OK);
+    T_CHECK(!exists("%s%s", g_db, ""));
+    clear_settings();
+}
+
+static void a_failure_does_not_use_up_the_day(void) {
+    fresh();
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14 }, true);
+    g_fail_put = 2;   // the latest goes up, the daily's own put fails
+    T_CHECK(step(&r, at(2026, 12, 1, 1, 0, 0, 0)) < 0);
+    T_CHECK(!daily_exists("2026-12-01"));
+    g_fail_put = 0;
+    T_EQ_INT(step(&r, at(2026, 12, 1, 2, 0, 0, 0)), 1);   // the same day, once it works
+    T_CHECK(daily_exists("2026-12-01"));
+    rig_close(&r);
+}
+
+static void serve_starts_with_the_defaults_and_says_so(void) {
+    fresh();
+    clear_settings();
+    setenv("CBASE_BACKUP_DIR", g_place, 1);
+    hook_script(0, "", "");
+    setenv("CBASE_BACKUP_HOOK", g_hook, 1);
+    cb_store *st = NULL;
+    T_EQ_INT(cb_store_open_sqlite(g_db, &st), CB_OK);
+    cb_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    snprintf(cfg.db_path, sizeof cfg.db_path, "%s", g_db);
+    cb_ctx ctx;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.cfg = &cfg;
+    ctx.store = st;
+    uint64_t seq = cb_log_last_seq();
+    cb_backup_serve_start(&ctx);
+    cb_log_entry e[64];
+    size_t n = cb_log_read(seq, CB_LOG_INFO, e, 64);
+    bool defaults = false;
+    for (size_t i = 0; i < n; i++)
+        if (strstr(e[i].msg, "every 60 s") && strstr(e[i].msg, "14 daily copies kept") && strstr(e[i].msg, "timeout 600 s")) defaults = true;
+    T_CHECK(defaults);
+    setenv("CBASE_BACKUP_KEEP_DAYS", "5", 1);
+    setenv("CBASE_BACKUP_HOOK_TIMEOUT_S", "7", 1);
+    seq = cb_log_last_seq();
+    cb_backup_serve_start(&ctx);
+    n = cb_log_read(seq, CB_LOG_INFO, e, 64);
+    bool set = false;
+    for (size_t i = 0; i < n; i++)
+        if (strstr(e[i].msg, "5 daily copies kept") && strstr(e[i].msg, "timeout 7 s")) set = true;
+    T_CHECK(set);
+    // A hook with no place is said, and nothing starts.
+    unsetenv("CBASE_BACKUP_DIR");
+    seq = cb_log_last_seq();
+    cb_backup_serve_start(&ctx);
+    n = cb_log_read(seq, CB_LOG_WARN, e, 64);
+    bool said = false;
+    for (size_t i = 0; i < n; i++) if (strstr(e[i].msg, "without a backup place")) said = true;
+    T_CHECK(said);
+    cb_store_close(st);
+    clear_settings();
+}
+
+int main(void) {
+    cb_log_init(CB_LOG_INFO, 0);
+    T_RUN(the_directory_blob_round_trips);
+    T_RUN(a_key_cannot_leave_the_directory);
+    T_RUN(a_crash_before_the_rename_leaves_the_old_object);
+    T_RUN(a_directory_that_is_not_safe_is_refused);
+    T_RUN(three_days_keep_one_daily_each);
+    T_RUN(a_quiet_day_still_keeps_its_daily);
+    T_RUN(the_oldest_daily_is_deleted_past_keep_days);
+    T_RUN(a_place_without_del_keeps_them_and_says_so_once);
+    T_RUN(a_day_of_failures_keeps_no_daily);
+    T_RUN(the_day_is_the_utc_day);
+    T_RUN(no_keep_days_keeps_no_dailies);
+    T_RUN(the_hook_runs_after_each_daily_with_its_path);
+    T_RUN(a_bucket_place_hands_the_hook_the_key);
+    T_RUN(a_failing_hook_is_a_failed_off_site_step_not_a_failed_backup);
+    T_RUN(a_hook_that_runs_too_long_is_killed);
+    T_RUN(the_hook_gets_no_secrets_and_no_shell);
+    T_RUN(the_withheld_names);
+    T_RUN(a_hook_that_does_not_start_is_a_failed_step);
+    T_RUN(a_check_in_follows_success_and_failure);
+    T_RUN(a_failing_hook_pings_fail_and_not_success);
+    T_RUN(a_check_in_that_cannot_connect_does_not_fail_the_backup);
+    T_RUN(a_restore_at_start_reads_the_directory);
+    T_RUN(the_status_and_the_log_line_carry_the_times_and_counts);
+    T_RUN(a_failure_does_not_use_up_the_day);
+    T_RUN(serve_starts_with_the_defaults_and_says_so);
+    T_RUN(the_settings_are_refused_when_they_do_not_hold);
+    T_RUN(a_start_restores_from_the_directory_and_stops_when_it_cannot);
+    char cmd[300];
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);
+    T_CHECK(system(cmd) == 0);
+    return T_DONE();
+}
