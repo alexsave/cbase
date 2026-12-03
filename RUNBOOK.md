@@ -45,7 +45,43 @@ Outside `CBASE_DEV=1` it needs `CBASE_JWT_SECRET` (at least 32 characters) and `
 `GET /health` is liveness and `GET /ready` readiness, when the app declares them (docs/PLATFORM.md 2.9).
 Ctrl-C drains like SIGTERM: requests in flight finish, then the app's `serve_close` runs.
 
-Backups: with `CBASE_BACKUP_BUCKET` (and `CBASE_BACKUP_REGION`) set, serve copies the database to S3 when it changed, every `CBASE_BACKUP_INTERVAL_S` (default 60) under `CBASE_BACKUP_KEY`, and restores the newest copy at start when the database file is missing (`providers/local/src/store/backup.h`).
+Backups (`providers/local/src/store/backup.h`): serve keeps the database in one place, a bucket or a directory, and restores the newest copy at start when the database file is missing.
+It copies the database when it changed, every `CBASE_BACKUP_INTERVAL_S` seconds (default 60), under `CBASE_BACKUP_KEY` (default `cbase/latest.sqlite`).
+Exactly one place is named; both settings together refuse the start.
+
+| setting | default | range | what it does |
+| --- | --- | --- | --- |
+| `CBASE_BACKUP_BUCKET` | | a bucket name | The place is an S3 bucket (`CBASE_BACKUP_REGION`, default `us-east-1`). |
+| `CBASE_BACKUP_DIR` | | an absolute or relative path | The place is this directory. It exists, is owned by the user serve runs as, is not writable by group or others, and is not the database's own directory; otherwise the start is refused and the log says what to run (`mkdir -m 700 DIR`, `chown`, `chmod go-w DIR`). |
+| `CBASE_BACKUP_KEEP_DAYS` | 14 | 1 to 3650 | How many UTC days of daily copies are kept. |
+| `CBASE_BACKUP_HOOK` | | the absolute path of an executable | Run after each daily copy (below). |
+| `CBASE_BACKUP_HOOK_TIMEOUT_S` | 600 | 1 to 86400 | How long the hook may run before it is killed. |
+| `CBASE_BACKUP_PING_URL` | | an `https://host[:port]/path` URL | The dead-man check-in (below). |
+
+A bad value in any of these refuses the start with a sentence naming the setting.
+
+Daily copies: besides the latest object, the first successful backup of each UTC day is also kept as `<key>.daily/<YYYY-MM-DD>` (in a directory place, a file under `CBASE_BACKUP_DIR`).
+A day on which the database did not change still gets its daily, so each day has one.
+Dailies from `CBASE_BACKUP_KEEP_DAYS` days back and older are deleted when a new one is kept; a place that cannot delete keeps them and the log says so once.
+The daily holds the database copy; the write-behind files of an app that has them (the manifest's) are kept only beside the latest object.
+To restore from a daily by hand, stop serve, copy the file to `CBASE_DB`, and start serve (a start finds the database and restores nothing).
+
+The off-site hook: `CBASE_BACKUP_HOOK` is run after each daily copy with the copy's path (directory place) or its key (bucket place) as its one argument.
+It is started with `posix_spawn` and an argv, never a shell, on the backup's job thread, so a path with a space or a semicolon arrives whole.
+Its environment is serve's minus the secrets: every `CBASE_*` variable ending in `_SECRET`, `_KEY`, `_TOKEN` or `_PASSWORD` (`CBASE_JWT_SECRET`, `CBASE_ADMIN_TOKEN`, `CBASE_APPLE_PRIVATE_KEY`) is left out; other variables (the hook's own credentials, `PATH`) pass through.
+Its stdin and stdout are `/dev/null`; the last lines of its stderr and its exit status are logged.
+A hook that runs past `CBASE_BACKUP_HOOK_TIMEOUT_S` is killed with everything it started.
+A failing hook counts as a failed off-site step and not as a failed backup: the daily stays, `off-site failed` rises, and the check-in (below) says fail.
+The hook runs again with the next day's daily; it is not retried within the day.
+
+The check-in: `CBASE_BACKUP_PING_URL` (healthchecks.io's ping URL, say) gets a POST after each daily copy whose hook, if there is one, exited 0, and `<url>/fail` (before any query) after a failure.
+A run of failed backups is told on the first and then on every tenth, not on every tick.
+Set the check's period to a day plus a grace.
+A check-in that does not get through is logged and never fails a backup.
+The log names the host and never the URL.
+
+The status: every backup writes one INFO line, `backup status: last ok <time>, last daily <time>, ok=N failed=N dailies=N off-site ok=N off-site failed=N; last failure <time>: <reason>` (UTC, `never` before the first).
+`cb_backup_get_status` (`backup.h`) hands the same numbers to the admin console.
 
 ## 3. The local provider on a VM
 

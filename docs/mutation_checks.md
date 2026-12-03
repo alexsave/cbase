@@ -2382,3 +2382,91 @@ Each was run on the test named, restored by editing back, and the file touched a
 - tools/tz_gen.py: a window that stops counting at two offsets -> the self-test red (`15 transitions inside one window: 2 offsets counted, want 16`).
 - On tzdata 2026f the fullest window of any zone holds 2 offsets, against a limit of 16 (printed by `make tz-update`).
 - Item 7, RFC 8536's range of a utoff (tools/tz_gen.py's self-test, the cases -89999 and 93599 taken, -90000, 93600, -2**31 and 2**31-1 refused). The bounds widened to the 32-bit range -> red (`a type with utoff -90000 is taken, want refused`); the lower bound off by one (-89998) -> red (-89999 refused); the upper bound off by one either way (93598, 93600) -> red.
+## Local backups, dailies, hook and check-in (2026-12-03: backup-local)
+
+All in providers/local/src/store/ (blob_dir.c, backup.c, backup_hook.c); the test is providers/local/test/unit_backup_local.c.
+Not mutation-checked, because no assertion can see it: the fsync of the temporary file and of the directory in blob_dir.c (a crash that loses the page cache is not simulated).
+
+- blob_dir.c: temp not removed on failed rename -> `a_crash_before_the_rename_leaves_the_old_object` `system(cmd) == 0`.
+- blob_dir.c: .. allowed -> `a_key_cannot_leave_the_directory` `b.put(b.ud, BAD[i], src) == CB_E_INVALID`.
+- blob_dir.c: . allowed -> `a_key_cannot_leave_the_directory` `b.put(b.ud, BAD[i], src) == CB_E_INVALID`.
+- blob_dir.c: empty segment allowed -> `a_key_cannot_leave_the_directory` `b.put(b.ud, BAD[i], src) == CB_E_INVALID`.
+- blob_dir.c: mkdir 0755 -> `the_directory_blob_round_trips` `st.st_mode & 0777 == 0700`.
+- blob_dir.c: file mode 0644 -> `the_directory_blob_round_trips` `st.st_mode & 077 == 0`.
+- blob_dir.c: owner check dropped -> `a_directory_that_is_not_safe_is_refused` `cb_blob_dir_open(g_place, g_db, &b) == CB_E_INVALID`.
+- blob_dir.c: group-write allowed -> `a_directory_that_is_not_safe_is_refused` `cb_blob_dir_open(g_place, g_db, &b) == CB_E_INVALID`.
+- blob_dir.c: other-write allowed -> `a_directory_that_is_not_safe_is_refused` `cb_blob_dir_open(g_place, g_db, &b) == CB_E_INVALID`.
+- blob_dir.c: db dir allowed -> `a_directory_that_is_not_safe_is_refused` `cb_blob_dir_open(dbdir, g_db, &b) == CB_E_INVALID`.
+- blob_dir.c: del of none is an error -> `the_directory_blob_round_trips` `b.del(b.ud, "cbase/latest.sqlite.daily/2026-12-03") == CB_OK`.
+- blob_dir.c: get missing is IO -> `the_directory_blob_round_trips` `rc == CB_E_NOT_FOUND`.
+- blob_dir.c: trailing slash allowed -> `a_key_cannot_leave_the_directory` `b.put(b.ud, BAD[i], src) == CB_E_INVALID`.
+- blob_dir.c: not-a-directory allowed -> `a_directory_that_is_not_safe_is_refused` `cb_blob_dir_open(p, g_db, &b) == CB_E_INVALID`.
+- blob_dir.c: missing dir answers INVALID -> `a_directory_that_is_not_safe_is_refused` `cb_blob_dir_open(p, g_db, &b) == CB_E_NOT_FOUND`.
+- blob_dir.c: key that does not fit accepted -> `a_key_cannot_leave_the_directory` `cb_blob_dir_key_path("/r", "a/b", out, 5) == CB_E_INVALID`.
+- backup.c: UTC day shifted by 1h -> `the_day_is_the_utc_day` `daily_exists("2026-12-03") && !daily_exists("2026-12-04")`.
+- backup.c: every backup keeps one -> `three_days_keep_one_daily_each` `s.dailies == 3`.
+- backup.c: sweep starts a day late -> `the_oldest_daily_is_deleted_past_keep_days` `!daily_exists("2026-12-01")`.
+- backup.c: sweep starts a day early -> `the_oldest_daily_is_deleted_past_keep_days` `daily_exists("2026-12-01") && daily_exists("2026-12-02")`.
+- backup.c: sweep window 1 -> `the_oldest_daily_is_deleted_past_keep_days` `!daily_exists("2026-11-20")`.
+- backup.c: day marked before the put -> `a_failure_does_not_use_up_the_day` `daily_exists("2026-12-01")`.
+- backup.c: quiet day copies nothing -> `a_quiet_day_still_keeps_its_daily` `cb_backup_once(r.b) == 1`.
+- backup.c: no-del said every time -> `a_place_without_del_keeps_them_and_says_so_once` `said == 1`.
+- backup.c: no-del never said -> `a_place_without_del_keeps_them_and_says_so_once` `said == 1`.
+- backup.c: del not used -> `the_oldest_daily_is_deleted_past_keep_days` `!daily_exists("2026-12-01")`.
+- backup.c: keep_days 0 still keeps -> `no_keep_days_keeps_no_dailies` `!exists("%s/cbase/latest.sqlite.daily%s", g_place, "")`.
+- backup.c: latest not put when changed -> `three_days_keep_one_daily_each` `count_rows(p, "SELECT count(*) FROM signin_fails WHERE email LIKE 'p%'") == 4`.
+- backup.c: latest put on a quiet day too -> `a_quiet_day_still_keeps_its_daily` `g_latest_puts == puts`.
+- backup.c: last_ok not set -> `the_status_and_the_log_line_carry_the_times_and_counts` `strstr(e[i].msg, "last ok 2026-12-01T10:00:00") != NULL`.
+- backup.c: last_daily not set -> `the_status_and_the_log_line_carry_the_times_and_counts` `strstr(e[i].msg, "last daily 2026-12-01T10:00:00") != NULL`.
+- backup.c: dailies not counted -> `three_days_keep_one_daily_each` `s.dailies == 3`.
+- backup.c: failure time not set -> `a_failing_hook_is_a_failed_off_site_step_not_a_failed_backup` `s.last_fail_ms == at(2026, 12, 1, 10, 0, 0, 0)`.
+- backup.c: log line dropped -> `a_failing_hook_is_a_failed_off_site_step_not_a_failed_backup` `status`.
+- backup.c: failure log line dropped -> `the_status_and_the_log_line_carry_the_times_and_counts` `lines == 1`.
+- backup.c: not run -> `the_hook_runs_after_each_daily_with_its_path` `runs() == 1`.
+- backup.c: handed the key for a dir place -> `the_hook_runs_after_each_daily_with_its_path` `a == want`.
+- backup.c: handed the path for a bucket -> `a_bucket_place_hands_the_hook_the_key` `a == "cbase/latest.sqlite.daily/2026-12-01"`.
+- backup.c: success not counted -> `the_hook_runs_after_each_daily_with_its_path` `s.offsite_ok == 2`.
+- backup.c: failure not counted -> `a_failing_hook_is_a_failed_off_site_step_not_a_failed_backup` `s.offsite_failed == 1`.
+- backup.c: failure not recorded -> `a_failing_hook_is_a_failed_off_site_step_not_a_failed_backup` `s.last_fail_ms == at(2026, 12, 1, 10, 0, 0, 0)`.
+- backup.c: failure counted as a failed backup -> `a_failing_hook_is_a_failed_off_site_step_not_a_failed_backup` `s.failed == 0`.
+- backup.c: tail not logged -> `a_failing_hook_is_a_failed_off_site_step_not_a_failed_backup` `tail`.
+- backup.c: timeout wording -> `a_hook_that_runs_too_long_is_killed` `strstr(s.last_fail_reason, "timed out") != NULL`.
+- backup_hook.c: group not killed -> `a_hook_that_runs_too_long_is_killed` `!exists("%s/child.alive%s", g_dir, "")`.
+- backup_hook.c: nonzero exit is ok -> `a_failing_hook_is_a_failed_off_site_step_not_a_failed_backup` `s.offsite_failed == 1`.
+- backup_hook.c: timeout not flagged -> `a_hook_that_runs_too_long_is_killed` `strstr(s.last_fail_reason, "timed out") != NULL`.
+- backup_hook.c: _KEY not withheld -> `the_hook_gets_no_secrets_and_no_shell` `strstr(e, "CBASE_APPLE_PRIVATE_KEY") == NULL && strstr(e, "apple-key-value") == NULL`.
+- backup_hook.c: _SECRET not withheld -> `the_hook_gets_no_secrets_and_no_shell` `strstr(e, "CBASE_JWT_SECRET") == NULL && strstr(e, "jwt-secret-value") == NULL`.
+- backup_hook.c: _TOKEN not withheld -> `the_hook_gets_no_secrets_and_no_shell` `strstr(e, "CBASE_ADMIN_TOKEN") == NULL && strstr(e, "admin-token-value") == NULL`.
+- backup_hook.c: _PASSWORD not withheld -> `the_withheld_names` `cb_hook_env_withheld("CBASE_ANY_PASSWORD")`.
+- backup_hook.c: nothing withheld -> `the_hook_gets_no_secrets_and_no_shell` `strstr(e, "CBASE_JWT_SECRET") == NULL && strstr(e, "jwt-secret-value") == NULL`.
+- backup_hook.c: everything withheld -> `the_hook_gets_no_secrets_and_no_shell` `strstr(e, "UNIT_BACKUP_MARK=mark-value") != NULL`.
+- backup_hook.c: non-CBASE secrets withheld -> `the_withheld_names` `!cb_hook_env_withheld("AWS_SECRET_ACCESS_KEY")`.
+- backup_hook.c: stderr tail not cut at a line -> `a_hook_that_does_not_start_is_a_failed_step` `strncmp(hr.tail, "line ", 5) == 0`.
+- backup_hook.c: stderr not read -> `a_failing_hook_is_a_failed_off_site_step_not_a_failed_backup` `tail`.
+- backup.c: success path dropped -> `a_check_in_follows_success_and_failure` `g_nreq == 1`.
+- backup.c: success on hook failure -> `a_failing_hook_pings_fail_and_not_success` `g_reqs[0] == "POST /hc/fail HTTP/1.1"`.
+- backup.c: fail ping on every failure -> `a_check_in_follows_success_and_failure` `g_nreq == 2`.
+- backup.c: fail ping only first -> `a_check_in_follows_success_and_failure` `g_nreq == 3`.
+- backup.c: fail ping dropped -> `a_check_in_follows_success_and_failure` `g_nreq == 2`.
+- backup.c: streak not reset on success -> `a_check_in_follows_success_and_failure` `g_nreq == 5`.
+- backup.c: query before /fail -> `a_check_in_follows_success_and_failure` `g_reqs[0] == "POST /abc-123/fail?rid=7 HTTP/1.1"`.
+- backup.c: trailing slash kept -> `a_check_in_follows_success_and_failure` `g_reqs[0] == "POST /abc-123/fail?rid=7 HTTP/1.1"`.
+- backup.c: GET not POST -> `a_check_in_follows_success_and_failure` `g_reqs[0] == "POST /abc-123 HTTP/1.1"`.
+- backup.c: failure fails the backup -> `a_check_in_that_cannot_connect_does_not_fail_the_backup` `s.failed == 0`.
+- backup.c: both places allowed -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: keep_days default 7 -> `serve_starts_with_the_defaults_and_says_so` `defaults`.
+- backup.c: keep_days max 36500 -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: keep_days min 0 -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: hook timeout default 60 -> `serve_starts_with_the_defaults_and_says_so` `defaults`.
+- backup.c: hook timeout min 0 -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: hook timeout max -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: relative hook allowed -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: non-executable hook allowed -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: directory hook allowed -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: http ping allowed -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: userinfo in ping allowed -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: port range -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: empty host allowed -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: restore from the place -> `a_start_restores_from_the_directory_and_stops_when_it_cannot` `count_rows(g_db, "SELECT count(*) FROM signin_fails WHERE email = 'p0'") == 1`.
+- backup.c: key setting ignored -> `a_start_restores_from_the_directory_and_stops_when_it_cannot` `prepare(g_db) == CB_OK`.
+- backup.c: hook without place not said -> `serve_starts_with_the_defaults_and_says_so` `said`.
