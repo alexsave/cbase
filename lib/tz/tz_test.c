@@ -44,8 +44,9 @@ const tz_zone tz_zones[] = {
     { "Test/Up", "CCC-2", &h_up },
     { "Test/Two", "CCC-1:30", &h_two },
     { "Test/OverlapGap", "CCC-2", &h_od },
+    { "Test/UpDst", "EST5EDT,M3.2.0,M11.1.0", &h_up },
 };
-const int tz_zone_count = 8;
+const int tz_zone_count = 9;
 
 static FILE *open_data(const char *rel)
 {
@@ -193,7 +194,7 @@ static void gap_and_overlap(void)
     u = 7;
     CHECK(tz_utc_ms(ny, 0, 1440, &u) == TZ_ERR && tz_utc_ms(ny, 0, -1, &u) == TZ_ERR && tz_utc_ms(99, 0, 0, &u) == TZ_ERR && tz_utc_ms(-1, 0, 0, &u) == TZ_ERR && u == 7, "refused");
     CHECK(tz_local(99, 0, NULL, NULL, NULL, NULL) == -1 && tz_find("Mars/Olympus") == -1 && tz_find(NULL) == -1 && tz_find("America/New_Yorkx") == -1 && tz_find("America/New_Yor") == -1, "unknown zones");
-    CHECK(tz_find("Asia/Singapore") == 4 && tz_find("America/New_York") == 0 && !strcmp(tz_zone_name(2), "Europe/Oslo") && tz_zone_name(8) == NULL, "the handles are positions");
+    CHECK(tz_find("Asia/Singapore") == 4 && tz_find("America/New_York") == 0 && !strcmp(tz_zone_name(2), "Europe/Oslo") && tz_zone_name(9) == NULL, "the handles are positions");
 }
 
 static void weekly(void)
@@ -353,8 +354,46 @@ static void hist_gaps(void)
     local_s("Test/OverlapGap", 1009020, TZ_OK, 1009020 - 7200, "the first minute after the gap");
 }
 
+/* Days and instants at and beyond the supported range (tz.h), in a zone of the rule alone, of a history
+ * with a fixed footer and of a history with a DST footer. The sanitized build (asan_tz_test) turns an
+ * overflow of any of them into a failure of its own. */
+static void extremes(void)
+{
+    const char *names[] = { "America/New_York", "Test/Up", "Test/UpDst" };
+    for (int i = 0; i < 3; i++) {
+        int z = tz_find(names[i]);
+        TEST("extremes: a day or an instant outside the supported range is an error, one inside it is answered");
+        CHECK(z >= 0, "%s is in the table", names[i]);
+        if (z < 0) continue;
+        int64_t u = 7;
+        const int32_t out_days[] = { TZ_DAY_LIMIT + 1, -TZ_DAY_LIMIT - 1, INT32_MAX, INT32_MIN };
+        for (size_t k = 0; k < sizeof out_days / sizeof *out_days; k++)
+            CHECK(tz_utc_ms(z, out_days[k], 1439, &u) == TZ_ERR && u == 7, "%s: tz_utc_ms day %d is refused", names[i], out_days[k]);
+        const int64_t out_ms[] = { TZ_MS_LIMIT + 1, -TZ_MS_LIMIT - 1, INT64_MAX, INT64_MIN, INT64_MAX - 1, INT64_MIN + 1 };
+        for (size_t k = 0; k < sizeof out_ms / sizeof *out_ms; k++) {
+            int off = 7, day = 7, minute = 7;
+            CHECK(tz_local(z, out_ms[k], &day, &minute, NULL, NULL) == -1 && day == 7 && minute == 7 && tz_offset_s(z, out_ms[k], &off) == -1 && off == 7 &&
+                  tz_isdst(z, out_ms[k]) == -1, "%s: instant %lld is refused by tz_local, tz_offset_s and tz_isdst", names[i], (long long)out_ms[k]);
+        }
+        const int32_t in_days[] = { TZ_DAY_LIMIT, -TZ_DAY_LIMIT, TZ_DAY_LIMIT - 1, -TZ_DAY_LIMIT + 1, 0 };
+        for (size_t k = 0; k < sizeof in_days / sizeof *in_days; k++) {
+            int32_t day = 0;
+            int minute = 0, rc = tz_utc_ms(z, in_days[k], 1439, &u);
+            CHECK(rc >= 0 && tz_local(z, u, &day, &minute, NULL, NULL) == 0 && (rc != TZ_OK || (day == in_days[k] && minute == 1439)), "%s: day %d, minute 1439: rc %d, %lld ms, back to %d/%d", names[i], in_days[k], rc, (long long)u, day, minute);
+        }
+        const int64_t in_ms[] = { TZ_MS_LIMIT, -TZ_MS_LIMIT, TZ_MS_LIMIT - 1, -TZ_MS_LIMIT + 1 };
+        for (size_t k = 0; k < sizeof in_ms / sizeof *in_ms; k++) {
+            int off = 7, dst = tz_isdst(z, in_ms[k]);
+            int32_t day = 0;
+            CHECK(tz_local(z, in_ms[k], &day, NULL, NULL, NULL) == 0 && tz_offset_s(z, in_ms[k], &off) == 0 && off != 7 && dst >= 0 && (day > TZ_DAY_LIMIT - 2 || day < -TZ_DAY_LIMIT + 2),
+                  "%s: instant %lld is answered (day %d, offset %d, dst %d)", names[i], (long long)in_ms[k], day, off, dst);
+        }
+    }
+}
+
 int main(void)
 {
+    extremes();
     hist_gaps();
     oracle();
     gap_and_overlap();
