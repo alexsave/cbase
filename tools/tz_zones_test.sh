@@ -77,7 +77,7 @@ if [ "$rc" != 1 ] || ! grep -q '^tz_libc_oracle: Etc/UTC at .*: lib/tz 0 0 GMT, 
 oracle '    { "Etc/UTC", "UTC0", &h },' 1 'static const int64_t at[] = { 4133980800LL };
 static const uint8_t ix[] = { 0 };
 static const tz_type ty[] = { { 0, 1, "UTC" } };
-static const tz_hist h = { 1, 1, at, ix, ty };' 
+static const tz_hist h = { 1, 1, at, ix, ty };'
 if [ "$rc" != 1 ] || ! grep -q '^tz_libc_oracle: Etc/UTC at .*: lib/tz 0 1 UTC, libc 0 0 UTC$' "$t/oracle.out"; then fail "a DST flag alone that differs is not refused (status $rc)"; fi
 oracle '    { "Nowhere/Atlantis", "UTC0", 0 },' 1
 if [ "$rc" != 1 ] || ! grep -q 'Nowhere/Atlantis: cannot open' "$t/oracle.out"; then fail "a zone with no file is not refused (status $rc)"; fi
