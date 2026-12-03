@@ -68,7 +68,8 @@ A restart on a day that has its daily keeps no second one, runs no hook and send
 A clock stepped back rewrites no earlier day's daily; the log says the clock is behind.
 A clock that jumped forward more than two days past the last daily skips that run's sweep of old dailies, and the log names both days.
 Dailies from `CBASE_BACKUP_KEEP_DAYS` days back and older are deleted when a new one is kept; a place that cannot delete keeps them and the log says so once.
-The daily holds the database copy; the write-behind files of an app that has them (the manifest's) are kept only beside the latest object.
+A daily holds the SQLite database only: neither a write-behind manifest nor its segments.
+A product with a write-behind layer backs that up itself.
 To restore from a daily by hand, stop serve, copy the file to `CBASE_DB`, and start serve (a start finds the database and restores nothing).
 
 The off-site hook: `CBASE_BACKUP_HOOK` is run after each daily copy with the copy's path (directory place) or its key (bucket place) as its one argument.
@@ -92,7 +93,7 @@ A check-in that does not get through is logged and never fails a backup.
 The log names the host and never the URL.
 
 The status: every backup writes one INFO line, `backup status: last ok <time>, last daily <time>, ok=N failed=N dailies=N off-site ok=N off-site failed=N; last failure <time>: <reason>` (UTC, `never` before the first).
-`cb_backup_get_status` (`backup.h`) hands the same numbers to the admin console.
+The status is `cb_backup_get_status` (`backup.h`) and that INFO line per backup; the admin console's view of it comes later.
 
 ## 3. The local provider on a VM
 
