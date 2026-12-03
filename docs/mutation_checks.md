@@ -2821,3 +2821,7 @@ Each was run on core/test/unit_mcp.c, restored by editing back, and the file tou
 - core/src/mcp/mcp.c: the CB_MCP_STRICT flag ignored (valid_object's strict argument `false`) -> `a_strict_tool_refuses_an_unknown_argument` red (the -32602 code, the message `arguments: has an unknown member "extra"`, and the function not called).
 - core/src/core_json.c: cb_js_mcp_input_schema not emitting `additionalProperties:false` for a strict tool -> `a_strict_tool_refuses_an_unknown_argument` red (the tools/list schema of the strict tool).
 - core/src/mcp/mcp.c: CB_MCP_STRICT left out of MCP_FLAGS_ALL -> `boot_refuses_a_malformed_table` red (a table with the flag refused) and `a_strict_tool_refuses_an_unknown_argument` red (boot refused).
+## The resident AWS CLI's INT in the gap after the fork (2026-12-03: resident-int-gap)
+
+tools/cbase.d/test/aws_resident.py serve_one; the test is tools/cbase.d/test/aws_resident_test.sh (CBASE_TEST_AWS=resident), held_signal with its 2 s gap (CBASE_TEST_RESIDENT_SIGNAL_GAP_S).
+- The `signal.signal(signal.SIGINT, signal.SIG_DFL)` before the fork removed -> red at `INT in the gap before the child sets its handlers: the client ended with status 0, not 130`; restored -> `aws_resident_test: ok` three runs in a row.
