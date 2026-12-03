@@ -604,6 +604,12 @@ static void the_hook_gets_no_secrets_and_no_shell(void) {
     setenv("CBASE_OTHER_SECRET", "other-secret-value", 1);
     setenv("CBASE_SOME_KEY", "some-key-value", 1);
     setenv("CBASE_PLAIN", "plain-value", 1);
+    setenv("AWS_SECRET_ACCESS_KEY", "aws-secret-value", 1);
+    setenv("AWS_SESSION_TOKEN", "aws-session-value", 1);
+    setenv("STRIPE_SECRET_KEY", "stripe-secret-value", 1);
+    setenv("DB_PASSWORD", "db-password-value", 1);
+    setenv("AWS_PROFILE", "backup-profile", 1);
+    setenv("AWS_REGION", "eu-north-1", 1);
     setenv("UNIT_BACKUP_MARK", "mark-value", 1);
     hook_script(0, "", "");
     // A place whose path has a space and a semicolon: a shell would split or run it.
@@ -625,7 +631,14 @@ static void the_hook_gets_no_secrets_and_no_shell(void) {
     free(a);
     char *e = slurp(g_envf);
     T_CHECK(strstr(e, "UNIT_BACKUP_MARK=mark-value") != NULL);   // the rest of the environment is passed
-    T_CHECK(strstr(e, "CBASE_PLAIN=plain-value") != NULL);
+    T_CHECK(strstr(e, "AWS_PROFILE=backup-profile") != NULL);   // the hook's own settings pass
+    T_CHECK(strstr(e, "AWS_REGION=eu-north-1") != NULL);
+    T_CHECK(strstr(e, "PATH=") != NULL);
+    T_CHECK(strstr(e, "CBASE_PLAIN") == NULL && strstr(e, "plain-value") == NULL);   // every CBASE_ name is withheld
+    T_CHECK(strstr(e, "AWS_SECRET_ACCESS_KEY") == NULL && strstr(e, "aws-secret-value") == NULL);
+    T_CHECK(strstr(e, "AWS_SESSION_TOKEN") == NULL && strstr(e, "aws-session-value") == NULL);
+    T_CHECK(strstr(e, "STRIPE_SECRET_KEY") == NULL && strstr(e, "stripe-secret-value") == NULL);
+    T_CHECK(strstr(e, "DB_PASSWORD") == NULL && strstr(e, "db-password-value") == NULL);
     T_CHECK(strstr(e, "CBASE_JWT_SECRET") == NULL && strstr(e, "jwt-secret-value") == NULL);
     T_CHECK(strstr(e, "CBASE_ADMIN_TOKEN") == NULL && strstr(e, "admin-token-value") == NULL);
     T_CHECK(strstr(e, "CBASE_APPLE_PRIVATE_KEY") == NULL && strstr(e, "apple-key-value") == NULL);
@@ -639,20 +652,38 @@ static void the_hook_gets_no_secrets_and_no_shell(void) {
     snprintf(g_place, sizeof g_place, "%s", saved);
     unsetenv("CBASE_JWT_SECRET"), unsetenv("CBASE_ADMIN_TOKEN"), unsetenv("CBASE_APPLE_PRIVATE_KEY");
     unsetenv("CBASE_OTHER_SECRET"), unsetenv("CBASE_SOME_KEY"), unsetenv("CBASE_PLAIN"), unsetenv("UNIT_BACKUP_MARK");
+    unsetenv("AWS_SECRET_ACCESS_KEY"), unsetenv("AWS_SESSION_TOKEN"), unsetenv("STRIPE_SECRET_KEY"), unsetenv("DB_PASSWORD");
+    unsetenv("AWS_PROFILE"), unsetenv("AWS_REGION");
 }
 
 static void the_withheld_names(void) {
+    // Every name that starts with CBASE_.
     T_CHECK(cb_hook_env_withheld("CBASE_JWT_SECRET"));
-    T_CHECK(cb_hook_env_withheld("CBASE_ADMIN_TOKEN"));
-    T_CHECK(cb_hook_env_withheld("CBASE_APPLE_PRIVATE_KEY"));
-    T_CHECK(cb_hook_env_withheld("CBASE_ANY_SECRET"));
-    T_CHECK(cb_hook_env_withheld("CBASE_ANY_KEY"));
-    T_CHECK(cb_hook_env_withheld("CBASE_ANY_PASSWORD"));
-    T_CHECK(!cb_hook_env_withheld("CBASE_KEYBOARD"));
-    T_CHECK(!cb_hook_env_withheld("CBASE_SECRETARY"));
+    T_CHECK(cb_hook_env_withheld("CBASE_PLAIN"));
+    T_CHECK(cb_hook_env_withheld("CBASE_KEYBOARD"));
+    T_CHECK(cb_hook_env_withheld("CBASE_BACKUP_DIR"));
+    T_CHECK(cb_hook_env_withheld("CBASE_"));
+    // Every name that ends with _SECRET, _KEY, _TOKEN or _PASSWORD.
+    T_CHECK(cb_hook_env_withheld("FOO_SECRET"));
+    T_CHECK(cb_hook_env_withheld("FOO_KEY"));
+    T_CHECK(cb_hook_env_withheld("FOO_TOKEN"));
+    T_CHECK(cb_hook_env_withheld("FOO_PASSWORD"));
+    T_CHECK(cb_hook_env_withheld("AWS_SECRET_ACCESS_KEY"));
+    T_CHECK(cb_hook_env_withheld("AWS_SESSION_TOKEN"));
+    T_CHECK(cb_hook_env_withheld("STRIPE_SECRET_KEY"));
+    T_CHECK(cb_hook_env_withheld("DB_PASSWORD"));
+    // The rest passes.
     T_CHECK(!cb_hook_env_withheld("PATH"));
-    T_CHECK(!cb_hook_env_withheld("AWS_SECRET_ACCESS_KEY"));   // the hook's own credentials pass through
     T_CHECK(!cb_hook_env_withheld("HOME"));
+    T_CHECK(!cb_hook_env_withheld("LANG"));
+    T_CHECK(!cb_hook_env_withheld("AWS_PROFILE"));
+    T_CHECK(!cb_hook_env_withheld("AWS_REGION"));
+    T_CHECK(!cb_hook_env_withheld("SECRETARY"));
+    T_CHECK(!cb_hook_env_withheld("TOKEN_COUNT"));
+    T_CHECK(!cb_hook_env_withheld("MONKEY"));   // ends with KEY, not _KEY
+    T_CHECK(!cb_hook_env_withheld("KEY"));
+    T_CHECK(!cb_hook_env_withheld("CBASE"));   // no underscore
+    T_CHECK(!cb_hook_env_withheld("XCBASE_Y"));
 }
 
 static void a_hook_that_does_not_start_is_a_failed_step(void) {

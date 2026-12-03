@@ -67,10 +67,16 @@ The daily holds the database copy; the write-behind files of an app that has the
 To restore from a daily by hand, stop serve, copy the file to `CBASE_DB`, and start serve (a start finds the database and restores nothing).
 
 The off-site hook: `CBASE_BACKUP_HOOK` is run after each daily copy with the copy's path (directory place) or its key (bucket place) as its one argument.
-It is started with `posix_spawn` and an argv, never a shell, on the backup's job thread, so a path with a space or a semicolon arrives whole.
-Its environment is serve's minus the secrets: every `CBASE_*` variable ending in `_SECRET`, `_KEY`, `_TOKEN` or `_PASSWORD` (`CBASE_JWT_SECRET`, `CBASE_ADMIN_TOKEN`, `CBASE_APPLE_PRIVATE_KEY`) is left out; other variables (the hook's own credentials, `PATH`) pass through.
-Its stdin and stdout are `/dev/null`; the last lines of its stderr and its exit status are logged.
-A hook that runs past `CBASE_BACKUP_HOOK_TIMEOUT_S` is killed with everything it started.
+It is run by serve's child supervisor (`core/src/spawn.h`) from the backup's job thread: an argv, never a shell, so a path with a space or a semicolon arrives whole; in its own process group; stdin and stdout are not the server's; every other descriptor of serve's is closed in it.
+Its environment is serve's minus these names:
+
+- every name that starts with `CBASE_` (serve's own settings: `CBASE_JWT_SECRET`, `CBASE_ADMIN_TOKEN`, `CBASE_BACKUP_DIR`);
+- every name that ends with `_SECRET`, `_KEY`, `_TOKEN` or `_PASSWORD` (`AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `STRIPE_SECRET_KEY`), in upper case as written.
+
+`PATH`, `HOME`, `AWS_PROFILE`, `AWS_REGION`, `LANG` and the rest pass.
+A hook that needs a credential reads it from a file of its own (an AWS profile, a key file named in the script), not from serve's environment.
+The last lines of its stderr and its exit status are logged; what it writes on stdout is read and dropped, and a hook that writes more than 1 MiB on either is killed and counts as failed.
+A hook that runs past `CBASE_BACKUP_HOOK_TIMEOUT_S` gets SIGTERM for its whole group and SIGKILL two seconds later; what it started is killed when it exits.
 A failing hook counts as a failed off-site step and not as a failed backup: the daily stays, `off-site failed` rises, and the check-in (below) says fail.
 The hook runs again with the next day's daily; it is not retried within the day.
 

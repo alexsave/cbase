@@ -18,9 +18,12 @@ static bool ends_with(const char *s, size_t n, const char *suffix) {
     return n >= m && memcmp(s + n - m, suffix, m) == 0;
 }
 
-// A CBASE_ name that ends with _SECRET, _KEY, _TOKEN or _PASSWORD is a secret of the server's.
+// THE RULE, in one place (RUNBOOK.md's backup section lists it): a name that starts with CBASE_ is the
+// server's own setting, and a name that ends with _SECRET, _KEY, _TOKEN or _PASSWORD is a credential,
+// whoever set it (AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, STRIPE_SECRET_KEY). Everything else passes
+// (PATH, HOME, AWS_PROFILE, AWS_REGION, LANG). Names are compared as they are, in upper case.
 static bool withheld_n(const char *name, size_t n) {
-    if (n < 6 || memcmp(name, "CBASE_", 6) != 0) return false;
+    if (n >= 6 && memcmp(name, "CBASE_", 6) == 0) return true;
     static const char *const SUFFIX[] = { "_SECRET", "_KEY", "_TOKEN", "_PASSWORD" };
     for (size_t i = 0; i < sizeof SUFFIX / sizeof SUFFIX[0]; i++)
         if (ends_with(name, n, SUFFIX[i])) return true;
