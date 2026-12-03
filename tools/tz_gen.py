@@ -14,13 +14,23 @@ Writes three files and stops, naming the zone, on anything lib/tz cannot represe
                              and local-time cases at its transitions (local_cases: zoneinfo's fold=0 answer).
 
 Nothing is written until every check has passed: the outputs go to build/tz_gen/ first and are moved
-into place last. The checks, beyond the two refusals below: each zone's rule in tzhist.c equals its
+into place last, each file atomically but not the three as one set (a failure of the second move leaves the
+first in place). The checks, beyond the two refusals below: each zone's rule in tzhist.c equals its
 line in the tzdb.tsv just written (the zones tools/tz_skip.txt names are in tzhist.c only); and the
 libc differential: tools/tz_libc_oracle.c, built against the new tzhist.c and lib/tz/tz.c, reads every
 zone through localtime_r with TZ=":<this zoneinfo dir>/<zone>", the very bytes read here, and any
 disagreement in offset, DST or abbreviation (outside its own explicit list) refuses the update.
 
-Reading the footers keeps the rules the real database's. Two refusals:
+TZDATA must be main-format compiled tzdata: an IANA release compiled by zic from its main data (not the
+rearguard data), or the zoneinfo directory of the PyPI tzdata wheel. Rearguard data (what Apple and Debian-
+family systems ship in /usr/share/zoneinfo) is refused, since its footers write Ireland's winter time as
+daylight saving (GMT0IST) where tzdata writes the negative DST (IST-1GMT0): the rules would differ from
+the pinned release's. The names posixrules, localtime and Factory are not zones and are skipped.
+
+Reading the footers keeps the rules the real database's. Three refusals:
+
+  * rearguard data (above), told by Europe/Dublin's footer, whose DST offset is lower than its standard
+    one in main format and higher in rearguard;
 
   * a footer with a DST part and no dates ("EST5EDT"): tzdata never writes one, and guessing the
     POSIX default dates would be a guess;
@@ -61,6 +71,27 @@ def year_of(t):
 
 def die(msg):
     sys.exit("tz_gen: " + msg)
+
+
+NOT_ZONES = ("posixrules", "localtime", "Factory")   # files of a zoneinfo directory that are not zones: skipped by name
+
+
+def is_rearguard(dublin_footer):
+    """Whether Europe/Dublin's footer is rearguard's. Main format writes Irish Standard Time as the standard
+    time and winter as a negative DST (IST-1GMT0,M10.5.0,M3.5.0/1: the DST offset is below the standard one);
+    rearguard writes the winter as standard time and summer as DST (GMT0IST,M3.5.0/1,M10.5.0: above)."""
+    r = Rule(dublin_footer)
+    return bool(r.dst) and r.dst_off > r.std_off
+
+
+def check_format(root):
+    """Refuses a zoneinfo directory that is not main-format tzdata (see the docstring)."""
+    p = os.path.join(root, "Europe", "Dublin")
+    if not os.path.exists(p):
+        die("%s has no Europe/Dublin, so its format cannot be told: TZDATA must be a compiled main-format tzdata zoneinfo directory" % root)
+    if is_rearguard(read_tzif(p)[2]):
+        die("%s is rearguard-format tzdata (Europe/Dublin's footer has a positive DST): TZDATA must be main-format compiled tzdata, "
+            "an IANA release compiled by zic or the PyPI tzdata wheel's zoneinfo directory" % root)
 
 
 # ---- TZif -----------------------------------------------------------------------------------------
@@ -484,6 +515,62 @@ def skip_list(path):
     return out
 
 
+def tzif_bytes(footer):
+    """A TZif version 2 file (a fixture for the self-test): local mean time, one transition at the epoch to the
+    state the footer has then, and the footer. The footer rules from then on, as in tzdata's own files."""
+    t = 0
+    st = Rule(footer).state(t)
+    types, chars = [(0, 0, b"LMT"), (st[0], st[1], st[2].encode())], b""
+    block = b""
+    for off, dst, ab in types:
+        block += struct.pack(">lBB", off, dst, len(chars))
+        chars += ab + b"\0"
+    body = struct.pack(">q", t) + bytes([1]) + block + chars
+    head = b"TZif2" + bytes(15) + struct.pack(">6l", 0, 0, 0, 1, 2, len(chars))
+    v1 = b"TZif2" + bytes(15) + struct.pack(">6l", 0, 0, 0, 0, 1, 4) + struct.pack(">lBB", 0, 0, 0) + b"LMT\0"
+    return v1 + head + body + b"\n" + footer.encode() + b"\n"
+
+
+def self_test_fixture():
+    """The refusals and the skipped names of main(), end to end on a made-up zoneinfo directory: 0, or 1 naming the case."""
+    import tempfile
+    here = os.path.abspath(__file__)
+    with tempfile.TemporaryDirectory() as d:
+        def run(root, name):
+            out = os.path.join(d, name + "_out")
+            cmd = [sys.executable, here, "--zoneinfo", root, "--skip", os.path.join(d, "none"), "--work", os.path.join(out, "w"),
+                   "--tzdb", os.path.join(out, "tzdb.tsv"), "--hist", os.path.join(out, "tzhist.c"), "--oracle", os.path.join(out, "o.tsv")]
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            return r.returncode, r.stdout + r.stderr, out
+
+        def zoneinfo_dir(name, dublin):
+            root = os.path.join(d, name)
+            os.makedirs(os.path.join(root, "Europe"))
+            with open(os.path.join(root, "+VERSION"), "w") as f:
+                f.write("2099z\n")
+            with open(os.path.join(root, "Europe", "Dublin"), "wb") as f:
+                f.write(tzif_bytes(dublin))
+            for n in NOT_ZONES:   # real zoneinfo directories hold these, and none is a zone
+                with open(os.path.join(root, n), "wb") as f:
+                    f.write(tzif_bytes("UTC0"))
+            return root
+
+        rc, out, wrote = run(zoneinfo_dir("rear", "GMT0IST,M3.5.0/1,M10.5.0"), "rear")
+        if rc == 0 or "rearguard" not in out or os.path.exists(wrote):
+            print("tz_gen self-test: rearguard data is not refused with nothing written: status %d: %s" % (rc, out.strip()[:300]))
+            return 1
+        rc, out, wrote = run(os.path.join(d, "empty"), "nodublin")
+        if rc == 0 or "Europe/Dublin" not in out:
+            print("tz_gen self-test: a directory with no Europe/Dublin is not refused: status %d: %s" % (rc, out.strip()[:300]))
+            return 1
+        rc, out, wrote = run(zoneinfo_dir("main", "IST-1GMT0,M10.5.0,M3.5.0/1"), "main")
+        names = [l.split("\t")[0] for l in open(os.path.join(wrote, "tzdb.tsv")) if l[0] != "#"] if rc == 0 else None
+        if rc or names != ["Europe/Dublin"]:
+            print("tz_gen self-test: main-format data with posixrules, localtime and Factory beside the zones: status %d, zones %s: %s" % (rc, names, out.strip()[:300]))
+            return 1
+    return 0
+
+
 def self_test():
     """The agreement check against made-up tables (tools/tz_zones_test.sh runs it): 0, or 1 naming the case."""
     t = [("A/B", "EST5", None), ("C/D", "CET-1CEST,M3.5.0,M10.5.0/3", None), ("Asia/Gaza", "EET-2", None)]
@@ -499,6 +586,13 @@ def self_test():
         if got != want:
             print("tz_gen self-test: %s: %d disagreements, want %d" % (what, got, want))
             return 1
+    cases = [("main format", "IST-1GMT0,M10.5.0,M3.5.0/1", False), ("rearguard", "GMT0IST,M3.5.0/1,M10.5.0", True)]
+    for what, footer, want in cases:
+        if is_rearguard(footer) != want:
+            print("tz_gen self-test: %s: is_rearguard is %s, want %s" % (what, not want, want))
+            return 1
+    if self_test_fixture():
+        return 1
     print("tz_gen self-test: ok")
     return 0
 
@@ -507,7 +601,8 @@ def main():
     if sys.argv[1:] == ["--self-test"]:
         sys.exit(self_test())
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--zoneinfo", required=True, help="a compiled tzdata release's zoneinfo directory")
+    ap.add_argument("--zoneinfo", required=True, help="a compiled MAIN-format tzdata release's zoneinfo directory (an IANA release through zic, or "
+                    "the PyPI tzdata wheel's zoneinfo); rearguard data, as Apple ships, is refused")
     ap.add_argument("--tzdb", default="lib/tz/tzdb.tsv")
     ap.add_argument("--hist", default="lib/tz/tzhist.c")
     ap.add_argument("--oracle", default="lib/tz/test/transitions.tsv")
@@ -518,6 +613,7 @@ def main():
     horizon = a.horizon if a.horizon is not None else datetime.now(timezone.utc).timestamp()
     notes = []
     root = os.path.abspath(a.zoneinfo)
+    check_format(root)
     ver = version(root)
     zones = {}
     scheduled = {}     # zone -> the date of its first explicit transition the footer does not reproduce
@@ -528,7 +624,7 @@ def main():
         ds[:] = [d for d in ds if d not in ("posix", "right")]
         for f in fs:
             p = os.path.join(r, f)
-            if open(p, "rb").read(4) != b"TZif":
+            if f in NOT_ZONES and r == root or open(p, "rb").read(4) != b"TZif":
                 continue
             name = os.path.relpath(p, root).replace(os.sep, "/")
             trans, first, footer = read_tzif(p)

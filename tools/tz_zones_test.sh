@@ -60,7 +60,7 @@ zi=/usr/share/zoneinfo
 [ -f "$zi/America/New_York" ] || fail "$zi has no America/New_York: install tzdata"
 oracle() {
   printf '#include "tz/tz.h"\n%s\nconst tz_zone tz_zones[] = {\n%s\n};\nconst int tz_zone_count = %s;\n' "${3:-}" "$1" "$2" > "$t/table.c"
-  $cc -std=gnu11 -Wall -Wextra -Werror -I"$root/lib" -o "$t/oracle" "$root/tools/tz_libc_oracle.c" "$root/lib/tz/tz.c" "$t/table.c"
+  $cc -std=gnu11 -Wall -Wextra -Werror ${4:+"-DTZ_ORACLE_TEST_EXCLUDED=$4"} -I"$root/lib" -o "$t/oracle" "$root/tools/tz_libc_oracle.c" "$root/lib/tz/tz.c" "$t/table.c"
   rc=0
   "$t/oracle" "$zi" > "$t/oracle.out" 2>&1 || rc=$?
 }
@@ -81,4 +81,22 @@ static const tz_hist h = { 1, 1, at, ix, ty };'
 if [ "$rc" != 1 ] || ! grep -q '^tz_libc_oracle: Etc/UTC at .*: lib/tz 0 1 UTC, libc 0 0 UTC$' "$t/oracle.out"; then fail "a DST flag alone that differs is not refused (status $rc)"; fi
 oracle '    { "Nowhere/Atlantis", "UTC0", 0 },' 1
 if [ "$rc" != 1 ] || ! grep -q 'Nowhere/Atlantis: cannot open' "$t/oracle.out"; then fail "a zone with no file is not refused (status $rc)"; fi
+
+# The exclusion list is keyed by platform (uname's sysname): an entry of this platform excuses the disagreement it
+# names, an entry of another platform excuses nothing, and a stale entry of this platform is an error, while a
+# stale entry of another is not looked at.
+me="$(uname -s)"
+ny='    { "Etc/UTC", "UTC0", 0 }, { "America/New_York", "EST5EDT,M3.2.0,M11.1.0", 0 },'
+entry() { printf '{ "%s", "%s", -2208988800LL, 4133980800LL, "a test entry" },' "$1" "$2"; }
+oracle "$ny" 2 "" "$(entry "$me" America/New_York)"
+if [ "$rc" != 0 ]; then
+    cat "$t/oracle.out" >&2
+    fail "an entry of this platform ($me) does not excuse New York without its history (status $rc)"
+fi
+oracle "$ny" 2 "" "$(entry NotThisOS America/New_York)"
+if [ "$rc" != 1 ] || grep -q 'excuses nothing' "$t/oracle.out"; then fail "an entry of another platform excuses a disagreement or is called stale (status $rc)"; fi
+oracle '    { "Etc/UTC", "UTC0", 0 },' 1 "" "$(entry "$me" Etc/UTC)"
+if [ "$rc" != 1 ] || ! grep -q "the exclusion of Etc/UTC on $me excuses nothing" "$t/oracle.out"; then fail "a stale entry of this platform is not an error (status $rc)"; fi
+oracle '    { "Etc/UTC", "UTC0", 0 },' 1 "" "$(entry NotThisOS Etc/UTC)"
+if [ "$rc" != 0 ]; then fail "a stale entry of another platform is an error (status $rc)"; fi
 echo "tz_zones_test: ok"

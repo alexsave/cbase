@@ -1759,7 +1759,6 @@ const tz_zone tz_zones[] = {
     { "Europe/Zagreb", "CET-1CEST,M3.5.0,M10.5.0/3", &h254 },
     { "Europe/Zaporozhye", "EET-2EEST,M3.5.0/3,M10.5.0/4", &h263 },
     { "Europe/Zurich", "CET-1CEST,M3.5.0,M10.5.0/3", &h258 },
-    { "Factory", "<-00>0", 0 },
     { "GB", "GMT0BST,M3.5.0/1,M10.5.0", &h253 },
     { "GB-Eire", "GMT0BST,M3.5.0/1,M10.5.0", &h253 },
     { "GMT", "GMT0", 0 },
@@ -1867,4 +1866,4 @@ const tz_zone tz_zones[] = {
     { "WET", "WET0WEST,M3.5.0/1,M10.5.0", &h265 },
     { "Zulu", "UTC0", 0 },
 };
-const int tz_zone_count = 598;
+const int tz_zone_count = 597;

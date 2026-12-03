@@ -2358,3 +2358,11 @@ Each was run on the test named, restored by editing back, and the file touched a
 - lib/tz/tz.c: an overlap taking the latest instant (`c > t`) -> `local oracle: ...` red (Africa/Addis_Ababa, local -1261960200: rc 2, an hour and more late), as are the fixed overlap cases.
 - lib/tz/tz.c: the gap read in the later offset -> `local oracle: ...` red (Africa/Abidjan, local -1830384000: rc 1 but 968 s early).
 - lib/tz/tz.c: an overlap reported as TZ_OK -> `local oracle: ...` red (Africa/Addis_Ababa, rc 0, zoneinfo rc 2).
+- Item 3, the format and platform rules of `make tz-update`. Each run on `bash tools/tz_zones_test.sh` (which runs `tz_gen.py --self-test`, its end-to-end fixture, and the libc differential's cases).
+- tools/tz_gen.py: `is_rearguard` always false -> the self-test red (`rearguard: is_rearguard is False, want True`).
+- tools/tz_gen.py: `check_format` not called -> the fixture red (`rearguard data is not refused with nothing written: status 0`).
+- tools/tz_gen.py: posixrules, localtime and Factory not skipped by name -> the fixture red (zones `['Europe/Dublin', 'Factory', 'localtime', 'posixrules']`).
+- tools/tz_libc_oracle.c: the platform not compared when an exclusion is applied -> `an entry of another platform excuses a disagreement or is called stale` red.
+- tools/tz_libc_oracle.c: the staleness check ignoring the platform -> red (the Darwin entries of the real list are called stale on Linux, and the stale entry of another platform is an error).
+- tools/tz_libc_oracle.c: the staleness check removed -> `a stale entry of this platform is not an error` red.
+- The Darwin entries themselves (Nuuk, Godthab, Scoresbysund from 2038) could not be checked here: no macOS libc runs on Linux. They are taken from the review's measurement, are inert on other platforms (the cases above), and the staleness check calls them out on the first Darwin run if they no longer hold.
