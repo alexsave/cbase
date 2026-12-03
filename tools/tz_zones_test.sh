@@ -99,4 +99,40 @@ oracle '    { "Etc/UTC", "UTC0", 0 },' 1 "" "$(entry "$me" Etc/UTC)"
 if [ "$rc" != 1 ] || ! grep -q "the exclusion of Etc/UTC on $me excuses nothing" "$t/oracle.out"; then fail "a stale entry of this platform is not an error (status $rc)"; fi
 oracle '    { "Etc/UTC", "UTC0", 0 },' 1 "" "$(entry NotThisOS Etc/UTC)"
 if [ "$rc" != 0 ]; then fail "a stale entry of another platform is an error (status $rc)"; fi
+
+# APP_TZ_HISTORY (cbase.mk), on a minimal product made here: its two refusals, and one real link that reads
+# New York's local mean time out of the compiled-in history.
+prod="$t/prod"
+mkdir -p "$prod/src"
+printf 'CBASE := %s\nCBASE_PROVIDERS := local\nAPP_SRC_ROOTS := src\nAPP_TEST_ROOTS :=\nAPP_TZ_HISTORY := 1\nAPP_PROGS := tzprobe=src/tzprobe.c\ninclude $(CBASE)/cbase.mk\n' "$root" > "$prod/Makefile"
+cat > "$prod/src/app.c" <<'APP'
+#include "cbase/app.h"
+static const cb_app APP = { .name = "tzprobe", .storeless = true };
+const cb_app *const cb_main_app = &APP;
+APP
+cat > "$prod/src/tzprobe.c" <<'PROBE'
+#include <stdio.h>
+#include "tz/tz.h"
+int main(void)
+{
+    int z = tz_find("America/New_York"), off = 0;
+    int64_t t = (int64_t)tz_days_from_civil(1883, 1, 1) * 86400;
+    char abbr[TZ_ABBR_MAX] = "";
+    if (z < 0 || tz_offset_s(z, t * 1000, &off) || tz_local(z, t * 1000, NULL, NULL, abbr, NULL)) return 2;
+    printf("%d %s\n", off, abbr);
+    return 0;
+}
+PROBE
+rc=0
+make -C "$prod" -n APP_TZ_ZONES=Europe/Oslo build/tzprobe > "$t/mk.out" 2>&1 || rc=$?
+if [ "$rc" = 0 ] || ! grep -q 'APP_TZ_HISTORY links every zone' "$t/mk.out"; then
+    fail "APP_TZ_HISTORY with APP_TZ_ZONES is not refused (status $rc): $(tail -2 "$t/mk.out")"
+fi
+rc=0
+make -C "$prod" -n APP_TZ_HISTORY=yes build/tzprobe > "$t/mk.out" 2>&1 || rc=$?
+if [ "$rc" = 0 ] || ! grep -q 'APP_TZ_HISTORY is 1 or empty, not yes' "$t/mk.out"; then
+    fail "APP_TZ_HISTORY=yes is not refused (status $rc): $(tail -2 "$t/mk.out")"
+fi
+make -C "$prod" -j4 build/tzprobe > "$t/mk.out" 2>&1 || { tail -5 "$t/mk.out" >&2; fail "a product with APP_TZ_HISTORY := 1 does not link"; }
+if [ "$("$prod/build/tzprobe")" != "-17762 LMT" ]; then fail "New York in 1883 under APP_TZ_HISTORY: [$("$prod/build/tzprobe")], not [-17762 LMT]"; fi
 echo "tz_zones_test: ok"
