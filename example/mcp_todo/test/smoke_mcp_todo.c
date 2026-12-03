@@ -234,7 +234,7 @@ static void server_start(const char *extra) {
     env[n++] = pub_e;
     env[n++] = db_e;
     env[n++] = "CBASE_JWT_SECRET=" SECRET;
-    env[n++] = "MCP_TODO_ALLOWED_ORIGINS=" ORIGIN_OK;
+    env[n++] = "CBASE_ALLOWED_ORIGINS=" ORIGIN_OK;
     env[n++] = "CBASE_LOG_LEVEL=info";
     if (extra) env[n++] = (char *)extra;
     env[n] = NULL;
