@@ -82,6 +82,39 @@ static void form_open(cb_buf *b, const cb_page_view *v) {
     cb_buf_puts(b, "\">\n");
 }
 
+// A passkey form's opening tag: the same action, `hidden` until the script shows it, and what the ceremony needs as
+// data- attributes (passkey.js reads them): data-passkey (get or create), the challenge and the RP ID; to create, the
+// algorithms, the user handle and the name the authenticator shows.
+static void data_attr(cb_buf *b, const char *name, const char *value) {
+    cb_buf_puts(b, " data-");
+    cb_buf_puts(b, name);
+    cb_buf_puts(b, "=\"");
+    cb_page_escape(b, value);
+    cb_buf_putc(b, '"');
+}
+
+static void passkey_form_open(cb_buf *b, const cb_page_view *v, const char *ceremony) {
+    cb_buf_puts(b, "<form method=\"post\" action=\"");
+    cb_page_escape(b, v->authorize_url);
+    cb_buf_putc(b, '"');
+    data_attr(b, "passkey", ceremony);
+    data_attr(b, "challenge", v->passkey_challenge);
+    data_attr(b, "rp-id", v->passkey_rp_id);
+    if (strcmp(ceremony, "create") == 0) {
+        data_attr(b, "algs", v->passkey_algs);
+        data_attr(b, "user-id", v->passkey_user_handle);
+        data_attr(b, "user-name", v->username);
+    }
+    cb_buf_puts(b, " hidden>\n");
+}
+
+// The one script, from this server (CB_PAGE_CSP_PASSKEY allows it and nothing else).
+static void script(cb_buf *b, const cb_page_view *v) {
+    cb_buf_puts(b, "<script src=\"");
+    cb_page_escape(b, v->passkey_script);
+    cb_buf_puts(b, "\" defer></script>\n");
+}
+
 // The authorization request's fields, as the form carries them back (response_type and the method are the only
 // values this server takes, written here so the endpoint reads a POST with the code it reads a GET with).
 static void request_fields(cb_buf *b, const cb_page_view *v) {
@@ -101,6 +134,14 @@ static void client_name(cb_buf *b, const cb_page_view *v) {
     else cb_buf_puts(b, "An application");
 }
 
+// The page's error line, when it has one (the login page's refusals; the consent page's passkey that was not added).
+static void error_line(cb_buf *b, const cb_page_view *v) {
+    if (!v->error || !v->error[0]) return;
+    cb_buf_puts(b, "<p class=\"error\" role=\"alert\">");
+    cb_page_escape(b, v->error);
+    cb_buf_puts(b, "</p>\n");
+}
+
 // ---- the login page -------------------------------------------------------------------------
 
 void cb_page_login(cb_buf *out, const cb_page_view *v) {
@@ -108,11 +149,7 @@ void cb_page_login(cb_buf *out, const cb_page_view *v) {
     cb_buf_puts(out, "<h1>Sign in</h1>\n<p class=\"sub\"><strong>");
     client_name(out, v);
     cb_buf_puts(out, "</strong> is asking to use your account.</p>\n");
-    if (v->error && v->error[0]) {
-        cb_buf_puts(out, "<p class=\"error\" role=\"alert\">");
-        cb_page_escape(out, v->error);
-        cb_buf_puts(out, "</p>\n");
-    }
+    error_line(out, v);
     form_open(out, v);
     request_fields(out, v);
     cb_buf_puts(out,
@@ -125,6 +162,17 @@ void cb_page_login(cb_buf *out, const cb_page_view *v) {
     if (v->offer_signup)
         cb_buf_puts(out, "<button type=\"submit\" name=\"step\" value=\"signup\" class=\"secondary\">Create account</button>\n");
     cb_buf_puts(out, "</form>\n");
+    if (v->passkey_script) {
+        // A form of its own (step=passkey), so the password form's required fields never stand in its way.
+        passkey_form_open(out, v, "get");
+        request_fields(out, v);
+        hidden(out, "step", "passkey");
+        static const char *const FIELDS[] = { "passkey_id", "passkey_client_data", "passkey_auth_data", "passkey_signature",
+                                              "passkey_user_handle" };
+        for (size_t i = 0; i < sizeof FIELDS / sizeof FIELDS[0]; i++) hidden(out, FIELDS[i], "");
+        cb_buf_puts(out, "<button type=\"submit\" class=\"secondary\">Sign in with a passkey</button>\n</form>\n");
+        script(out, v);
+    }
     tail(out);
 }
 
@@ -170,7 +218,9 @@ void cb_page_consent(cb_buf *out, const cb_page_view *v) {
     head(out, "Allow access?");
     cb_buf_puts(out, "<h1>Allow access?</h1>\n<p class=\"sub\">Signed in as <strong>");
     cb_page_escape(out, v->username);
-    cb_buf_puts(out, "</strong></p>\n<div class=\"app\"><div class=\"app-name\">");
+    cb_buf_puts(out, "</strong></p>\n");
+    error_line(out, v);
+    cb_buf_puts(out, "<div class=\"app\"><div class=\"app-name\">");
     client_name(out, v);
     cb_buf_puts(out, "</div><div class=\"app-host\">Sends you back to <strong>");
     cb_page_escape(out, v->redirect_host);
@@ -188,6 +238,16 @@ void cb_page_consent(cb_buf *out, const cb_page_view *v) {
                      "<button type=\"submit\" name=\"decision\" value=\"deny\" class=\"secondary\">Deny</button>"
                      "<button type=\"submit\" name=\"decision\" value=\"allow\">Allow</button></div>\n"
                      "</form>\n");
+    if (v->passkey_script && v->offer_passkey_add) {
+        passkey_form_open(out, v, "create");
+        request_fields(out, v);
+        hidden(out, "step", "passkey_add");
+        hidden(out, "user", v->user_id);
+        hidden(out, "passkey_client_data", "");
+        hidden(out, "passkey_attestation", "");
+        cb_buf_puts(out, "<button type=\"submit\" class=\"secondary\">Add a passkey for next time</button>\n</form>\n");
+        script(out, v);
+    }
     tail(out);
 }
 
@@ -205,12 +265,16 @@ void cb_page_error(cb_buf *out, const char *heading, const char *text) {
 
 // ---- the answer -----------------------------------------------------------------------------
 
-void cb_page_send(cb_http_res *res, int status, const cb_buf *html) {
+static void send_with(cb_http_res *res, int status, const cb_buf *html, const char *csp) {
     cb_res_send(res, status, "text/html; charset=utf-8", html->p, html->len);
     cb_res_header(res, "Cache-Control", "no-store");
     cb_res_header(res, "Pragma", "no-cache");
-    cb_res_header(res, "Content-Security-Policy", CB_PAGE_CSP);
+    cb_res_header(res, "Content-Security-Policy", csp);
     cb_res_header(res, "X-Frame-Options", "DENY");
     cb_res_header(res, "Referrer-Policy", "no-referrer");
     cb_res_header(res, "X-Content-Type-Options", "nosniff");
 }
+
+void cb_page_send(cb_http_res *res, int status, const cb_buf *html) { send_with(res, status, html, CB_PAGE_CSP); }
+
+void cb_page_send_passkey(cb_http_res *res, int status, const cb_buf *html) { send_with(res, status, html, CB_PAGE_CSP_PASSKEY); }

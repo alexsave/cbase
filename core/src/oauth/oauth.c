@@ -53,6 +53,7 @@ bool cb_oauth_endpoint_url(const cb_ctx *ctx, cb_oauth_endpoint ep, char *out, s
     static const char *const PATHS[] = {
         [CB_OAUTH_EP_AUTHORIZE] = "/authorize", [CB_OAUTH_EP_TOKEN] = "/token",
         [CB_OAUTH_EP_REGISTER] = "/register",   [CB_OAUTH_EP_REVOKE] = "/revoke",
+        [CB_OAUTH_EP_PASSKEY_JS] = "/oauth/passkey.js",
     };
     if (cap) out[0] = 0;
     char issuer[600];
@@ -62,6 +63,25 @@ bool cb_oauth_endpoint_url(const cb_ctx *ctx, cb_oauth_endpoint ep, char *out, s
         out[0] = 0;
         return false;
     }
+    return true;
+}
+
+bool cb_oauth_passkey_rp(const cb_ctx *ctx, char *rp_id, size_t rp_cap, char *origin, size_t origin_cap) {
+    if (rp_cap) rp_id[0] = 0;
+    if (origin_cap) origin[0] = 0;
+    char issuer[600];
+    if (!rp_cap || !origin_cap || !cb_oauth_issuer(ctx, issuer, sizeof issuer)) return false;
+    issuer[origin_len(issuer)] = 0;   // scheme://authority
+    // The canonical form of the resource rules is an origin's serialization when there is no path.
+    if (!cb_oauth_canonical_resource(issuer, origin, origin_cap)) return false;
+    const char *host = strstr(origin, "://") + 3;
+    size_t n = host[0] == '[' ? strcspn(host, "]") + 1 : strcspn(host, ":");
+    if (n == 0 || n >= rp_cap) {
+        origin[0] = 0;
+        return false;
+    }
+    memcpy(rp_id, host, n);
+    rp_id[n] = 0;
     return true;
 }
 
