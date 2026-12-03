@@ -18,6 +18,8 @@
 //                                private_email, grant, created_at, updated_at;
 //                                gsi1 USERIDENT#<user>/<idp>#<sub>
 //   ONCE#<key>         ONCE      key; TTL the claim's end (a claim past it is taken over)
+//   ACCOUNT#ONE        ONE       user_id: the account of a store that serves one person (cb_store
+//                                one_account), written absent by the account's creation (rows_auth.c)
 //   OAUTHCLIENT#<id>   CLIENT    client_id, secret_hash, name, redirect_uris (a list), application_type,
 //                                auth_method, refresh_token, scope, created_at; TTL its retention (a
 //                                client in use is touched)

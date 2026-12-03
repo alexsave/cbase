@@ -51,6 +51,9 @@
 //   OAUTHCLIENT#<id>   CLIENT             a registered client (TTL its retention, moved on while it is used)
 //   OAUTHCODE#<hash>   CODE               an authorization code by its SHA-256 (TTL its retention: valid_until and ten minutes)
 //   OAUTHGRANT#<sess>  GRANT              the client, resource and scope of an OAuth session (TTL the session's end)
+//   ACCOUNT#ONE        ONE                the account of a product that serves one person (cb_app one_account):
+//                                         written absent in the account's creation transaction, so a second
+//                                         creation's transaction is refused (store/rows_auth.c)
 //   and a product's own families after these (store.h cb_store_app families and key_templates),
 //   its rows written over the item layer (items.h).
 //

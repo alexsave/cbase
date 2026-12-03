@@ -23,6 +23,8 @@
 #define CB_E_WOULD_BLOCK (-13) // on the loop thread, the next step would wait (a lock, the store):
                                // nothing was done, and the caller runs it again on the pool
 #define CB_E_NULL     (-14)   // a value present and explicitly null (mcp/mcp.h's getters)
+#define CB_E_CLOSED   (-15)   // the store makes no other account: the product serves one person
+                              // (cb_app one_account) and its account exists (store.h user_create)
 
 // A short constant name for logs ("CB_E_NOT_FOUND"), never NULL.
 const char *cb_strerror(int code);
