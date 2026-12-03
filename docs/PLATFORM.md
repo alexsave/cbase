@@ -350,6 +350,7 @@ When the app declares tools, the platform registers POST and GET at `CBASE_OAUTH
 Every request is held, in this order:
 
 1. An `Origin` header listed neither in `cors_origins` nor in `CBASE_ALLOWED_ORIGINS` is answered 403 (the router's own list check, the one a WebSocket upgrade meets); a listed one also gets the router's CORS headers.
+   An allowed origin of `*` (in `cors_origins` or `CBASE_ALLOWED_ORIGINS`) lists every origin, so the check, which is the transport's protection against DNS rebinding, never refuses.
 2. `cb_oauth_require(ctx, req, res, "mcp", &who)`: a 401 or 403 from it starts a client's sign-in.
 3. An `MCP-Protocol-Version` header, when there is one, must be `2025-11-25`, `2025-06-18` or `2025-03-26`, or the answer is 400.
 4. A body over `mcp_max_body` is 413, from the head, before it is read.

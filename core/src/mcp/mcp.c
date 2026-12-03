@@ -181,6 +181,8 @@ static bool valid_value(cb_mcp_val v, const cb_mcp_param *p, const char *path, r
     }
     if (k == CB_MCP_STRING) {
         size_t len;
+        // Distinct from cb_mcp_str's own NUL refusal (CB_E_INVALID to a getter, so -32603 from the tool's
+        // function): this one is the client's argument, answered -32602 before any function runs. Both stay.
         if (cb_js_mcp_str_len(v, &len) != CB_OK) return refuse(r, path, "holds a NUL character");
         if (p->max_len > 0 && len > (size_t)p->max_len) {
             char what[64];
