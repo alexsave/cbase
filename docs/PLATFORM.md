@@ -458,6 +458,31 @@ Boot refuses a table with a message that names the entry when:
 
 No setting overrides an app's numbers: they are the product's own.
 `core/test/unit_app_limits.c` holds the tests: the buckets on a test clock, the boot refusals, and an in-process route answering 429.
+### 2.15 Local backups
+
+The local provider keeps its SQLite database in one backup place (`providers/local/src/store/backup.h`): restored at start when the database file is missing, copied every `CBASE_BACKUP_INTERVAL_S` seconds when it changed.
+The place is a bucket (`CBASE_BACKUP_BUCKET`) or a local directory (`CBASE_BACKUP_DIR`), never both; the directory is a `cb_blob` backend (`blob_dir.h`) whose put writes a temporary file, fsyncs it, renames it and fsyncs the directory.
+RUNBOOK.md's backup section is the operator's view of these settings.
+
+| setting | default | range | meaning |
+| --- | --- | --- | --- |
+| `CBASE_BACKUP_BUCKET`, `CBASE_BACKUP_REGION` | region `us-east-1` | | the bucket place |
+| `CBASE_BACKUP_DIR` | | an existing directory owned by the serving user, not group or world writable, not the database's directory | the directory place |
+| `CBASE_BACKUP_KEY` | `cbase/latest.sqlite` | a relative key without `.` or `..` segments | the object (a path under the directory) |
+| `CBASE_BACKUP_INTERVAL_S` | 60 | 1 to 86400 | the tick |
+| `CBASE_BACKUP_KEEP_DAYS` | 14 | 1 to 3650 | UTC days of dailies kept under `<key>.daily/<YYYY-MM-DD>` |
+| `CBASE_BACKUP_HOOK` | | an absolute path to an executable | run after each daily copy with its path (directory) or key (bucket) |
+| `CBASE_BACKUP_HOOK_TIMEOUT_S` | 600 | 1 to 86400 | the hook is killed after this |
+| `CBASE_BACKUP_PING_URL` | | an `https://` URL | POSTed after a daily copy (and its hook) succeeded, `<url>/fail` after a failure |
+
+Every number is read with `lib/num_parse.h`.
+A value out of range, a hook that is not an executable by an absolute path, or a URL that is not `https://` refuses the start.
+The day is the UTC day, from `tz_civil_from_days` on the wall clock (`lib/tz` is linked into a local build with no zones of its own).
+The first successful backup of a day also puts the daily; the oldest dailies are deleted through the blob's `del` (a place without one keeps them, said once in the log).
+The hook runs on the backup job thread through `posix_spawn` (an argv, in its own process group, killed whole on timeout) with serve's environment minus the `CBASE_*` variables ending in `_SECRET`, `_KEY`, `_TOKEN` or `_PASSWORD`.
+Its exit status and the last lines of its stderr are logged; a failing hook is a failed off-site step, not a failed backup.
+The status is `cb_backup_get_status`: the times of the last good backup, the last daily and the last failure with its reason, and the counts; each backup also logs it as one INFO line.
+The platform's metrics rows (`core/src/metrics.h`) stay four: they are read from `ctx->stats`, which the local provider's backup does not feed, so the backup's status is the log line and the getter until the console shows it.
 
 ## Appendix: how cbase came to be
 
