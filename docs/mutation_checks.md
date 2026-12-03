@@ -2648,3 +2648,10 @@ tools/ci_apt.sh; the test is tools/ci_apt_test.sh (a stub apt-get whose first up
 - The repro: the hpack fuzz-smoke job of run 47229958464 and #96's mcp job both sat in `apt-get update` after "Get:5 https://archive.ubuntu.com/ubuntu noble-security InRelease" until the 20 minute job limit.
 - `timeout -k 10 "$update_s"` removed from the update -> red at `a stalled attempt held ci_apt.sh for 71 s (the bound is 2 s)` and `update ran 1 times, not 2`.
 - Restored -> `ok   ci_apt_test` in 2 s.
+## The Mac app's fd ceiling is cbase.service's, the soft limit serve's own (2026-12-03: mac-app-fd-limit)
+
+providers/local/ops/mac_app.plist HardResourceLimits; the tests are in providers/local/ops/test/mac_app_test.sh.
+- The repro first: `cbase serve` under soft=hard=10240 (the old plist) logs `fd limit 10240 is below CBASE_MAX_CONNS+64`; under soft 256 and hard 65536 (the new plist) it logs nothing, because serve raises its own soft limit.
+- The plist hard limit back at 10240 -> red at `the plist's fd ceiling is cbase.service's LimitNOFILE`.
+- SoftResourceLimits 10240 put back -> red at `the plist leaves the soft fd limit to serve`.
+- cbase.service LimitNOFILE=10240 -> red at `the fd ceiling leaves room for the default CBASE_MAX_CONNS+64` (and the equality check).
