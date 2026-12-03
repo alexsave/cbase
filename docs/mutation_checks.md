@@ -2196,6 +2196,7 @@ All in providers/local/src/store/store_sqlite.c; the test is providers/local/tes
 - config.c: `.` and `..` segments accepted in the issuer's path -> `issuer_url_rule` `!cb_config_issuer_url_ok(BAD[i])` ("/a/./b", "/a/..").
 - config.c: an empty segment accepted in the issuer's path -> `issuer_url_rule` `!cb_config_issuer_url_ok(BAD[i])` ("/x/", "/a//b") and `oauth_server_boot_needs_https` `cb_boot == CB_E_INVALID` ("https://mcp.example.com/x/").
 - config.c: `%` and a blank accepted in the issuer's path -> `issuer_url_rule` `!cb_config_issuer_url_ok(BAD[i])` ("/a%2Fb", "/a b") and `oauth_server_boot_needs_https` `cb_boot == CB_E_INVALID` ("https://mcp.example.com/a b").
+
 ## The MCP module, core/src/mcp and its JSON in core_json.c (2026-12-03)
 
 Each mutant was applied by rewriting the file, the test rebuilt and run, and the file rewritten back and touched a second later.
