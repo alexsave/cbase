@@ -42,12 +42,26 @@ int cb_blob_dir_key_path(const char *root, const char *key, char *out, size_t ca
     return n > 0 && (size_t)n < cap ? CB_OK : CB_E_INVALID;
 }
 
-// The directories above `path` below `root`, owner only.
+// fsync of the directory that holds `path`: what is created or renamed in it is durable only once it is.
+static void sync_parent(const char *path) {
+    char d[ROOT_MAX + 300];
+    snprintf(d, sizeof d, "%s", path);
+    char *s = strrchr(d, '/');
+    if (!s) return;
+    *s = 0;
+    const int fd = open(d, O_RDONLY | O_DIRECTORY);
+    if (fd < 0) return;
+    (void)fsync(fd);
+    close(fd);
+}
+
+// The directories above `path` below `root`, owner only; each one made is fsynced into its parent.
 static int make_parents(const char *root, char *path) {
     for (char *s = path + strlen(root) + 1; (s = strchr(s, '/')); s++) {
         *s = 0;
         const int rc = mkdir(path, 0700);
         const int err = errno;
+        if (rc == 0) sync_parent(path);   // the new directory's entry, in the one above it
         *s = '/';
         if (rc != 0 && err != EEXIST) return CB_E_IO;
     }
@@ -75,18 +89,6 @@ static bool copy_fd(int in, int out) {
         if (r == 0) return true;
         if (!write_all(out, buf, (size_t)r)) return false;
     }
-}
-
-static void sync_parent(const char *path) {
-    char d[ROOT_MAX + 300];
-    snprintf(d, sizeof d, "%s", path);
-    char *s = strrchr(d, '/');
-    if (!s) return;
-    *s = 0;
-    const int fd = open(d, O_RDONLY | O_DIRECTORY);
-    if (fd < 0) return;
-    (void)fsync(fd);
-    close(fd);
 }
 
 static int dir_put(void *ud, const char *key, const char *src) {
@@ -151,8 +153,9 @@ int cb_blob_dir_open(const char *dir, const char *db_path, cb_blob *out) {
     }
     struct stat st;
     if (stat(dir, &st) != 0) {
-        CB_ERROR(MOD, "the backup directory %s cannot be read (%s): create it with: mkdir -m 700 %s", dir, strerror(errno), dir);
-        return errno == ENOENT ? CB_E_NOT_FOUND : CB_E_INVALID;
+        const int err = errno;   // the log's own calls may change it
+        CB_ERROR(MOD, "the backup directory %s cannot be read (%s): create it with: mkdir -m 700 %s", dir, strerror(err), dir);
+        return err == ENOENT ? CB_E_NOT_FOUND : CB_E_INVALID;
     }
     if (!S_ISDIR(st.st_mode)) {
         CB_ERROR(MOD, "the backup directory %s is not a directory", dir);
