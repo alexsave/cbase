@@ -2625,3 +2625,11 @@ The test rig runs a loop and a spawner on their own thread, as serve does.
 - backup.c: '#' allowed in the check-in URL -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
 - backup.c: control bytes below 0x1f allowed in the check-in URL -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
 - backup.c: only CR, LF, blank, DEL and '#' refused -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID` (tab, 0x01, 0x1f).
+
+## The pages' form-action names the redirect URI (2026-12-03: oauth-csp-form-action)
+
+core/src/oauth/oauth_pages.c cb_page_csp_for and cb_page_send_to, core/src/oauth/oauth_authorize.c render_login and render_consent; the tests are example/mcp_todo/test/oauth_browser.mjs (headless Chrome) and core/test/unit_oauth_flow.c.
+- The repro first: on main the browser test fails at `the browser never reached http://127.0.0.1:<port>/callback: Sending form data to 'http://127.0.0.1:<port>/authorize' violates the following Content Security Policy directive: "form-action 'self'"`.
+- cb_page_send_to sending CB_PAGE_CSP ('self' alone) -> the browser test red with the same line.
+- ';' and ',' taken as path bytes (not encoded) -> red at unit_oauth_flow.c `form_action_names_the_redirect_uri` `cb_buf_cstr(&b) == want`.
+- render_consent back on cb_page_send -> red at `check_page_headers` `has_header("Content-Security-Policy", forms ? CSP_TO : CSP)` in `the_whole_flow` and `pages_escape_and_carry_headers`.

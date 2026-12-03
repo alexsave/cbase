@@ -1,6 +1,10 @@
 // oauth_pages.c - the authorization endpoint's pages (oauth_pages.h).
 #include "oauth/oauth_pages.h"
 
+#include "oauth/redirect.h"
+
+#include <ctype.h>
+#include <stdio.h>
 #include <string.h>
 
 // ---- the one escape -------------------------------------------------------------------------
@@ -205,12 +209,66 @@ void cb_page_error(cb_buf *out, const char *heading, const char *text) {
 
 // ---- the answer -----------------------------------------------------------------------------
 
-void cb_page_send(cb_http_res *res, int status, const cb_buf *html) {
+// A path byte a CSP source takes as it is: RFC 3986's unreserved, sub-delims but ',' and ';', ':', '@', '/'.
+static bool csp_path_byte(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || strchr("-._~!$&'()*+=:@/", c) != NULL;
+}
+
+bool cb_page_csp_for(cb_buf *out, const char *redirect_uri) {
+    static const char HEX[] = "0123456789ABCDEF";
+    cb_redirect r;
+    cb_buf_puts(out, CB_PAGE_CSP_HEAD);
+    if (!redirect_uri || !cb_redirect_parse(redirect_uri, &r)) {
+        cb_buf_puts(out, CB_PAGE_CSP_TAIL);
+        return false;
+    }
+    // The host as parsed: a name or an address, IPv6 in its brackets; redirect.h refused anything else.
+    for (const char *h = r.host; *h; h++) {
+        unsigned char c = (unsigned char)*h;
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || strchr("-.[]:", c))) {
+            cb_buf_puts(out, CB_PAGE_CSP_TAIL);
+            return false;
+        }
+    }
+    cb_buf_putc(out, ' ');
+    cb_buf_puts(out, r.scheme);
+    cb_buf_puts(out, "://");
+    cb_buf_puts(out, r.host);
+    if (r.port > 0) {
+        char p[8];
+        snprintf(p, sizeof p, ":%d", r.port);
+        cb_buf_puts(out, p);
+    }
+    for (const char *p = r.path; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (csp_path_byte(c) || (c == '%' && isxdigit((unsigned char)p[1]) && isxdigit((unsigned char)p[2]))) {
+            cb_buf_putc(out, (char)c);
+        } else {
+            cb_buf_putc(out, '%');
+            cb_buf_putc(out, HEX[c >> 4]);
+            cb_buf_putc(out, HEX[c & 15]);
+        }
+    }
+    cb_buf_puts(out, CB_PAGE_CSP_TAIL);
+    return true;
+}
+
+static void send_with(cb_http_res *res, int status, const cb_buf *html, const char *csp) {
     cb_res_send(res, status, "text/html; charset=utf-8", html->p, html->len);
     cb_res_header(res, "Cache-Control", "no-store");
     cb_res_header(res, "Pragma", "no-cache");
-    cb_res_header(res, "Content-Security-Policy", CB_PAGE_CSP);
+    cb_res_header(res, "Content-Security-Policy", csp);
     cb_res_header(res, "X-Frame-Options", "DENY");
     cb_res_header(res, "Referrer-Policy", "no-referrer");
     cb_res_header(res, "X-Content-Type-Options", "nosniff");
+}
+
+void cb_page_send(cb_http_res *res, int status, const cb_buf *html) { send_with(res, status, html, CB_PAGE_CSP); }
+
+void cb_page_send_to(cb_http_res *res, int status, const cb_buf *html, const char *redirect_uri) {
+    cb_buf csp;
+    cb_buf_init(&csp);
+    cb_page_csp_for(&csp, redirect_uri);
+    send_with(res, status, html, csp.oom ? CB_PAGE_CSP : cb_buf_cstr(&csp));
+    cb_buf_free(&csp);
 }

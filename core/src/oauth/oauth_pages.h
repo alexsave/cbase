@@ -19,8 +19,20 @@
 
 #include <stdbool.h>
 
-// The Content-Security-Policy every page carries, exactly.
-#define CB_PAGE_CSP "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+// The Content-Security-Policy every page carries, exactly; a page whose form can end in the redirect to the
+// client (the login page, the consent page) adds that request's redirect URI to form-action
+// (cb_page_csp_for, cb_page_send_to): a browser holds form-action to the redirect after a form's POST too.
+#define CB_PAGE_CSP_HEAD "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
+#define CB_PAGE_CSP_TAIL "; frame-ancestors 'none'; base-uri 'none'"
+#define CB_PAGE_CSP CB_PAGE_CSP_HEAD CB_PAGE_CSP_TAIL
+
+// The policy into out for a page whose form may end in a redirect to `redirect_uri`, which must already be
+// the request's validated redirect URI: form-action 'self' and that URI as a CSP source (RFC 8252's
+// loopback port changes per request, so the exact URI, never a wildcard): its scheme, host, port and path,
+// the query left out (CSP matches none), every byte that is not an RFC 3986 path character
+// percent-encoded, and ';' and ',' (CSP's separators) with them. false, and CB_PAGE_CSP alone, when the
+// URI does not parse as a redirect URI (oauth/redirect.h): nothing unparsed reaches the header.
+bool cb_page_csp_for(cb_buf *out, const char *redirect_uri);
 
 // `s` appended to b with & < > " ' written as character references (NULL is empty).
 void cb_page_escape(cb_buf *b, const char *s);
@@ -50,5 +62,8 @@ void cb_page_error(cb_buf *out, const char *heading, const char *text);
 // Pragma no-cache, Content-Type text/html; charset=utf-8, the Content-Security-Policy, X-Frame-Options DENY,
 // Referrer-Policy no-referrer, X-Content-Type-Options nosniff.
 void cb_page_send(cb_http_res *res, int status, const cb_buf *html);
+// cb_page_send with the policy of cb_page_csp_for(redirect_uri): for a page whose form can end in the
+// redirect to the client.
+void cb_page_send_to(cb_http_res *res, int status, const cb_buf *html, const char *redirect_uri);
 
 #endif
