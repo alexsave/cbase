@@ -477,7 +477,7 @@ RUNBOOK.md's backup section is the operator's view of these settings.
 
 Every number is read with `lib/num_parse.h`.
 A value out of range, a hook that is not an executable by an absolute path, or a URL that is not `https://` refuses the start.
-The day is the UTC day, from `tz_civil_from_days` on the wall clock (`lib/tz` is linked into a local build with no zones of its own).
+The day is the UTC day, from `cb_civil_from_days` (`core/src/util/clock.h`) on the wall clock.
 The first successful backup of a day also puts the daily; the oldest dailies are deleted through the blob's `del` (a place without one keeps them, said once in the log).
 The hook runs on the backup job thread through the child supervisor (`core/src/spawn.h`: an argv, its own process group, SIGTERM then SIGKILL on timeout, every other descriptor closed) with serve's environment minus every name that starts with `CBASE_` and every name that ends with `_SECRET`, `_KEY`, `_TOKEN` or `_PASSWORD`.
 Its exit status and the last lines of its stderr are logged; a failing hook is a failed off-site step, not a failed backup.

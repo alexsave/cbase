@@ -2590,3 +2590,5 @@ The test rig runs a loop and a spawner on their own thread, as serve does.
 - backup_hook.c: _PASSWORD not withheld -> `the_withheld_names` `cb_hook_env_withheld("DB_PASSWORD")`, and `the_hook_gets_no_secrets_and_no_shell` `strstr(e, "DB_PASSWORD") == NULL && strstr(e, "db-password-value") == NULL`.
 - backup_hook.c: a suffix without its underscore (KEY for _KEY) -> `the_withheld_names` `!cb_hook_env_withheld("MONKEY")`.
 - backup_hook.c: the prefix without its underscore (CBASE for CBASE_) -> `the_withheld_names` `!cb_hook_env_withheld("CBASE")`.
+- core/src/util/clock.c: the day of the month off by one in cb_civil_from_days -> `three_days_keep_one_daily_each` `daily_exists("2026-12-01")`.
+- backup.c: the month off by one in the daily's name -> `three_days_keep_one_daily_each` `daily_exists("2026-12-01")`.
