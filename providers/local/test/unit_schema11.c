@@ -15,7 +15,7 @@
 static char g_db[512];
 
 static void wipe(void) {
-    const char *sfx[] = { "", "-wal", "-shm", ".pre-schema12", ".pre-schema12.tmp" };
+    const char *sfx[] = { "", "-wal", "-shm", ".pre-schema13", ".pre-schema13.tmp" };
     for (int i = 0; i < 5; i++) {
         char p[600];
         snprintf(p, sizeof p, "%s%s", g_db, sfx[i]);
@@ -99,7 +99,7 @@ static void a_schema_10_database_upgrades(void) {
 
     // A database whose version is newer than the binary's is refused, as before.
     T_EQ_INT(sqlite3_open(g_db, &raw), SQLITE_OK);
-    T_EQ_INT(sqlite3_exec(raw, "PRAGMA user_version = 13;", NULL, NULL, NULL), SQLITE_OK);
+    T_EQ_INT(sqlite3_exec(raw, "PRAGMA user_version = 14;", NULL, NULL, NULL), SQLITE_OK);
     sqlite3_close(raw);
     T_CHECK(cb_store_open_sqlite(g_db, &s) != CB_OK);
     wipe();
