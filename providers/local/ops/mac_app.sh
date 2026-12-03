@@ -135,7 +135,11 @@ put_file() {
 fill() {
     sed -e "s|__NAME__|$NAME|g" -e "s|__USER__|$APP_USER|g" -e "s|__GROUP__|$APP_GROUP|g" \
         -e "s|__PREFIX__|$PREFIX|g" -e "s|__PORT__|$PORT|g" -e "s|__HOST__|$HOST|g" \
-        -e "s|__JWT_SECRET__|${SECRET:-}|g" "$HERE/$1" > "$STAGE/filled"
+        "$HERE/$1" > "$STAGE/filled"
+    # The secret goes in with bash's own substitution, never on a command line that ps would show.
+    local t
+    t="$(cat "$STAGE/filled")"
+    printf '%s\n' "${t//__JWT_SECRET__/${SECRET:-}}" > "$STAGE/filled"
     if grep -q '__[A-Z][A-Z_]*__' "$STAGE/filled"; then
         die "$1 has a placeholder fill does not know: $(grep -o '__[A-Z][A-Z_]*__' "$STAGE/filled" | head -1)"
     fi
