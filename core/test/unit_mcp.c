@@ -13,6 +13,7 @@
 #include "cbase/provider.h"
 
 #include "auth/auth.h"
+#include "boot.h"
 #include "core_json.h"
 #include "handler.h"
 #include "lib_auth_fakestore.h"
@@ -636,10 +637,11 @@ static const cb_mcp_param PAINT[] = {
     { .name = "ratio", .kinds = CB_MCP_NUMBER },
     { .name = "shade", .kinds = CB_MCP_STRING | CB_MCP_NULL, .enum_values = SHADES },
     { .name = "bag", .kinds = CB_MCP_OBJECT | CB_MCP_ARRAY | CB_MCP_BOOLEAN },
+    { .name = "loose", .kinds = CB_MCP_OBJECT, .props = LOOSE, .n_props = 1 },
 };
 
 static void input_schema_byte_for_byte(void) {
-    cb_mcp_tool t = { .name = "paint", .params = PAINT, .n_params = 7, .fn = t_other };
+    cb_mcp_tool t = { .name = "paint", .params = PAINT, .n_params = 8, .fn = t_other };
     cb_buf b;
     cb_buf_init(&b);
     T_EQ_INT(cb_js_mcp_input_schema(&b, &t), CB_OK);
@@ -653,7 +655,8 @@ static void input_schema_byte_for_byte(void) {
              "\"required\":[\"depth\"],\"additionalProperties\":false},"
              "\"ratio\":{\"type\":\"number\"},"
              "\"shade\":{\"type\":[\"string\",\"null\"],\"enum\":[\"light\",\"dark\",null]},"
-             "\"bag\":{\"type\":[\"boolean\",\"object\",\"array\"]}},"
+             "\"bag\":{\"type\":[\"boolean\",\"object\",\"array\"]},"
+             "\"loose\":{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\"}}}},"
              "\"required\":[\"colour\",\"opts\"]}");
     cb_buf_reset(&b);
     cb_mcp_tool none = { .name = "none", .fn = t_other };
@@ -843,6 +846,12 @@ static void structured_content(void) {
     cb_mcp_ki64(r, "a", 1);
     cb_mcp_end(r);
     cb_mcp_ki64(r, "b", 2);   // after the top object closed
+    T_EQ_INT(cb_js_mcp_call_result(&b, id, r), CB_E_INVALID);
+    cb_js_mcp_result_free(r);
+    r = cb_js_mcp_result_new();
+    cb_mcp_ki64(r, "a", 1);
+    cb_mcp_end(r);
+    cb_mcp_ki64(r, NULL, 2);   // a second top-level value
     T_EQ_INT(cb_js_mcp_call_result(&b, id, r), CB_E_INVALID);
     cb_js_mcp_result_free(r);
     r = cb_js_mcp_result_new();
@@ -1133,6 +1142,33 @@ static void boot_refuses_a_malformed_table(void) {
     T_CHECK(err_has("nests deeper than 16"));
 }
 
+// cb_boot runs the check, before anything is opened; and CB_E_NULL has its name.
+static void boot_runs_the_check(void) {
+    app_init();
+    g_app.oauth_server = false;
+    cb_provider prov;
+    memset(&prov, 0, sizeof prov);
+    prov.name = "test";
+    prov.mode = "test";
+    prov.flags = CB_PROV_TEST_CLOCK;
+    prov.store = "sqlite";
+    cb_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.clock_speedup = 1;
+    cb_ctx ctx;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.cfg = &cfg;
+    ctx.prov = &prov;
+    ctx.app = &g_app;
+    char err[512] = "";
+    T_EQ_INT(cb_boot(&ctx, err, sizeof err), CB_E_INVALID);
+    T_CHECK(strstr(err, "the app unit-mcp declares MCP tools (cb_app.mcp_tools)") != NULL);
+    T_CHECK(ctx.store == NULL && ctx.auth == NULL && ctx.router == NULL);
+    cb_unboot(&ctx);
+    T_EQ_STR(cb_strerror(CB_E_NULL), "CB_E_NULL");
+    T_EQ_INT(CB_E_NULL, -14);
+}
+
 int main(void) {
     cb_log_init(CB_LOG_INFO, 512);
     T_RUN(getters_say_absent_null_or_another_kind);
@@ -1152,6 +1188,7 @@ int main(void) {
     T_RUN(the_body_cap_is_the_routes);
     T_RUN(the_route_follows_the_config);
     T_RUN(boot_refuses_a_malformed_table);
+    T_RUN(boot_runs_the_check);
     free(g_a.body);
     return T_DONE();
 }
