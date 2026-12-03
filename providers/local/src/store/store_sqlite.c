@@ -204,12 +204,18 @@ typedef struct cb_sql sq;
 
 #define Q(s) ((sq *)(s)->impl)
 
-// SQLite's answer as a store code. A unique or primary key is a conflict, a
-// foreign key names a row that is not there; anything else is logged.
+// SQLite's answer as a store code. A unique or primary key is a conflict, and so is a foreign key
+// (a write that names a missing parent, or removes a parent that children still need): the row the
+// write would leave contradicts the others, as a duplicate does. The foreign key is logged, because
+// the caller sees only the family and a product's schema bug is not found by that. Anything else
+// is logged and CB_E_DB.
 static int fail(sq *q, const char *what, int rc) {
     int ext = sqlite3_extended_errcode(q->db);
     if (ext == SQLITE_CONSTRAINT_UNIQUE || ext == SQLITE_CONSTRAINT_PRIMARYKEY) return CB_E_CONFLICT;
-    if (ext == SQLITE_CONSTRAINT_FOREIGNKEY) return CB_E_NOT_FOUND;
+    if (ext == SQLITE_CONSTRAINT_FOREIGNKEY) {
+        CB_ERROR(MOD, "%s: foreign key constraint failed: %s (%d)", what, sqlite3_errmsg(q->db), rc);
+        return CB_E_CONFLICT;
+    }
     if (rc == SQLITE_NOMEM || ext == SQLITE_NOMEM) return CB_E_NOMEM;
     CB_ERROR(MOD, "%s: %s (%d)", what, sqlite3_errmsg(q->db), rc);
     return CB_E_DB;
@@ -762,6 +768,53 @@ static int migrations_run(sq *q, const cb_store_app *app, int64_t stored) {
     return exec(q, v);
 }
 
+// Foreign key enforcement on or off for the connection (outside a transaction), read back: the
+// answer a SQLite built without foreign keys gives to ON is 0, and that is refused.
+static int fk_enforce(sq *q, bool on) {
+    int64_t v = -1;
+    if (exec(q, on ? "PRAGMA foreign_keys = ON" : "PRAGMA foreign_keys = OFF") != CB_OK ||
+        pragma_int(q->db, "PRAGMA foreign_keys", &v) != CB_OK || v != (on ? 1 : 0)) {
+        CB_ERROR(MOD, "this SQLite does not enforce foreign keys (PRAGMA foreign_keys did not answer %d): refusing to open", on ? 1 : 0);
+        return CB_E_DB;
+    }
+    return CB_OK;
+}
+
+// Every row that breaks a reference its table declares, in the open's transaction: the open is
+// refused naming the first FK_NAMED of them and the total. A database that contradicts its own schema
+// (written while a connection did not enforce, or by a migration that left it so) is a bug to
+// surface, not to serve. `who` leads the message.
+#define FK_NAMED 5
+static int foreign_key_check(sq *q, const char *who) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(q->db, "PRAGMA foreign_key_check", -1, &st, NULL) != SQLITE_OK) return fail(q, "foreign_key_check", 0);
+    char list[FK_NAMED * 160];
+    size_t len = 0;
+    long total = 0;
+    int r;
+    list[0] = 0;
+    while ((r = sqlite3_step(st)) == SQLITE_ROW) {
+        if (total++ < FK_NAMED && len < sizeof list) {
+            const char *t = (const char *)sqlite3_column_text(st, 0);
+            const char *p = (const char *)sqlite3_column_text(st, 2);
+            char rowid[32] = "?";   // a WITHOUT ROWID table has none
+            if (sqlite3_column_type(st, 1) != SQLITE_NULL) snprintf(rowid, sizeof rowid, "%lld", (long long)sqlite3_column_int64(st, 1));
+            const int n = snprintf(list + len, sizeof list - len, "%s%.60s rowid %s -> %.60s", len ? "; " : "", t ? t : "?", rowid,
+                                   p ? p : "?");
+            if (n > 0) len = len + (size_t)n < sizeof list ? len + (size_t)n : sizeof list - 1;
+        }
+    }
+    if (r != SQLITE_DONE) {
+        sqlite3_finalize(st);
+        return fail(q, "foreign_key_check", r);
+    }
+    sqlite3_finalize(st);
+    if (total == 0) return CB_OK;
+    CB_ERROR(MOD, "%s: %ld row(s) break a declared reference, refusing to open (first %d: %s)", who, total,
+             total < FK_NAMED ? (int)total : FK_NAMED, list);
+    return CB_E_STATE;
+}
+
 // The schema (the platform's, then the product's), applied in one transaction, then the version stamp.
 // Steps for a future CB_SCHEMA_VERSION that are not idempotent go here, each guarded by the user_version
 // it upgrades from.
@@ -799,8 +852,22 @@ static int apply_schema(sq *q, const cb_store_app *app, const char *db_path) {
             if ((rc = copy_before_upgrade(q, dst, "app schema", stored, app->n_sql_migrations)) != CB_OK) return rc;
         }
     }
+    // The open's transaction runs with enforcement off, as SQLite's recipe for changing a table has it
+    // (the pragma is a no-op inside a transaction, so it goes first): a migration may rebuild a
+    // referenced table (create the new one, copy, drop the old, rename), which enforcement would
+    // answer by running the ON DELETE actions of the drop on the children, or by counting the drop's
+    // violations in a deferred check that the rename does not pay back. What enforcement judges is
+    // judged instead by foreign_key_check before the COMMIT, over the whole database.
+    if ((rc = fk_enforce(q, false)) != CB_OK) return rc;
     rc = begin(q);
-    if (rc != CB_OK) return rc;
+    if (rc != CB_OK) {
+        fk_enforce(q, true);
+        return rc;
+    }
+    // What the database already holds is judged before the migrations touch it, so that what is found
+    // after them is theirs.
+    const bool migrating = migrates && stored > 0 && stored < app->n_sql_migrations;
+    if (migrating && (rc = foreign_key_check(q, "foreign key check")) != CB_OK) goto out;
     // Schemas 1 to 5 had tables of the names 7 uses, in other shapes, which a CREATE ... IF NOT EXISTS
     // would keep: they go first, with what a development database had in them (SQLite held no production
     // data). Schema 6 had dropped them already; 7 drops its `items` table in the schema itself.
@@ -818,10 +885,18 @@ static int apply_schema(sq *q, const cb_store_app *app, const char *db_path) {
     char v[64];
     snprintf(v, sizeof v, "PRAGMA user_version = %d", CB_SCHEMA_VERSION);
     if ((rc = exec(q, v)) != CB_OK) goto out;
+    // The references are judged here, in the transaction, as the COMMIT would judge the deferred ones
+    // and with the rows named: a violation rolls the open back.
+    char who[96] = "foreign key check";
+    if (migrates && stored < app->n_sql_migrations)
+        snprintf(who, sizeof who, "app migrations %lld..%d: foreign key violation at commit", (long long)stored + 1,
+                 app->n_sql_migrations);
+    if ((rc = foreign_key_check(q, who)) != CB_OK) goto out;
     rc = commit(q);
 out:
     if (rc != CB_OK) rollback(q);
-    return rc;
+    const int back = fk_enforce(q, true);
+    return rc != CB_OK ? rc : back;
 }
 
 // SQLite seeds itself: the product's seed data, written at open into a
@@ -984,6 +1059,12 @@ int cb_store_open_sql_app(const char *path, const cb_store_app *app, cb_store **
     }
     sqlite3_extended_result_codes(q->db, 1);
     sqlite3_busy_timeout(q->db, 5000);
+    // The REFERENCES of a product's schema mean what they say: enforced from the first statement, and
+    // read back, so that a SQLite built without foreign keys does not ignore them silently.
+    if (fk_enforce(q, true) != CB_OK) {
+        sq_close(s);
+        return CB_E_DB;
+    }
     // journal_mode answers a row; exec ignores it. ":memory:" stays "memory".
     if ((rc = exec(q, "PRAGMA journal_mode = WAL")) != CB_OK || (rc = exec(q, "PRAGMA synchronous = NORMAL")) != CB_OK ||
         (rc = apply_schema(q, s->app, path)) != CB_OK || (rc = seed(s)) < 0 || (rc = prepare_all(q)) != CB_OK) {
