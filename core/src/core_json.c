@@ -9,6 +9,8 @@
 #include "util/json.h"
 
 #include <ctype.h>
+#include <math.h>
+#include <stdarg.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -712,4 +714,939 @@ cb_oauth_reg_err cb_js_oauth_register(const char *body, size_t n, cb_oauth_regis
     }
 #undef REFUSE
     return CB_OAUTH_REG_OK;
+}
+
+// =====================================================================================
+// The Model Context Protocol (core_json.h, mcp/mcp.h).
+
+static bool mcp_ws(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
+static bool mcp_hex4(const char *p, unsigned *out) {
+    unsigned v = 0;
+    for (int i = 0; i < 4; i++) {
+        char c = p[i];
+        int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (d < 0) return false;
+        v = v << 4 | (unsigned)d;
+    }
+    *out = v;
+    return true;
+}
+
+// The length of the one well-formed UTF-8 sequence at s[0..n) (Unicode's Table 3-7), or 0.
+static size_t mcp_utf8_seq(const unsigned char *s, size_t n) {
+    unsigned char c = s[0];
+    if (c < 0x80) return 1;
+    size_t k = (c >= 0xC2 && c <= 0xDF) ? 2 : (c >= 0xE0 && c <= 0xEF) ? 3 : (c >= 0xF0 && c <= 0xF4) ? 4 : 0;
+    if (k == 0 || k > n) return 0;
+    for (size_t j = 1; j < k; j++)
+        if ((s[j] & 0xC0) != 0x80) return 0;
+    unsigned char c1 = s[1];
+    if ((c == 0xE0 && c1 < 0xA0) || (c == 0xED && c1 > 0x9F) || (c == 0xF0 && c1 < 0x90) || (c == 0xF4 && c1 > 0x8F)) return 0;
+    return k;
+}
+
+static size_t mcp_utf8_put(unsigned cp, unsigned char u[4]) {
+    if (cp < 0x80) { u[0] = (unsigned char)cp; return 1; }
+    if (cp < 0x800) { u[0] = (unsigned char)(0xC0 | cp >> 6); u[1] = (unsigned char)(0x80 | (cp & 0x3F)); return 2; }
+    if (cp < 0x10000) {
+        u[0] = (unsigned char)(0xE0 | cp >> 12);
+        u[1] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
+        u[2] = (unsigned char)(0x80 | (cp & 0x3F));
+        return 3;
+    }
+    u[0] = (unsigned char)(0xF0 | cp >> 18);
+    u[1] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F));
+    u[2] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
+    u[3] = (unsigned char)(0x80 | (cp & 0x3F));
+    return 4;
+}
+
+// THE ONE STRING SCANNER, for the edge's grammar and the getters' decoding alike. s[0] is the opening
+// quote and s[0..n) the bytes there are. CB_OK when a whole string is there: `end` one past its
+// closing quote, `dec` its decoded length, `nul` whether it holds a \u0000. CB_E_INVALID for a raw
+// control byte, an unknown escape, a \u that is not four hex digits, a low surrogate first, a high one
+// not followed by a low one, a raw byte that is not well-formed UTF-8, or no closing quote. When out
+// is not NULL, the decoded bytes that fit in cap are written there (no NUL).
+typedef struct {
+    size_t end, dec;
+    bool   nul;
+} mcp_str_info;
+
+static int mcp_scan_str(const char *s, size_t n, char *out, size_t cap, mcp_str_info *info) {
+    size_t i = 1, d = 0;
+    bool nul = false;
+    if (n == 0 || s[0] != '"') return CB_E_INVALID;
+    for (;;) {
+        if (i >= n) return CB_E_INVALID;
+        unsigned char c = (unsigned char)s[i];
+        if (c == '"') break;
+        if (c < 0x20) return CB_E_INVALID;
+        unsigned char u[4];
+        size_t k;
+        if (c == '\\') {
+            if (i + 1 >= n) return CB_E_INVALID;
+            unsigned cp;
+            switch (s[i + 1]) {
+            case '"':  cp = '"'; break;
+            case '\\': cp = '\\'; break;
+            case '/':  cp = '/'; break;
+            case 'b':  cp = '\b'; break;
+            case 'f':  cp = '\f'; break;
+            case 'n':  cp = '\n'; break;
+            case 'r':  cp = '\r'; break;
+            case 't':  cp = '\t'; break;
+            case 'u':
+                if (i + 6 > n || !mcp_hex4(s + i + 2, &cp)) return CB_E_INVALID;
+                if (cp >= 0xDC00 && cp <= 0xDFFF) return CB_E_INVALID;   // a low surrogate with no high one before it
+                if (cp >= 0xD800 && cp <= 0xDBFF) {
+                    unsigned lo;
+                    if (i + 12 > n || s[i + 6] != '\\' || s[i + 7] != 'u' || !mcp_hex4(s + i + 8, &lo) || lo < 0xDC00 || lo > 0xDFFF)
+                        return CB_E_INVALID;
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                    i += 6;
+                }
+                i += 4;   // the hex digits; the escape's two bytes below
+                break;
+            default:
+                return CB_E_INVALID;
+            }
+            if (cp == 0) nul = true;
+            k = mcp_utf8_put(cp, u);
+            i += 2;
+            if (out)
+                for (size_t j = 0; j < k; j++)
+                    if (d + j < cap) out[d + j] = (char)u[j];
+            d += k;
+            continue;
+        }
+        k = mcp_utf8_seq((const unsigned char *)s + i, n - i);
+        if (k == 0) return CB_E_INVALID;
+        if (out)
+            for (size_t j = 0; j < k; j++)
+                if (d + j < cap) out[d + j] = s[i + j];
+        d += k;
+        i += k;
+    }
+    info->end = i + 1;
+    info->dec = d;
+    info->nul = nul;
+    return CB_OK;
+}
+
+// ---- the strict edge parse --------------------------------------------------------------------------
+
+typedef struct {
+    size_t off, len;   // an unescaped key, in the arena
+} mcp_key;
+
+typedef struct {
+    const char *p;
+    size_t      n, i;
+    cb_buf      arena;   // the unescaped keys of the objects open, one after another
+    cb_buf      keys;    // their mcp_key entries, a stack: each object's are contiguous at its top
+} mcp_strict;
+
+static _Thread_local const char *mcp_sort_base;
+
+static int mcp_key_cmp(const void *a, const void *b) {
+    const mcp_key *x = a, *y = b;
+    size_t m = x->len < y->len ? x->len : y->len;
+    int c = memcmp(mcp_sort_base + x->off, mcp_sort_base + y->off, m);
+    return c ? c : (x->len > y->len) - (x->len < y->len);
+}
+
+static void sk_ws(mcp_strict *s) {
+    while (s->i < s->n && mcp_ws(s->p[s->i])) s->i++;
+}
+
+static bool sk_digits(mcp_strict *s) {
+    size_t at = s->i;
+    while (s->i < s->n && s->p[s->i] >= '0' && s->p[s->i] <= '9') s->i++;
+    return s->i > at;
+}
+
+// RFC 8259's number: -? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?
+static int strict_number(mcp_strict *s) {
+    if (s->p[s->i] == '-') s->i++;
+    if (s->i >= s->n) return CB_E_INVALID;
+    if (s->p[s->i] == '0') s->i++;
+    else if (!sk_digits(s)) return CB_E_INVALID;
+    if (s->i < s->n && s->p[s->i] == '.') {
+        s->i++;
+        if (!sk_digits(s)) return CB_E_INVALID;
+    }
+    if (s->i < s->n && (s->p[s->i] == 'e' || s->p[s->i] == 'E')) {
+        s->i++;
+        if (s->i < s->n && (s->p[s->i] == '+' || s->p[s->i] == '-')) s->i++;
+        if (!sk_digits(s)) return CB_E_INVALID;
+    }
+    return CB_OK;
+}
+
+static int strict_lit(mcp_strict *s, const char *lit) {
+    size_t k = strlen(lit);
+    if (s->n - s->i < k || memcmp(s->p + s->i, lit, k) != 0) return CB_E_INVALID;
+    s->i += k;
+    return CB_OK;
+}
+
+static int strict_value(mcp_strict *s, int depth);
+
+static int strict_array(mcp_strict *s, int depth) {
+    if (depth > CB_MCP_DEPTH_MAX) return CB_E_INVALID;
+    s->i++;
+    sk_ws(s);
+    if (s->i < s->n && s->p[s->i] == ']') { s->i++; return CB_OK; }
+    for (;;) {
+        int rc = strict_value(s, depth);
+        if (rc != CB_OK) return rc;
+        sk_ws(s);
+        if (s->i >= s->n) return CB_E_INVALID;
+        char c = s->p[s->i++];
+        if (c == ']') return CB_OK;
+        if (c != ',') return CB_E_INVALID;
+    }
+}
+
+static int strict_object(mcp_strict *s, int depth) {
+    if (depth > CB_MCP_DEPTH_MAX) return CB_E_INVALID;
+    size_t amark = s->arena.len, kmark = s->keys.len;
+    int rc = CB_OK;
+    s->i++;
+    sk_ws(s);
+    if (s->i < s->n && s->p[s->i] == '}') { s->i++; return CB_OK; }
+    for (;;) {
+        sk_ws(s);
+        if (s->i >= s->n || s->p[s->i] != '"') { rc = CB_E_INVALID; break; }
+        // A key decodes to no more bytes than it takes, so the rest of the body is room enough; the
+        // arena never holds more than the keys before this point, so it stays within the body's size.
+        if (!cb_buf_reserve(&s->arena, s->n - s->i)) { rc = CB_E_NOMEM; break; }
+        mcp_str_info info;
+        if ((rc = mcp_scan_str(s->p + s->i, s->n - s->i, (char *)s->arena.p + s->arena.len, s->n - s->i, &info)) != CB_OK) break;
+        mcp_key k = { s->arena.len, info.dec };
+        s->arena.len += info.dec;
+        cb_buf_append(&s->keys, &k, sizeof k);
+        if (s->keys.oom) { rc = CB_E_NOMEM; break; }
+        s->i += info.end;
+        sk_ws(s);
+        if (s->i >= s->n || s->p[s->i] != ':') { rc = CB_E_INVALID; break; }
+        s->i++;
+        if ((rc = strict_value(s, depth)) != CB_OK) break;
+        sk_ws(s);
+        if (s->i >= s->n) { rc = CB_E_INVALID; break; }
+        char c = s->p[s->i++];
+        if (c == '}') break;
+        if (c != ',') { rc = CB_E_INVALID; break; }
+    }
+    if (rc == CB_OK) {
+        // A key twice: sort this object's keys and compare neighbours, O(k log k).
+        mcp_key *ks = (mcp_key *)(void *)(s->keys.p + kmark);
+        size_t nk = (s->keys.len - kmark) / sizeof(mcp_key);
+        if (nk > 1) {
+            mcp_sort_base = (const char *)s->arena.p;
+            qsort(ks, nk, sizeof *ks, mcp_key_cmp);
+            for (size_t j = 1; j < nk && rc == CB_OK; j++)
+                if (mcp_key_cmp(&ks[j - 1], &ks[j]) == 0) rc = CB_E_INVALID;
+        }
+    }
+    s->arena.len = amark;
+    s->keys.len = kmark;
+    return rc;
+}
+
+// A value at s->i, inside `depth` containers.
+static int strict_value(mcp_strict *s, int depth) {
+    sk_ws(s);
+    if (s->i >= s->n) return CB_E_INVALID;
+    char c = s->p[s->i];
+    if (c == '{') return strict_object(s, depth + 1);
+    if (c == '[') return strict_array(s, depth + 1);
+    if (c == '"') {
+        mcp_str_info info;
+        int rc = mcp_scan_str(s->p + s->i, s->n - s->i, NULL, 0, &info);
+        if (rc == CB_OK) s->i += info.end;
+        return rc;
+    }
+    if (c == 't') return strict_lit(s, "true");
+    if (c == 'f') return strict_lit(s, "false");
+    if (c == 'n') return strict_lit(s, "null");
+    if (c == '-' || (c >= '0' && c <= '9')) return strict_number(s);
+    return CB_E_INVALID;
+}
+
+int cb_js_mcp_strict(const char *p, size_t n) {
+    if (!p) return CB_E_INVALID;
+    mcp_strict s = { .p = p, .n = n };
+    cb_buf_init(&s.arena);
+    cb_buf_init(&s.keys);
+    int rc = strict_value(&s, 0);
+    if (rc == CB_OK) {
+        sk_ws(&s);
+        if (s.i != s.n) rc = CB_E_INVALID;   // something after the value
+    }
+    cb_buf_free(&s.arena);
+    cb_buf_free(&s.keys);
+    return rc;
+}
+
+// ---- walking a value the edge has passed --------------------------------------------------------------
+
+// The bytes of the value at p[0..n): a string to its closing quote, a container to its close, a
+// scalar to the next delimiter. Never past n, whatever the bytes are.
+static size_t mcp_skip(const char *p, size_t n) {
+    if (n == 0) return 0;
+    if (p[0] == '"') {
+        size_t i = 1;
+        while (i < n && p[i] != '"') i += p[i] == '\\' ? 2 : 1;
+        return i < n ? i + 1 : n;
+    }
+    if (p[0] == '{' || p[0] == '[') {
+        int depth = 0;
+        for (size_t i = 0; i < n;) {
+            char c = p[i];
+            if (c == '"') { i += mcp_skip(p + i, n - i); continue; }
+            if (c == '{' || c == '[') depth++;
+            else if ((c == '}' || c == ']') && --depth == 0) return i + 1;
+            i++;
+        }
+        return n;
+    }
+    size_t i = 0;
+    while (i < n && !mcp_ws(p[i]) && p[i] != ',' && p[i] != ']' && p[i] != '}' && p[i] != ':') i++;
+    return i;
+}
+
+// An object's members in order: mcp_member answers the next key's token (quotes included) and value.
+typedef struct {
+    const char *p;
+    size_t      n, i;
+} mcp_members;
+
+static mcp_members mcp_members_of(cb_mcp_val obj) {
+    mcp_members m = { obj.p, obj.n, 1 };
+    if (obj.n == 0 || obj.p[0] != '{') m.n = 0;
+    return m;
+}
+
+static bool mcp_member(mcp_members *m, cb_span *key, cb_mcp_val *val) {
+    while (m->i < m->n && (mcp_ws(m->p[m->i]) || m->p[m->i] == ',')) m->i++;
+    if (m->i >= m->n || m->p[m->i] != '"') return false;
+    size_t kl = mcp_skip(m->p + m->i, m->n - m->i);
+    *key = cb_span_of(m->p + m->i, kl);
+    m->i += kl;
+    while (m->i < m->n && mcp_ws(m->p[m->i])) m->i++;
+    if (m->i >= m->n || m->p[m->i] != ':') return false;
+    m->i++;
+    while (m->i < m->n && mcp_ws(m->p[m->i])) m->i++;
+    size_t vl = mcp_skip(m->p + m->i, m->n - m->i);
+    if (vl == 0) return false;
+    val->p = m->p + m->i;
+    val->n = vl;
+    m->i += vl;
+    return true;
+}
+
+// Is the key token `tok` the name key[0..klen), unescaped?
+static bool mcp_key_is(cb_span tok, const char *key, size_t klen) {
+    if (tok.n < 2) return false;
+    if (!memchr(tok.p, '\\', tok.n)) return tok.n - 2 == klen && memcmp(tok.p + 1, key, klen) == 0;
+    char stack[256];
+    char *buf = klen <= sizeof stack ? stack : malloc(klen);
+    if (!buf) return false;
+    mcp_str_info info;
+    bool eq = mcp_scan_str(tok.p, tok.n, buf, klen, &info) == CB_OK && info.dec == klen && memcmp(buf, key, klen) == 0;
+    if (buf != stack) free(buf);
+    return eq;
+}
+
+cb_mcp_val cb_mcp_get(cb_mcp_val obj, const char *key) {
+    cb_mcp_val none = { NULL, 0 };
+    if (!key) return none;
+    size_t klen = strlen(key);
+    mcp_members m = mcp_members_of(obj);
+    cb_span k;
+    cb_mcp_val v;
+    while (mcp_member(&m, &k, &v))
+        if (mcp_key_is(k, key, klen)) return v;
+    return none;
+}
+
+static bool mcp_integral(cb_mcp_val v, int64_t *out) {
+    for (size_t i = 0; i < v.n; i++)
+        if (v.p[i] == '.' || v.p[i] == 'e' || v.p[i] == 'E') return false;
+    return num_parse_i64(v.p, v.n, INT64_MIN, INT64_MAX, out);
+}
+
+unsigned cb_mcp_kind_of(cb_mcp_val v) {
+    if (v.n == 0 || !v.p) return 0;
+    char c = v.p[0];
+    if (c == '"') return CB_MCP_STRING;
+    if (c == '{') return CB_MCP_OBJECT;
+    if (c == '[') return CB_MCP_ARRAY;
+    if (c == 't' || c == 'f') return CB_MCP_BOOLEAN;
+    if (c == 'n') return CB_MCP_NULL;
+    if (c == '-' || (c >= '0' && c <= '9')) {
+        int64_t x;
+        return mcp_integral(v, &x) ? CB_MCP_INTEGER : CB_MCP_NUMBER;
+    }
+    return 0;
+}
+
+// The getters' answer for a value that is not of the kind asked for.
+static int mcp_not(cb_mcp_val v) {
+    unsigned k = cb_mcp_kind_of(v);
+    return k == 0 ? CB_E_NOT_FOUND : k == CB_MCP_NULL ? CB_E_NULL : CB_E_INVALID;
+}
+
+int cb_mcp_str(cb_mcp_val v, char *out, size_t cap, size_t *len) {
+    if (cb_mcp_kind_of(v) != CB_MCP_STRING) return mcp_not(v);
+    mcp_str_info info;
+    if (mcp_scan_str(v.p, v.n, NULL, 0, &info) != CB_OK || info.nul) return CB_E_INVALID;
+    if (cap == 0 || info.dec > cap - 1) {
+        if (cap > 0) out[0] = 0;
+        return CB_E_FULL;
+    }
+    mcp_scan_str(v.p, v.n, out, cap - 1, &info);
+    out[info.dec] = 0;
+    if (len) *len = info.dec;
+    return CB_OK;
+}
+
+int cb_js_mcp_str_len(cb_mcp_val v, size_t *len) {
+    mcp_str_info info;
+    if (cb_mcp_kind_of(v) != CB_MCP_STRING || mcp_scan_str(v.p, v.n, NULL, 0, &info) != CB_OK || info.nul) return CB_E_INVALID;
+    *len = info.dec;
+    return CB_OK;
+}
+
+int cb_mcp_i64(cb_mcp_val v, int64_t *out) {
+    unsigned k = cb_mcp_kind_of(v);
+    if (k == CB_MCP_NUMBER) return CB_E_INVALID;
+    if (k != CB_MCP_INTEGER) return mcp_not(v);
+    return mcp_integral(v, out) ? CB_OK : CB_E_INVALID;
+}
+
+int cb_mcp_f64(cb_mcp_val v, double *out) {
+    unsigned k = cb_mcp_kind_of(v);
+    if (k != CB_MCP_INTEGER && k != CB_MCP_NUMBER) return mcp_not(v);
+    char stack[64];
+    char *t = v.n < sizeof stack ? stack : malloc(v.n + 1);
+    if (!t) return CB_E_NOMEM;
+    memcpy(t, v.p, v.n);
+    t[v.n] = 0;
+    char *end = NULL;
+    double d = strtod(t, &end);
+    bool whole = end == t + v.n;
+    if (t != stack) free(t);
+    if (!whole || isinf(d) || isnan(d)) return CB_E_INVALID;   // past the double range
+    *out = d;
+    return CB_OK;
+}
+
+int cb_mcp_bool(cb_mcp_val v, bool *out) {
+    if (cb_mcp_kind_of(v) != CB_MCP_BOOLEAN) return mcp_not(v);
+    *out = v.p[0] == 't';
+    return CB_OK;
+}
+
+cb_mcp_iter cb_mcp_iter_of(cb_mcp_val arr) {
+    cb_mcp_iter it = { NULL, NULL, CB_OK };
+    if (cb_mcp_kind_of(arr) != CB_MCP_ARRAY) {
+        it.err = mcp_not(arr);
+        return it;
+    }
+    it.p = arr.p + 1;
+    it.end = arr.p + arr.n - 1;   // the closing bracket
+    return it;
+}
+
+bool cb_mcp_next(cb_mcp_iter *it, cb_mcp_val *el) {
+    if (!it->p) return false;
+    while (it->p < it->end && (mcp_ws(*it->p) || *it->p == ',')) it->p++;
+    if (it->p >= it->end) return false;
+    size_t n = mcp_skip(it->p, (size_t)(it->end - it->p));
+    if (n == 0) return false;
+    el->p = it->p;
+    el->n = n;
+    it->p += n;
+    return true;
+}
+
+int cb_mcp_len(cb_mcp_val arr) {
+    cb_mcp_iter it = cb_mcp_iter_of(arr);
+    if (it.err != CB_OK) return it.err;
+    int n = 0;
+    cb_mcp_val el;
+    while (cb_mcp_next(&it, &el)) n++;
+    return n;
+}
+
+int cb_mcp_arg_str(cb_mcp_val args, const char *key, char *out, size_t cap, size_t *len) {
+    return cb_mcp_str(cb_mcp_get(args, key), out, cap, len);
+}
+int cb_mcp_arg_i64(cb_mcp_val args, const char *key, int64_t *out) { return cb_mcp_i64(cb_mcp_get(args, key), out); }
+int cb_mcp_arg_f64(cb_mcp_val args, const char *key, double *out) { return cb_mcp_f64(cb_mcp_get(args, key), out); }
+int cb_mcp_arg_bool(cb_mcp_val args, const char *key, bool *out) { return cb_mcp_bool(cb_mcp_get(args, key), out); }
+
+bool cb_js_mcp_first_unknown(cb_mcp_val obj, const cb_mcp_param *props, int n_props, char *name, size_t cap) {
+    mcp_members m = mcp_members_of(obj);
+    cb_span k;
+    cb_mcp_val v;
+    while (mcp_member(&m, &k, &v)) {
+        bool known = false;
+        for (int i = 0; !known && i < n_props; i++) known = props[i].name && mcp_key_is(k, props[i].name, strlen(props[i].name));
+        if (known) continue;
+        if (cap == 0) return true;
+        mcp_str_info info;
+        if (mcp_scan_str(k.p, k.n, name, cap - 1, &info) != CB_OK) info.dec = 0;
+        size_t len = info.dec < cap - 1 ? info.dec : cap - 1;
+        // Cut at a whole UTF-8 sequence, and at a NUL.
+        size_t ok = 0;
+        while (ok < len) {
+            size_t q = mcp_utf8_seq((const unsigned char *)name + ok, len - ok);
+            if (q == 0 || name[ok] == 0) break;
+            ok += q;
+        }
+        name[ok] = 0;
+        return true;
+    }
+    return false;
+}
+
+// ---- the parse of one message ---------------------------------------------------------------------------
+
+int cb_js_mcp_parse(const char *body, size_t n, cb_js_mcp_msg *out) {
+    memset(out, 0, sizeof *out);
+    int rc = cb_js_mcp_strict(body, n);
+    if (rc == CB_E_NOMEM) return rc;
+    if (rc != CB_OK) {
+        out->kind = CB_JS_MCP_BAD_JSON;
+        return CB_OK;
+    }
+    out->kind = CB_JS_MCP_BAD_RPC;
+    size_t s = 0;
+    while (s < n && mcp_ws(body[s])) s++;
+    cb_mcp_val root = { body + s, mcp_skip(body + s, n - s) };
+    if (cb_mcp_kind_of(root) != CB_MCP_OBJECT) return CB_OK;   // a batch, or a scalar
+    char ver[8];
+    if (cb_mcp_arg_str(root, "jsonrpc", ver, sizeof ver, NULL) != CB_OK || strcmp(ver, "2.0") != 0) return CB_OK;
+    cb_mcp_val id = cb_mcp_get(root, "id");
+    unsigned ik = cb_mcp_kind_of(id);
+    if (ik && !(ik & (CB_MCP_STRING | CB_MCP_INTEGER | CB_MCP_NUMBER))) return CB_OK;
+    cb_mcp_val method = cb_mcp_get(root, "method");
+    if (method.n) {
+        if (cb_mcp_kind_of(method) != CB_MCP_STRING) return CB_OK;
+        if (cb_mcp_str(method, out->method, sizeof out->method, NULL) != CB_OK) out->method[0] = 0;
+        out->id = cb_span_of(id.p, id.n);
+        out->params = cb_mcp_get(root, "params");
+        out->kind = ik ? CB_JS_MCP_REQUEST : CB_JS_MCP_NOTIFICATION;
+        return CB_OK;
+    }
+    if (cb_mcp_get(root, "result").n || cb_mcp_get(root, "error").n) {
+        out->id = cb_span_of(id.p, id.n);
+        out->kind = CB_JS_MCP_RESPONSE;
+    }
+    return CB_OK;
+}
+
+// ---- a tool's result ----------------------------------------------------------------------------------
+
+struct cb_mcp_result {
+    cb_buf  text;          // every text block's bytes, one after another
+    cb_buf  starts;        // each block's start in text (size_t)
+    cb_buf  sc;            // structuredContent as written so far
+    cb_jw   w;             // its writer
+    bool    sc_open;       // the top object was opened
+    bool    misuse;        // a structured call out of place, or text that is not UTF-8
+    bool    failed;        // cb_mcp_fail
+    bool    too_large;     // past CB_MCP_RESULT_MAX
+    char   *bad_args;      // cb_mcp_bad_args's message
+    bool    oom;
+};
+
+cb_mcp_result *cb_js_mcp_result_new(void) {
+    cb_mcp_result *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    cb_buf_init(&r->text);
+    cb_buf_init(&r->starts);
+    cb_buf_init(&r->sc);
+    return r;
+}
+
+void cb_js_mcp_result_free(cb_mcp_result *r) {
+    if (!r) return;
+    cb_buf_free(&r->text);
+    cb_buf_free(&r->starts);
+    cb_buf_free(&r->sc);
+    free(r->bad_args);
+    free(r);
+}
+
+const char *cb_js_mcp_result_bad_args(const cb_mcp_result *r) { return r->bad_args; }
+bool cb_js_mcp_result_failed(const cb_mcp_result *r) { return r->failed; }
+
+// Room for n more bytes within CB_MCP_RESULT_MAX; past it the result is too large and nothing more is kept.
+static bool res_room(cb_mcp_result *r, size_t n) {
+    if (r->too_large) return false;
+    if (n > CB_MCP_RESULT_MAX || r->text.len + r->sc.len + n > CB_MCP_RESULT_MAX) {
+        r->too_large = true;
+        return false;
+    }
+    return true;
+}
+
+static bool res_utf8(cb_mcp_result *r, const char *s, size_t n) {
+    for (size_t i = 0; i < n;) {
+        size_t k = mcp_utf8_seq((const unsigned char *)s + i, n - i);
+        if (k == 0) { r->misuse = true; return false; }
+        i += k;
+    }
+    return true;
+}
+
+static void res_block(cb_mcp_result *r) {
+    size_t at = r->text.len;
+    cb_buf_append(&r->starts, &at, sizeof at);
+}
+
+void cb_mcp_text(cb_mcp_result *r, const char *s, size_t n) {
+    if (!s) n = 0;
+    if (!res_room(r, n) || !res_utf8(r, s, n)) return;
+    res_block(r);
+    cb_buf_append(&r->text, s, n);
+}
+
+void cb_mcp_textf(cb_mcp_result *r, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    char stack[256];
+    int k = vsnprintf(stack, sizeof stack, fmt, ap);
+    va_end(ap);
+    if (k < 0) { r->misuse = true; return; }
+    char *s = stack;
+    if ((size_t)k >= sizeof stack) {
+        if (!res_room(r, (size_t)k)) return;
+        s = malloc((size_t)k + 1);
+        if (!s) { r->oom = true; return; }
+        va_start(ap, fmt);
+        vsnprintf(s, (size_t)k + 1, fmt, ap);
+        va_end(ap);
+    }
+    if (res_room(r, (size_t)k) && res_utf8(r, s, (size_t)k)) {
+        if (r->starts.len == 0) res_block(r);
+        cb_buf_append(&r->text, s, (size_t)k);
+    }
+    if (s != stack) free(s);
+}
+
+void cb_mcp_fail(cb_mcp_result *r, const char *msg) {
+    r->failed = true;
+    if (msg) cb_mcp_text(r, msg, strlen(msg));
+}
+
+void cb_mcp_bad_args(cb_mcp_result *r, const char *msg) {
+    if (r->bad_args) return;   // the first one says it
+    r->bad_args = strdup(msg && msg[0] ? msg : "invalid arguments");
+    if (!r->bad_args) r->oom = true;
+}
+
+// Before a structured value: the top object opened by the first call, the writer still taking
+// values (a value after the top object closed is a misuse), and the member's key written.
+static bool sc_begin(cb_mcp_result *r, const char *key, bool *first) {
+    *first = !r->sc_open;
+    if (!r->sc_open) {
+        cb_jw_init(&r->w, &r->sc);
+        cb_jw_obj(&r->w);
+        r->sc_open = true;
+    } else if (r->w.depth == 0) {
+        r->misuse = true;
+    }
+    if (r->misuse || r->too_large) return false;
+    if (key && !res_utf8(r, key, strlen(key))) return false;
+    if (key) cb_jw_key(&r->w, key);
+    return true;
+}
+
+// After one: the writer's refusal is a misuse, and the size is held.
+static void sc_after(cb_mcp_result *r) {
+    if (r->w.err) r->misuse = true;
+    res_room(r, 0);
+}
+
+void cb_mcp_obj(cb_mcp_result *r, const char *key) {
+    bool first;
+    if (!sc_begin(r, key, &first)) return;
+    if (!(first && !key)) cb_jw_obj(&r->w);   // the first cb_mcp_obj(r, NULL) is the top object itself
+    sc_after(r);
+}
+
+void cb_mcp_arr(cb_mcp_result *r, const char *key) {
+    bool first;
+    if (!sc_begin(r, key, &first)) return;
+    cb_jw_arr(&r->w);
+    sc_after(r);
+}
+
+void cb_mcp_end(cb_mcp_result *r) {
+    if (!r->sc_open) { r->misuse = true; return; }
+    cb_jw_end(&r->w);
+    sc_after(r);
+}
+
+void cb_mcp_kstr(cb_mcp_result *r, const char *key, const char *s, size_t n) {
+    bool first;
+    if (s && (!res_room(r, n) || !res_utf8(r, s, n))) return;
+    if (!sc_begin(r, key, &first)) return;
+    if (s) cb_jw_strn(&r->w, s, n);
+    else cb_jw_null(&r->w);
+    sc_after(r);
+}
+
+void cb_mcp_ki64(cb_mcp_result *r, const char *key, int64_t v) {
+    bool first;
+    if (!sc_begin(r, key, &first)) return;
+    cb_jw_int(&r->w, v);
+    sc_after(r);
+}
+
+void cb_mcp_kf64(cb_mcp_result *r, const char *key, double v) {
+    bool first;
+    if (!sc_begin(r, key, &first)) return;
+    if (isnan(v) || isinf(v)) {
+        cb_jw_null(&r->w);
+    } else {
+        // The shortest of 15, 16 and 17 significant digits that reads back as the same double.
+        char t[40];
+        for (int prec = 15; prec <= 17; prec++) {
+            snprintf(t, sizeof t, "%.*g", prec, v);
+            if (strtod(t, NULL) == v) break;
+        }
+        cb_jw_raw(&r->w, t, strlen(t));
+    }
+    sc_after(r);
+}
+
+void cb_mcp_kbool(cb_mcp_result *r, const char *key, bool v) {
+    bool first;
+    if (!sc_begin(r, key, &first)) return;
+    cb_jw_bool(&r->w, v);
+    sc_after(r);
+}
+
+void cb_mcp_knull(cb_mcp_result *r, const char *key) {
+    bool first;
+    if (!sc_begin(r, key, &first)) return;
+    cb_jw_null(&r->w);
+    sc_after(r);
+}
+
+// ---- the answers ------------------------------------------------------------------------------------------
+
+// {"jsonrpc":"2.0","id":<id>, and the caller's member next.
+static void mcp_open_reply(cb_jw *w, cb_buf *b, cb_span id) {
+    cb_jw_init(w, b);
+    cb_jw_obj(w);
+    cb_jw_kstr(w, "jsonrpc", "2.0");
+    cb_jw_key(w, "id");
+    if (id.n) cb_jw_raw(w, id.p, id.n);
+    else cb_jw_null(w);
+}
+
+// Closes the reply's open containers; CB_OK, or CB_E_NOMEM (b is put back as it was).
+static int mcp_close_reply(cb_jw *w, cb_buf *b, size_t mark) {
+    while (w->depth > 0 && !w->err) cb_jw_end(w);
+    if (cb_jw_ok(w)) return CB_OK;
+    if (b->len > mark) b->len = mark;
+    return CB_E_NOMEM;
+}
+
+int cb_js_mcp_error(cb_buf *b, cb_span id, int code, const char *message) {
+    size_t mark = b->len;
+    cb_jw w;
+    mcp_open_reply(&w, b, id);
+    cb_jw_key(&w, "error");
+    cb_jw_obj(&w);
+    cb_jw_kint(&w, "code", code);
+    cb_jw_kstr(&w, "message", message ? message : "");
+    return mcp_close_reply(&w, b, mark);
+}
+
+int cb_js_mcp_initialize(cb_buf *b, cb_span id, const char *protocol_version, const char *name, const char *version,
+                         const char *instructions) {
+    size_t mark = b->len;
+    cb_jw w;
+    mcp_open_reply(&w, b, id);
+    cb_jw_key(&w, "result");
+    cb_jw_obj(&w);
+    cb_jw_kstr(&w, "protocolVersion", protocol_version);
+    cb_jw_key(&w, "capabilities");
+    cb_jw_obj(&w);
+    cb_jw_key(&w, "tools");
+    cb_jw_obj(&w);
+    cb_jw_end(&w);
+    cb_jw_end(&w);
+    cb_jw_key(&w, "serverInfo");
+    cb_jw_obj(&w);
+    cb_jw_kstr(&w, "name", name ? name : "");
+    cb_jw_kstr(&w, "version", version ? version : "");
+    cb_jw_end(&w);
+    if (instructions) cb_jw_kstr(&w, "instructions", instructions);
+    return mcp_close_reply(&w, b, mark);
+}
+
+int cb_js_mcp_empty_result(cb_buf *b, cb_span id) {
+    size_t mark = b->len;
+    cb_jw w;
+    mcp_open_reply(&w, b, id);
+    cb_jw_key(&w, "result");
+    cb_jw_obj(&w);
+    return mcp_close_reply(&w, b, mark);
+}
+
+// "type": one name, or an array of names in the mask's order.
+static void mcp_schema_type(cb_jw *w, unsigned kinds) {
+    static const struct {
+        unsigned    kind;
+        const char *name;
+    } NAMES[] = { { CB_MCP_STRING, "string" }, { CB_MCP_INTEGER, "integer" }, { CB_MCP_NUMBER, "number" }, { CB_MCP_BOOLEAN, "boolean" },
+                  { CB_MCP_OBJECT, "object" }, { CB_MCP_ARRAY, "array" },     { CB_MCP_NULL, "null" } };
+    int count = 0;
+    for (size_t i = 0; i < sizeof NAMES / sizeof NAMES[0]; i++) count += (kinds & NAMES[i].kind) != 0;
+    cb_jw_key(w, "type");
+    if (count != 1) cb_jw_arr(w);
+    for (size_t i = 0; i < sizeof NAMES / sizeof NAMES[0]; i++)
+        if (kinds & NAMES[i].kind) cb_jw_str(w, NAMES[i].name);
+    if (count != 1) cb_jw_end(w);
+}
+
+static void mcp_schema_param(cb_jw *w, const cb_mcp_param *p);
+
+// "properties": {..} and, when any member is required, "required": [..].
+static void mcp_schema_props(cb_jw *w, const cb_mcp_param *props, int n) {
+    cb_jw_key(w, "properties");
+    cb_jw_obj(w);
+    for (int i = 0; i < n; i++) {
+        cb_jw_key(w, props[i].name);
+        mcp_schema_param(w, &props[i]);
+    }
+    cb_jw_end(w);
+    bool any = false;
+    for (int i = 0; i < n; i++) any = any || props[i].required;
+    if (!any) return;
+    cb_jw_key(w, "required");
+    cb_jw_arr(w);
+    for (int i = 0; i < n; i++)
+        if (props[i].required) cb_jw_str(w, props[i].name);
+    cb_jw_end(w);
+}
+
+static void mcp_schema_param(cb_jw *w, const cb_mcp_param *p) {
+    cb_jw_obj(w);
+    mcp_schema_type(w, p->kinds);
+    if (p->description) cb_jw_kstr(w, "description", p->description);
+    if (p->enum_values) {
+        cb_jw_key(w, "enum");
+        cb_jw_arr(w);
+        for (const char *const *e = p->enum_values; *e; e++) cb_jw_str(w, *e);
+        if (p->kinds & CB_MCP_NULL) cb_jw_null(w);   // the enum binds strings alone; null stays allowed when the mask says so
+        cb_jw_end(w);
+    }
+    if (p->max_len > 0 && (p->kinds & CB_MCP_STRING)) cb_jw_kint(w, "maxLength", p->max_len);
+    if (p->max_len > 0 && (p->kinds & CB_MCP_ARRAY)) cb_jw_kint(w, "maxItems", p->max_len);
+    if (p->items && (p->kinds & CB_MCP_ARRAY)) {
+        cb_jw_key(w, "items");
+        mcp_schema_param(w, p->items);
+    }
+    if ((p->kinds & CB_MCP_OBJECT) && (p->n_props > 0 || p->strict)) {
+        mcp_schema_props(w, p->props, p->n_props);
+        if (p->strict) cb_jw_kbool(w, "additionalProperties", false);
+    }
+    cb_jw_end(w);
+}
+
+static void mcp_schema_tool(cb_jw *w, const cb_mcp_tool *t) {
+    cb_jw_obj(w);
+    cb_jw_kstr(w, "type", "object");
+    mcp_schema_props(w, t->params, t->n_params);
+    cb_jw_end(w);
+}
+
+int cb_js_mcp_input_schema(cb_buf *b, const cb_mcp_tool *tool) {
+    size_t mark = b->len;
+    cb_jw w;
+    cb_jw_init(&w, b);
+    mcp_schema_tool(&w, tool);
+    if (cb_jw_ok(&w)) return CB_OK;
+    b->len = mark;
+    return CB_E_NOMEM;
+}
+
+int cb_js_mcp_tools_list(cb_buf *b, cb_span id, const cb_mcp_tool *tools, int n) {
+    size_t mark = b->len;
+    cb_jw w;
+    mcp_open_reply(&w, b, id);
+    cb_jw_key(&w, "result");
+    cb_jw_obj(&w);
+    cb_jw_key(&w, "tools");
+    cb_jw_arr(&w);
+    for (int i = 0; i < n; i++) {
+        const cb_mcp_tool *t = &tools[i];
+        cb_jw_obj(&w);
+        cb_jw_kstr(&w, "name", t->name);
+        if (t->title) cb_jw_kstr(&w, "title", t->title);
+        if (t->description) cb_jw_kstr(&w, "description", t->description);
+        cb_jw_key(&w, "annotations");
+        cb_jw_obj(&w);
+        cb_jw_kbool(&w, "readOnlyHint", (t->flags & CB_MCP_READ_ONLY) != 0);
+        cb_jw_kbool(&w, "destructiveHint", (t->flags & CB_MCP_DESTRUCTIVE) != 0);
+        cb_jw_kbool(&w, "idempotentHint", (t->flags & CB_MCP_IDEMPOTENT) != 0);
+        cb_jw_end(&w);
+        cb_jw_key(&w, "inputSchema");
+        mcp_schema_tool(&w, t);
+        cb_jw_end(&w);
+    }
+    return mcp_close_reply(&w, b, mark);
+}
+
+int cb_js_mcp_call_result(cb_buf *b, cb_span id, cb_mcp_result *r) {
+    if (r->oom || r->text.oom || r->starts.oom || r->sc.oom) return CB_E_NOMEM;
+    if (r->too_large) return CB_E_FULL;
+    if (r->sc_open) {
+        while (r->w.depth > 0 && !r->w.err) cb_jw_end(&r->w);   // what is left open is closed
+        if (r->w.err) r->misuse = true;
+    }
+    if (r->misuse) return CB_E_INVALID;
+    cb_buf out;
+    cb_buf_init(&out);
+    cb_jw w;
+    mcp_open_reply(&w, &out, id);
+    cb_jw_key(&w, "result");
+    cb_jw_obj(&w);
+    cb_jw_key(&w, "content");
+    cb_jw_arr(&w);
+    const size_t *starts = (const size_t *)(const void *)r->starts.p;
+    size_t nb = r->starts.len / sizeof(size_t);
+    for (size_t i = 0; i < nb && !out.oom && out.len <= CB_MCP_RESULT_MAX; i++) {
+        size_t from = starts[i], to = i + 1 < nb ? starts[i + 1] : r->text.len;
+        cb_jw_obj(&w);
+        cb_jw_kstr(&w, "type", "text");
+        cb_jw_key(&w, "text");
+        cb_jw_strn(&w, (const char *)r->text.p + from, to - from);
+        cb_jw_end(&w);
+    }
+    cb_jw_end(&w);
+    if (r->sc_open) {
+        cb_jw_key(&w, "structuredContent");
+        cb_jw_raw(&w, (const char *)r->sc.p, r->sc.len);
+    }
+    cb_jw_kbool(&w, "isError", r->failed);
+    int rc = mcp_close_reply(&w, &out, 0);
+    if (rc == CB_OK && out.len > CB_MCP_RESULT_MAX) rc = CB_E_FULL;
+    if (rc == CB_OK) {
+        cb_buf_append(b, out.p, out.len);
+        if (b->oom) rc = CB_E_NOMEM;
+    }
+    cb_buf_free(&out);
+    return rc;
 }

@@ -2,7 +2,8 @@
 // identity provider's (OpenID Connect: an ID token's header and claims, its
 // published keys, its token endpoint's answer, and the client secret the
 // platform signs for it), and the OAuth 2.1 authorization server's (RFC 7591
-// registration, RFC 8414 and 9728 metadata, token and error bodies). The one JSON file of the core; the
+// registration, RFC 8414 and 9728 metadata, token and error bodies), and the Model Context Protocol's
+// JSON-RPC (mcp/mcp.h: the strict edge parse, the argument getters, every answer). The one JSON file of the core; the
 // other is the AWS provider's aws_json.c (DynamoDB, the Lambda envelope, the
 // IoT authorizer, the client's function URL event; and CloudFront's one XML
 // shape). Both sit on the one low-level writer and reader (util/json.h), and
@@ -14,6 +15,7 @@
 #include "auth/auth.h"
 #include "store/store.h"
 #include "cbase/app.h"
+#include "mcp/mcp.h"
 #include "util/str.h"
 
 #include <stdbool.h>
@@ -269,5 +271,86 @@ const char *cb_oauth_reg_err_name(cb_oauth_reg_err e);
 // (null too) or out of its rules; a known member given twice (also when one is spelled with an
 // escape); out is zeroed then, but for why.
 cb_oauth_reg_err cb_js_oauth_register(const char *body, size_t n, cb_oauth_register_req *out);
+
+// =====================================================================================
+// THE MODEL CONTEXT PROTOCOL (mcp/mcp.h; mcp.c holds the logic and never sees JSON). JSON-RPC 2.0
+// as MCP's Streamable HTTP carries it, one message per POST. The getters, the iteration, the
+// arg_* helpers and the result calls that mcp.h declares are defined in core_json.c too.
+
+// JSON-RPC's error codes.
+#define CB_MCP_ERR_PARSE     (-32700)
+#define CB_MCP_ERR_INVALID   (-32600)
+#define CB_MCP_ERR_NO_METHOD (-32601)
+#define CB_MCP_ERR_PARAMS    (-32602)
+#define CB_MCP_ERR_INTERNAL  (-32603)
+
+#define CB_MCP_METHOD_MAX 64   // a method's bytes; a longer one is no method this server knows
+
+typedef enum {
+    CB_JS_MCP_REQUEST = 1,   // a method and an id: answered with a result or an error
+    CB_JS_MCP_NOTIFICATION,  // a method and no id: 202
+    CB_JS_MCP_RESPONSE,      // no method, a result or an error: a client's answer, 202
+    CB_JS_MCP_BAD_JSON,      // not strict JSON: -32700, null id
+    CB_JS_MCP_BAD_RPC,       // strict JSON, and not one JSON-RPC 2.0 message: -32600, null id
+} cb_js_mcp_kind;
+
+typedef struct {
+    cb_js_mcp_kind kind;
+    cb_span        id;                            // the id's bytes as sent (a string keeps its quotes); n 0 for none
+    char           method[CB_MCP_METHOD_MAX + 1]; // unescaped; "" for a response, or one too long or holding a NUL
+    cb_mcp_val     params;                        // absent: n 0
+} cb_js_mcp_msg;
+
+// THE STRICT EDGE PARSE of a request body, a recursive descent of its own (cb_json_valid is the
+// tolerant reader's, deeper and blind to encodings). BAD_JSON for: anything but one RFC 8259 value
+// with whitespace around it; a string with a raw control byte, a bad escape, invalid UTF-8 (an
+// overlong form, a surrogate's code point, past U+10FFFF, a cut sequence), a lone low surrogate
+// escape or a high one not followed by a low one; a key twice in one object (compared unescaped:
+// each object's keys are collected, sorted and their neighbours compared); containers nested
+// deeper than CB_MCP_DEPTH_MAX (the top object is depth 1). BAD_RPC for a value that is no object
+// (a batch is an array), "jsonrpc" not the string "2.0", an id that is not a string or a number, a
+// method that is not a string, or neither a method nor a result or an error. CB_OK, or CB_E_NOMEM.
+int cb_js_mcp_parse(const char *body, size_t n, cb_js_mcp_msg *out);
+
+// The strict rules alone, over any bytes: is this one strict JSON value? (the fuzz target's oracle)
+// CB_OK, CB_E_INVALID, or CB_E_NOMEM.
+int cb_js_mcp_strict(const char *p, size_t n);
+
+// A string value's decoded length in *len: CB_OK; CB_E_INVALID for no string, or one holding a NUL.
+int cb_js_mcp_str_len(cb_mcp_val v, size_t *len);
+
+// A strict object's first member whose name is none of props' (unescaped, into name with a NUL,
+// cut at a whole UTF-8 sequence to fit): true, or false when every member is known.
+bool cb_js_mcp_first_unknown(cb_mcp_val obj, const cb_mcp_param *props, int n_props, char *name, size_t cap);
+
+// A tool's result, as the tool and mcp_before write it (mcp.h's result calls).
+cb_mcp_result *cb_js_mcp_result_new(void);   // NULL when out of memory
+void           cb_js_mcp_result_free(cb_mcp_result *r);
+// The message cb_mcp_bad_args set, or NULL.
+const char    *cb_js_mcp_result_bad_args(const cb_mcp_result *r);
+// cb_mcp_fail was called.
+bool           cb_js_mcp_result_failed(const cb_mcp_result *r);
+
+// THE ANSWERS: each a whole JSON-RPC response appended to b, with the id's bytes as the request
+// sent them (n 0: null). CB_OK, or CB_E_NOMEM.
+int cb_js_mcp_error(cb_buf *b, cb_span id, int code, const char *message);
+// initialize: {protocolVersion, capabilities {tools {}}, serverInfo {name, version}, instructions?}.
+int cb_js_mcp_initialize(cb_buf *b, cb_span id, const char *protocol_version, const char *name, const char *version,
+                         const char *instructions);
+int cb_js_mcp_empty_result(cb_buf *b, cb_span id);   // ping: {}
+// tools/list: {tools: [{name, title?, description?, annotations {readOnlyHint, destructiveHint,
+// idempotentHint}, inputSchema}..]} in table order.
+int cb_js_mcp_tools_list(cb_buf *b, cb_span id, const cb_mcp_tool *tools, int n);
+// One tool's inputSchema alone, appended to b: {"type":"object","properties":{..},"required":[..]}
+// (required left out when nothing is). A parameter is {"type": a name, or an array of names in
+// the mask's order string, integer, number, boolean, object, array, null; "description"; "enum";
+// "maxLength" or "maxItems"; "items"; an object's "properties", "required" and, when strict,
+// "additionalProperties": false}.
+int cb_js_mcp_input_schema(cb_buf *b, const cb_mcp_tool *tool);
+// tools/call's answer: {content: [{type text, text}..], structuredContent?, isError}. CB_OK;
+// CB_E_FULL when the result passed CB_MCP_RESULT_MAX; CB_E_INVALID when the tool misused the
+// structured calls (a key inside an array, none inside an object, more ends than begins, deeper
+// than the writer goes); CB_E_NOMEM. Nothing is appended but on CB_OK.
+int cb_js_mcp_call_result(cb_buf *b, cb_span id, cb_mcp_result *r);
 
 #endif

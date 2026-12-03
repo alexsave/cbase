@@ -22,6 +22,7 @@
 #define CB_E_BUSY     (-12)   // the store stayed throttled past its backoff: try again shortly
 #define CB_E_WOULD_BLOCK (-13) // on the loop thread, the next step would wait (a lock, the store):
                                // nothing was done, and the caller runs it again on the pool
+#define CB_E_NULL     (-14)   // a value present and explicitly null (mcp/mcp.h's getters)
 
 // A short constant name for logs ("CB_E_NOT_FOUND"), never NULL.
 const char *cb_strerror(int code);

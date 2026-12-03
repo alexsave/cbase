@@ -16,6 +16,7 @@ const char *cb_strerror(int code) {
     case CB_E_STATE:     return "CB_E_STATE";
     case CB_E_BUSY:      return "CB_E_BUSY";
     case CB_E_WOULD_BLOCK: return "CB_E_WOULD_BLOCK";
+    case CB_E_NULL:      return "CB_E_NULL";
     default:             return code >= 0 ? "CB_OK(count)" : "CB_E_UNKNOWN";
     }
 }

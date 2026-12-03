@@ -15,7 +15,7 @@
 #include "store/store.h"
 
 // Who a verified request is.
-typedef struct {
+typedef struct cb_user {
     cb_uuid id;
     char    email[CB_EMAIL_MAX + 1];
     char    username[CB_USERNAME_MAX + 1];
