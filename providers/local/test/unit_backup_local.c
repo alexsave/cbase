@@ -217,6 +217,15 @@ static void a_directory_that_is_not_safe_is_refused(void) {
     char p[600];
     snprintf(p, sizeof p, "%s/missing", g_dir);
     T_EQ_INT(cb_blob_dir_open(p, g_db, &b), CB_E_NOT_FOUND);
+    // The log line comes before the answer and must not change it: with stderr closed its write fails and
+    // leaves errno at EBADF.
+    const int saved_err = dup(2);
+    T_CHECK(saved_err >= 0);
+    close(2);
+    const int rc_closed = cb_blob_dir_open(p, g_db, &b);
+    T_CHECK(dup2(saved_err, 2) == 2);
+    close(saved_err);
+    T_EQ_INT(rc_closed, CB_E_NOT_FOUND);
     snprintf(p, sizeof p, "%s/afile", g_dir);
     write_file(p, "x", 0600);
     T_EQ_INT(cb_blob_dir_open(p, g_db, &b), CB_E_INVALID);
