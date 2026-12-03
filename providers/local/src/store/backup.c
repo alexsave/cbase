@@ -12,6 +12,7 @@
 #include "net/loop.h"
 #include "num_parse.h"
 
+#include <fcntl.h>
 #include <sqlite3.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -47,7 +48,12 @@ struct cb_backup {
     int      ping_port;
     int64_t (*now_ms)(void *ud);
     void    *now_ud;
-    int64_t  daily_day;     // the UTC day of the last daily kept (INT64_MIN: none yet)
+    int64_t  daily_day;     // the UTC day of the last daily kept, or found at the first backup (INT64_MIN: none)
+    bool     seeded;        // daily_day has been read from the marker and the place
+    bool     behind_said;   // "the clock is behind the last daily" has been logged for this stretch
+    char     marker[1110];  // "<db>.backup-daily": the last daily's day as text, beside the database
+    bool     owe_ok;        // a failure was told to the check-in: the next success says it recovered
+    int64_t  hook_fail_day; // the UTC day whose off-site step failed (INT64_MIN: none)
     long     fail_streak;   // backups failed in a row
     bool     del_said;      // "this place cannot delete" has been logged
     pthread_mutex_t mu;     // guards st (the job thread writes, the console reads)
@@ -283,6 +289,60 @@ static void daily_key(const cb_backup *b, int64_t day, char *out, size_t cap) {
     snprintf(out, cap, "%s.daily/%s", b->key, date);
 }
 
+// THE DAY OF THE LAST DAILY, kept across a restart. A new process does not remember that today already has its
+// daily; the marker beside the database says it for any place, and a directory place is asked as well.
+static bool parse_day(const char *text, int64_t *day) {
+    char iso[40];
+    snprintf(iso, sizeof iso, "%.10sT00:00:00Z", text);
+    int64_t ms;
+    if (cb_iso8601_parse(iso, strlen(iso), &ms) != CB_OK) return false;
+    *day = day_of(ms);
+    return true;
+}
+
+// Written after each daily, atomically: a marker that is half written would be a day that never was.
+static void marker_write(cb_backup *b, int64_t day) {
+    char text[40], tmp[sizeof b->marker + 8];
+    day_text(day, text, sizeof text);
+    snprintf(tmp, sizeof tmp, "%s.new", b->marker);
+    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    bool ok = fd >= 0;
+    if (ok) {
+        const size_t n = strlen(text);
+        text[n] = '\n';
+        ok = write(fd, text, n + 1) == (ssize_t)(n + 1) && fsync(fd) == 0;
+        ok = close(fd) == 0 && ok;
+    }
+    if (ok && rename(tmp, b->marker) != 0) ok = false;
+    if (!ok) {
+        (void)unlink(tmp);
+        CB_WARN(MOD, "the day of the last daily could not be written to %s: a restart today may keep a second daily", b->marker);
+    }
+}
+
+// The first backup of this process: today's daily may be there already.
+static void seed_daily(cb_backup *b, int64_t today) {
+    b->seeded = true;
+    if (b->keep_days <= 0) return;
+    char text[64];
+    FILE *f = fopen(b->marker, "rb");
+    if (f) {
+        const size_t n = fread(text, 1, sizeof text - 1, f);
+        fclose(f);
+        text[n] = 0;
+        int64_t day;
+        if (parse_day(text, &day) && day > b->daily_day) b->daily_day = day;
+    }
+    if (b->dir[0]) {
+        char key[300], path[1200];
+        struct stat st;
+        daily_key(b, today, key, sizeof key);
+        if (cb_blob_dir_key_path(b->dir, key, path, sizeof path) == CB_OK && stat(path, &st) == 0 && S_ISREG(st.st_mode) &&
+            today > b->daily_day)
+            b->daily_day = today;
+    }
+}
+
 void cb_backup_configure(cb_backup *b, const cb_backup_opts *o) {
     b->keep_days = o->keep_days;
     snprintf(b->dir, sizeof b->dir, "%s", o->dir ? o->dir : "");
@@ -431,7 +491,18 @@ int cb_backup_once(cb_backup *b) {
     int64_t t0 = cb_mono_us();
     const int64_t now = b_now(b);
     const int64_t day = day_of(now);
-    const bool want_daily = b->keep_days > 0 && day != b->daily_day;
+    if (!b->seeded) seed_daily(b, day);
+    // A daily is the day's FIRST backup, so only a day after the last daily gets one: a clock stepped back
+    // must not rewrite an earlier day's.
+    const bool want_daily = b->keep_days > 0 && day > b->daily_day;
+    const bool behind = b->keep_days > 0 && day < b->daily_day;
+    if (behind && !b->behind_said) {
+        char now_day[40], last_day[40];
+        day_text(day, now_day, sizeof now_day);
+        day_text(b->daily_day, last_day, sizeof last_day);
+        CB_WARN(MOD, "the clock reads %s, behind the last daily's day %s: no daily is kept until it passes that day", now_day, last_day);
+    }
+    b->behind_said = behind;
     const bool changed = !b->db_up || seen != b->synced;
     bool sent = false, daily_put = false;
     char dkey[300];
@@ -495,6 +566,7 @@ int cb_backup_once(cb_backup *b) {
         CB_ERROR(MOD, "backup failed (%s): the next tick retries", cb_strerror(rc));
         note_failure(b, now, "backup", cb_strerror(rc));
         b->fail_streak++;
+        b->owe_ok = true;
         // Told on the first failure of a run and then now and then, not on every tick.
         if (b->fail_streak == 1 || b->fail_streak % 10 == 0) send_ping(b, true);
         log_status(b);
@@ -508,14 +580,31 @@ int cb_backup_once(cb_backup *b) {
     pthread_mutex_unlock(&b->mu);
     CB_INFO(MOD, "backed up to %s in %lld ms (%d file(s) beside it)", b->key, (long long)((cb_mono_us() - t0) / 1000), n);
     if (daily_put) {
+        const int64_t prev = b->daily_day;
         b->daily_day = day;
+        marker_write(b, day);
         pthread_mutex_lock(&b->mu);
         b->st.last_daily_ms = now;
         b->st.dailies++;
         pthread_mutex_unlock(&b->mu);
-        sweep_dailies(b, day);
+        // A clock that jumped forward makes every daily look old: the sweep waits for a day that follows.
+        if (prev != INT64_MIN && day > prev + 2) {
+            char from[40], to[40];
+            day_text(prev, from, sizeof from);
+            day_text(day, to, sizeof to);
+            CB_WARN(MOD, "the last daily was %s and today is %s: the sweep of old daily copies is skipped this time", from, to);
+        } else {
+            sweep_dailies(b, day);
+        }
         const bool offsite = run_hook(b, now, dkey);
+        if (!offsite) b->hook_fail_day = day;
         send_ping(b, !offsite);
+        b->owe_ok = false;
+    } else if (b->owe_ok) {
+        // A failure was told and no daily is due: the check still has to hear that the backups work again,
+        // unless the day's off-site step is what failed.
+        if (b->hook_fail_day != day) send_ping(b, false);
+        b->owe_ok = false;
     }
     log_status(b);
     return 1;
@@ -547,9 +636,11 @@ cb_backup *cb_backup_start(cb_ctx *ctx, const cb_blob *blob, const char *key, in
     b->blob = *blob;
     b->interval_ms = interval_ms;
     b->daily_day = INT64_MIN;
+    b->hook_fail_day = INT64_MIN;
     pthread_mutex_init(&b->mu, NULL);
     snprintf(b->key, sizeof b->key, "%s", key);
     snprintf(b->tmp, sizeof b->tmp, "%s.backup", ctx->cfg->db_path);
+    snprintf(b->marker, sizeof b->marker, "%s.backup-daily", ctx->cfg->db_path);
     // The first tick uploads a copy whatever it finds: a start may have replayed a
     // write-behind layer's files into the file, and its numbering starts again.
     if (interval_ms > 0 && ctx->loop) cb_loop_timer(ctx->loop, interval_ms, on_timer, b);

@@ -2592,3 +2592,19 @@ The test rig runs a loop and a spawner on their own thread, as serve does.
 - backup_hook.c: the prefix without its underscore (CBASE for CBASE_) -> `the_withheld_names` `!cb_hook_env_withheld("CBASE")`.
 - core/src/util/clock.c: the day of the month off by one in cb_civil_from_days -> `three_days_keep_one_daily_each` `daily_exists("2026-12-01")`.
 - backup.c: the month off by one in the daily's name -> `three_days_keep_one_daily_each` `daily_exists("2026-12-01")`.
+- backup.c: a daily for any other day (`!=` for `>`) -> `a_clock_going_back_does_not_overwrite_a_daily` `s.dailies == 2`, `count_rows(d2, rows) == 1`.
+- backup.c: the "clock is behind" line said on every backup -> `a_clock_going_back_does_not_overwrite_a_daily` `said == 1`.
+- backup.c: the "clock is behind" line never said -> `a_clock_going_back_does_not_overwrite_a_daily` `said == 1`.
+- backup.c: the sweep never skipped after a jump -> `a_clock_jump_forward_does_not_wipe_the_dailies` `daily_exists(date)`.
+- backup.c: the sweep skipped from a gap of two days -> `the_sweep_skips_a_gap_of_more_than_two_days_only` `!daily_exists("2026-12-02") && !daily_exists("2026-12-01")`.
+- backup.c: the sweep skipped only from a gap of four days -> `the_sweep_skips_a_gap_of_more_than_two_days_only` `daily_exists("2026-12-03") && daily_exists("2026-12-05") && daily_exists("2026-12-08")`.
+- backup.c: the marker not written -> `a_restart_in_the_middle_of_a_day_keeps_one_daily` `m == "2026-12-01\n"`, and `a_restart_finds_the_day_in_the_marker_or_in_the_directory` `st.dailies == 0`.
+- backup.c: the marker not renamed into place -> `a_restart_in_the_middle_of_a_day_keeps_one_daily` `m == "2026-12-01\n"`.
+- backup.c: the marker not read at start -> `a_restart_finds_the_day_in_the_marker_or_in_the_directory` `st.dailies == 0` (bucket place).
+- backup.c: today's daily in the directory not looked for -> `a_restart_finds_the_day_in_the_marker_or_in_the_directory` `st.dailies == 0` (marker lost).
+- backup.c: the marker's date not read from the text (a fixed date) -> `a_restart_finds_the_day_in_the_marker_or_in_the_directory` `st.dailies == 0`.
+- backup.c: a failure not remembered for the check-in -> `a_check_in_follows_success_and_failure` `g_nreq == 6`.
+- backup.c: the owed success not cleared -> `a_check_in_follows_success_and_failure` `g_nreq == 6` (a second one is sent).
+- backup.c: a daily's check-in not clearing the debt -> `a_check_in_follows_success_and_failure` `g_nreq == 4`.
+- backup.c: the recovery said though the day's hook failed -> `a_failing_hook_pings_fail_and_not_success` `g_nreq == 2`.
+- backup.c: the day of a failed hook not kept -> `a_failing_hook_pings_fail_and_not_success` `g_nreq == 2`.
