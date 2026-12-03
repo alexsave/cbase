@@ -20,7 +20,7 @@ END {
         if (z in seen) { printf "tz_zones: %s is listed twice in APP_TZ_ZONES\n", z > "/dev/stderr"; bad = 1; continue }
         if (z ~ /["\\]/ || rule[z] ~ /["\\]/) { printf "tz_zones: %s: a quote or backslash cannot go in a C string\n", z > "/dev/stderr"; bad = 1; continue }
         seen[z] = 1
-        out = out sprintf("    { \"%s\", \"%s\" },\n", z, rule[z])
+        out = out sprintf("    { \"%s\", \"%s\", 0 },\n", z, rule[z])
         count++
     }
     if (!bad && count == 0) { print "tz_zones: no zone given (APP_TZ_ZONES is empty)" > "/dev/stderr"; bad = 1 }

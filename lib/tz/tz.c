@@ -235,23 +235,142 @@ int tz_rule_utc_ms(const tz_rule *r, int32_t day, int minute, int64_t *utc_ms)
     return rc;
 }
 
-int tz_rule_local(const tz_rule *r, int64_t utc_ms, int32_t *day, int *minute, char *abbr, int *offset_min)
+// A UTC second and the offset in force to the local day and minute, the offset in minutes and the abbreviation.
+static void local_parts(int64_t t, int32_t off, const char *a, int32_t *day, int *minute, char *abbr, int *offset_min)
 {
-    int64_t t = fdiv(utc_ms, 1000);
-    int dst = in_dst(r, t);
-    int32_t off = dst ? r->dst_off : r->std_off;
     int64_t local = t + off;
     int64_t days = fdiv(local, 86400);
     if (day) *day = (int32_t)days;
     if (minute) *minute = (int)((local - days * 86400) / 60);
     if (offset_min) *offset_min = off / 60;
     if (abbr) {
-        const char *a = dst ? r->dst : r->std;
         int i = 0;
         for (; a[i]; i++) abbr[i] = a[i];
         abbr[i] = 0;
     }
+}
+
+int tz_rule_local(const tz_rule *r, int64_t utc_ms, int32_t *day, int *minute, char *abbr, int *offset_min)
+{
+    int64_t t = fdiv(utc_ms, 1000);
+    int dst = in_dst(r, t);
+    local_parts(t, dst ? r->dst_off : r->std_off, dst ? r->dst : r->std, day, minute, abbr, offset_min);
     return 0;
+}
+
+// ---- the history --------------------------------------------------------------------------------
+//
+// A zone with a history (lib/tz/tzhist.c) is in types[0] before its first transition, in the type of
+// the last transition at or before an instant up to its last transition, and follows its rule (the
+// code above, unchanged) from its last transition on. A zone without one is its rule at every instant.
+
+// What a zone is at one UTC second: its offset, whether it is DST, its abbreviation.
+typedef struct {
+    int32_t     off;
+    int         dst;
+    const char *abbr;
+} zstate;
+
+// The index of the last transition at or before t, or -1 before the first.
+static int32_t last_at(const tz_hist *h, int64_t t)
+{
+    int32_t lo = 0, hi = h->n;   // at[0..lo) <= t < at[hi..n)
+    while (lo < hi) {
+        int32_t mid = lo + (hi - lo) / 2;
+        if (h->at[mid] <= t) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo - 1;
+}
+
+static int has_hist(const tz_hist *h) { return h && h->n > 0; }
+
+// The zone (its history h, its parsed rule r) at UTC second t.
+static zstate state_at(const tz_hist *h, const tz_rule *r, int64_t t)
+{
+    zstate s;
+    if (has_hist(h) && t < h->at[h->n - 1]) {
+        int32_t j = last_at(h, t);
+        const tz_type *ty = &h->types[j < 0 ? 0 : h->idx[j]];
+        s.off = ty->utoff;
+        s.dst = ty->isdst;
+        s.abbr = ty->abbr;
+        return s;
+    }
+    s.dst = in_dst(r, t);
+    s.off = s.dst ? r->dst_off : r->std_off;
+    s.abbr = s.dst ? r->dst : r->std;
+    return s;
+}
+
+#define TZ_WINDOW_OFFS 16
+
+static int add_off(int32_t *offs, int n, int32_t o)
+{
+    for (int i = 0; i < n; i++)
+        if (offs[i] == o) return n;
+    if (n < TZ_WINDOW_OFFS) offs[n++] = o;
+    return n;
+}
+
+static int32_t iabs32(int32_t v) { return v < 0 ? -v : v; }
+
+// A local second L to UTC, in a zone with a history. Every solution is t = L - o for an offset o in
+// force within [L - M, L + M] (M the zone's largest |offset|) with the zone at offset o at t. One
+// solution is TZ_OK; two or more an overlap, which takes the earliest; none a gap, which moves forward
+// by the gap: L read in the offset in force before it, the smallest o whose t = L - o lands after the
+// change (where the zone's offset is larger than o). A window wholly at or past the last transition is
+// the rule's, through tz_rule_utc_ms, so the rule's years answer as a zone without a history does.
+static int hist_utc_ms(const tz_hist *h, const tz_rule *r, int32_t day, int minute, int64_t *utc_ms)
+{
+    int64_t L = (int64_t)day * 86400 + (int64_t)minute * 60;
+    int32_t m = iabs32(r->std_off) > iabs32(r->dst_off) ? iabs32(r->std_off) : iabs32(r->dst_off);
+    for (int32_t i = 0; i < h->ntypes; i++)
+        if (iabs32(h->types[i].utoff) > m) m = iabs32(h->types[i].utoff);
+    int64_t lo = L - m, hi = L + m, last = h->at[h->n - 1];
+    if (lo >= last) return tz_rule_utc_ms(r, day, minute, utc_ms);
+
+    // The offsets in force on [lo, hi]: at lo, and from each transition in it, the file's and the rule's.
+    int32_t offs[TZ_WINDOW_OFFS];
+    int n = add_off(offs, 0, state_at(h, r, lo).off);
+    for (int32_t j = last_at(h, lo) + 1; j < h->n && h->at[j] <= hi; j++) n = add_off(offs, n, state_at(h, r, h->at[j]).off);
+    if (hi > last && r->has_dst) {
+        int64_t y0, y1;
+        int mo, d;
+        tz_civil_from_days(fdiv(lo, 86400), &y0, &mo, &d);
+        tz_civil_from_days(fdiv(hi, 86400), &y1, &mo, &d);
+        for (int64_t y = y0 - 1; y <= y1 + 1; y++) {
+            int64_t s[2];
+            year_trans(r, y, s);
+            for (int k = 0; k < 2; k++)
+                if (s[k] > last && s[k] >= lo && s[k] <= hi) n = add_off(offs, n, state_at(h, r, s[k]).off);
+        }
+    }
+
+    int found = 0;
+    int64_t t = 0;
+    for (int i = 0; i < n; i++) {
+        int64_t c = L - offs[i];
+        if (state_at(h, r, c).off != offs[i]) continue;
+        if (!found || c < t) t = c;
+        found++;
+    }
+    if (found) {
+        *utc_ms = t * 1000;
+        return found == 1 ? TZ_OK : TZ_OVERLAP;
+    }
+    int have = 0;
+    int32_t pre = offs[0];
+    for (int i = 0; i < n; i++) {
+        if (state_at(h, r, L - offs[i]).off <= offs[i]) continue;
+        if (!have || offs[i] < pre) pre = offs[i];
+        have = 1;
+    }
+    if (!have)
+        for (int i = 0; i < n; i++)
+            if (offs[i] < pre) pre = offs[i];
+    *utc_ms = (L - pre) * 1000;
+    return TZ_GAP;
 }
 
 // ---- the zones ----------------------------------------------------------------------------------
@@ -267,19 +386,44 @@ int tz_find(const char *name)
     return -1;
 }
 
-const char *tz_zone_name(int zone) { return zone >= 0 && zone < tz_zone_count ? tz_zones[zone].name : 0; }
-const char *tz_zone_rule(int zone) { return zone >= 0 && zone < tz_zone_count ? tz_zones[zone].rule : 0; }
+
+static const tz_zone *zone_at(int zone) { return zone >= 0 && zone < tz_zone_count ? &tz_zones[zone] : 0; }
+const char *tz_zone_name(int zone) { return zone_at(zone) ? tz_zones[zone].name : 0; }
+const char *tz_zone_rule(int zone) { return zone_at(zone) ? tz_zones[zone].rule : 0; }
 
 int tz_utc_ms(int zone, int32_t day, int minute, int64_t *utc_ms)
 {
     tz_rule r;
-    if (!utc_ms || tz_rule_parse(tz_zone_rule(zone), &r)) return TZ_ERR;
-    return tz_rule_utc_ms(&r, day, minute, utc_ms);
+    const tz_zone *z = zone_at(zone);
+    if (!z || !utc_ms || minute < 0 || minute > 1439 || tz_rule_parse(z->rule, &r)) return TZ_ERR;
+    if (!has_hist(z->hist)) return tz_rule_utc_ms(&r, day, minute, utc_ms);
+    return hist_utc_ms(z->hist, &r, day, minute, utc_ms);
 }
 
 int tz_local(int zone, int64_t utc_ms, int32_t *day, int *minute, char *abbr, int *offset_min)
 {
     tz_rule r;
-    if (tz_rule_parse(tz_zone_rule(zone), &r)) return -1;
-    return tz_rule_local(&r, utc_ms, day, minute, abbr, offset_min);
+    const tz_zone *z = zone_at(zone);
+    if (!z || tz_rule_parse(z->rule, &r)) return -1;
+    int64_t t = fdiv(utc_ms, 1000);
+    zstate s = state_at(z->hist, &r, t);
+    local_parts(t, s.off, s.abbr, day, minute, abbr, offset_min);
+    return 0;
+}
+
+int tz_offset_s(int zone, int64_t utc_ms, int *offset_s)
+{
+    tz_rule r;
+    const tz_zone *z = zone_at(zone);
+    if (!z || !offset_s || tz_rule_parse(z->rule, &r)) return -1;
+    *offset_s = state_at(z->hist, &r, fdiv(utc_ms, 1000)).off;
+    return 0;
+}
+
+int tz_isdst(int zone, int64_t utc_ms)
+{
+    tz_rule r;
+    const tz_zone *z = zone_at(zone);
+    if (!z || tz_rule_parse(z->rule, &r)) return -1;
+    return state_at(z->hist, &r, fdiv(utc_ms, 1000)).dst;
 }

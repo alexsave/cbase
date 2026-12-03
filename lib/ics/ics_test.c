@@ -16,10 +16,10 @@
 
 /* The zones this test links, as an app names its own. Cairo's rule has a /24 time. */
 const tz_zone tz_zones[] = {
-    { "America/New_York", "EST5EDT,M3.2.0,M11.1.0" },
-    { "Europe/Oslo", "CET-1CEST,M3.5.0,M10.5.0/3" },
-    { "Asia/Seoul", "KST-9" },
-    { "Africa/Cairo", "EET-2EEST,M4.5.5/0,M10.5.4/24" },
+    { "America/New_York", "EST5EDT,M3.2.0,M11.1.0", 0 },
+    { "Europe/Oslo", "CET-1CEST,M3.5.0,M10.5.0/3", 0 },
+    { "Asia/Seoul", "KST-9", 0 },
+    { "Africa/Cairo", "EET-2EEST,M4.5.5/0,M10.5.4/24", 0 },
 };
 const int tz_zone_count = 4;
 
