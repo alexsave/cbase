@@ -32,6 +32,7 @@ import signal
 import socket
 import struct
 import sys
+import time
 import warnings
 
 _before = dict(os.environ)
@@ -122,6 +123,12 @@ def child(argv, env, cwd, fds):
             if fd > 2:
                 os.close(fd)
         os.chdir(cwd)
+        # THE TEST'S GAP (aws_resident_test.sh, held_signal ... gap): a call whose environment names
+        # CBASE_TEST_RESIDENT_SIGNAL_GAP_S holds this child that long before its handlers are set, so a
+        # signal forwarded in the gap between the fork and those handlers is a test, not a race.
+        for e in env:
+            if e.startswith("CBASE_TEST_RESIDENT_SIGNAL_GAP_S=") and e != "CBASE_TEST_RESIDENT_SIGNAL_GAP_S=":
+                time.sleep(float(e.split("=", 1)[1]))
         signal.set_wakeup_fd(-1)
         signal.signal(signal.SIGCHLD, signal.SIG_DFL)   # the CLI may run and wait for its own children
         # A fresh interpreter starts with the dispositions its parent gave it, and the client has
@@ -173,6 +180,12 @@ def serve_one(conn):
     os.set_blocking(wake_w, False)
     signal.signal(signal.SIGCHLD, lambda *a: None)
     signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
+    # INT back to its default before the fork: the server is a background job, which starts with INT
+    # ignored, and a child inherits that until child() sets its handler; an INT the client forwards in
+    # that gap would be dropped, and the call would run on (to the fake's 20 s) and end 0, not by INT.
+    # Default, it ends the child as a fresh aws would end. This handler process gets no INT of its own:
+    # the client forwards to the child's pid alone.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     pid = fork_quietly()
     if pid == 0:
         conn.close()
