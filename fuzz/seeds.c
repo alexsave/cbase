@@ -18,6 +18,7 @@
 #include "net/h2_session.h"
 #include "net/hpack.h"
 #include "b64/b64.h"
+#include "sha256.h"
 
 #include "mqtt/mqtt.h"
 #include "hex/hex.h"
@@ -59,6 +60,113 @@ static void put1(const char *target, const char *name, uint8_t sel, const void *
 
 // ---- a real game, played through the kernel ------------------------------------------------
 
+
+// ---- WebAuthn: the CBOR reader and the passkey readers (fz_cbor.c, fz_webauthn.c) -----------------
+
+static void wa_head(uint8_t *out, size_t *at, int major, uint64_t v) {
+    uint8_t m = (uint8_t)(major << 5);
+    if (v < 24) out[(*at)++] = m | (uint8_t)v;
+    else if (v <= 0xff) { out[(*at)++] = m | 24; out[(*at)++] = (uint8_t)v; }
+    else { out[(*at)++] = m | 25; out[(*at)++] = (uint8_t)(v >> 8); out[(*at)++] = (uint8_t)v; }
+}
+static void wa_bytes(uint8_t *out, size_t *at, const uint8_t *p, size_t n) { wa_head(out, at, 2, n); memcpy(out + *at, p, n); *at += n; }
+static void wa_text(uint8_t *out, size_t *at, const char *s) { wa_head(out, at, 3, strlen(s)); memcpy(out + *at, s, strlen(s)); *at += strlen(s); }
+
+// P-256's generator (a point on the curve, SEC 2) and RFC 8032 section 7.1 test 1's public key: real keys' shapes.
+static const uint8_t P256_GX[32] = { 0x6b, 0x17, 0xd1, 0xf2, 0xe1, 0x2c, 0x42, 0x47, 0xf8, 0xbc, 0xe6, 0xe5, 0x63, 0xa4, 0x40, 0xf2,
+                                     0x77, 0x03, 0x7d, 0x81, 0x2d, 0xeb, 0x33, 0xa0, 0xf4, 0xa1, 0x39, 0x45, 0xd8, 0x98, 0xc2, 0x96 };
+static const uint8_t P256_GY[32] = { 0x4f, 0xe3, 0x42, 0xe2, 0xfe, 0x1a, 0x7f, 0x9b, 0x8e, 0xe7, 0xeb, 0x4a, 0x7c, 0x0f, 0x9e, 0x16,
+                                     0x2b, 0xce, 0x33, 0x57, 0x6b, 0x31, 0x5e, 0xce, 0xcb, 0xb6, 0x40, 0x68, 0x37, 0xbf, 0x51, 0xf5 };
+static const uint8_t ED_PUB[32] = { 0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07, 0x3a,
+                                    0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07, 0x51, 0x1a };
+
+static size_t wa_cose(uint8_t *out, bool ed) {
+    size_t at = 0;
+    if (ed) {
+        wa_head(out, &at, 5, 4);
+        out[at++] = 0x01; out[at++] = 0x01; out[at++] = 0x03; out[at++] = 0x27; out[at++] = 0x20; out[at++] = 0x06; out[at++] = 0x21;
+        wa_bytes(out, &at, ED_PUB, 32);
+        return at;
+    }
+    wa_head(out, &at, 5, 5);
+    out[at++] = 0x01; out[at++] = 0x02; out[at++] = 0x03; out[at++] = 0x26; out[at++] = 0x20; out[at++] = 0x01; out[at++] = 0x21;
+    wa_bytes(out, &at, P256_GX, 32);
+    out[at++] = 0x22;
+    wa_bytes(out, &at, P256_GY, 32);
+    return at;
+}
+
+// Authenticator data for rp "api.example" (its SHA-256 written out), flags, a counter, and a credential when attested.
+static size_t wa_auth_data(uint8_t *out, uint8_t flags, bool ed, bool ext) {
+    size_t at = 32;
+    sha256("api.example", 11, out);   // the fuzz target's relying party, so a registration seed reaches the key's checks
+    out[at++] = flags;
+    out[at++] = 0; out[at++] = 0; out[at++] = 0; out[at++] = 7;
+    if (flags & 0x40) {
+        memset(out + at, 0, 16);
+        at += 16;
+        out[at++] = 0;
+        out[at++] = 16;
+        for (int i = 0; i < 16; i++) out[at++] = (uint8_t)(0xc0 + i);
+        at += wa_cose(out + at, ed);
+    }
+    if (ext) {
+        wa_head(out, &at, 5, 1);
+        wa_text(out, &at, "credProps");
+        wa_head(out, &at, 5, 1);
+        wa_text(out, &at, "rk");
+        out[at++] = 0xf5;
+    }
+    return at;
+}
+
+static size_t wa_att_obj(uint8_t *out, const char *fmt, const uint8_t *ad, size_t ad_n) {
+    size_t at = 0;
+    wa_head(out, &at, 5, 3);
+    wa_text(out, &at, "fmt");
+    wa_text(out, &at, fmt);
+    wa_text(out, &at, "attStmt");
+    wa_head(out, &at, 5, 0);
+    wa_text(out, &at, "authData");
+    wa_bytes(out, &at, ad, ad_n);
+    return at;
+}
+
+static void seeds_webauthn(void) {
+    uint8_t cose[128], ad[512], att[700];
+    size_t n = wa_cose(cose, false);
+    put("cbor", "cose-es256", cose, n);
+    put1("webauthn", "cose-es256", 1, cose, n);
+    n = wa_cose(cose, true);
+    put("cbor", "cose-eddsa", cose, n);
+    put1("webauthn", "cose-eddsa", 1, cose, n);
+    size_t adn = wa_auth_data(ad, 0x45, false, false);   // UP, UV, AT
+    put1("webauthn", "auth-data-registration", 0, ad, adn);
+    n = wa_att_obj(att, "none", ad, adn);
+    put("cbor", "attestation-none", att, n);
+    put1("webauthn", "attestation-none", 2, att, n);
+    adn = wa_auth_data(ad, 0xc5, true, true);            // UP, UV, AT, ED: an EdDSA key and credProps
+    put1("webauthn", "auth-data-extensions", 0, ad, adn);
+    n = wa_att_obj(att, "packed", ad, adn);
+    put("cbor", "attestation-packed-ed", att, n);
+    put1("webauthn", "attestation-packed-ed", 2, att, n);
+    adn = wa_auth_data(ad, 0x1d, false, false);           // UP, UV, BE, BS: an assertion's
+    put1("webauthn", "auth-data-assertion", 0, ad, adn);
+    puts_("webauthn", "client-data-get-x",
+          "\x03{\"type\":\"webauthn.get\",\"challenge\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"origin\":\"https://api.example\","
+          "\"crossOrigin\":false,\"other_keys_can_be_added_here\":\"do not compare clientDataJSON against a template\"}");
+    puts_("webauthn", "client-data-create-x",
+          "\x03{\"type\":\"webauthn.create\",\"challenge\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"origin\":\"https://api.example\"}");
+    // RFC 8949 appendix A's items that this reader takes, and two it refuses.
+    static const uint8_t NESTED[] = { 0x83, 0x01, 0x82, 0x02, 0x03, 0xa2, 0x61, 'a', 0x01, 0x61, 'b', 0x82, 0xf4, 0xf6 };
+    put("cbor", "nested", NESTED, sizeof NESTED);
+    static const uint8_t BIG[] = { 0x1b, 0x00, 0x00, 0x00, 0xe8, 0xd4, 0xa5, 0x10, 0x00 };
+    put("cbor", "uint64", BIG, sizeof BIG);
+    static const uint8_t INDEF[] = { 0x9f, 0x01, 0x02, 0xff };
+    put("cbor", "indefinite", INDEF, sizeof INDEF);
+    static const uint8_t TAGGED[] = { 0xc0, 0x74, '2', '0', '1', '3', '-', '0', '3', '-', '2', '1', 'T', '2', '0', ':', '0', '4', ':', '0', '0', 'Z' };
+    put("cbor", "tagged", TAGGED, sizeof TAGGED);
+}
 
 // ---- the targets -----------------------------------------------------------------------------
 
@@ -702,6 +810,7 @@ int main(int argc, char **argv) {
     seeds_mqtt();
     seeds_hpack();
     seeds_h2_session();
+    seeds_webauthn();
     printf("seeds: %d files (%d DynamoDB items)\n", g_written, g_n_items);
     return 0;
 }

@@ -787,6 +787,35 @@ static void on_the_pages_offer_a_passkey(void) {
     g_public_url = ISSUER "/";
 }
 
+// The relying party of an issuer: its host in lowercase for the RP ID, and its origin as a browser writes one.
+static void relying_party_of_the_issuer(void) {
+    static const struct { const char *public_url, *rp_id, *origin; } CASES[] = {
+        { "https://api.example/", "api.example", "https://api.example" },
+        { "https://API.Example:8443/openloops", "api.example", "https://api.example:8443" },
+        { "https://api.example:443/a/b", "api.example", "https://api.example" },
+        { "http://localhost:8642", "localhost", "http://localhost:8642" },
+        { "http://[::1]:8642", "[::1]", "http://[::1]:8642" },
+    };
+    for (size_t i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
+        memset(&g_cfg, 0, sizeof g_cfg);
+        cb_strlcpy(g_cfg.public_url, CASES[i].public_url, sizeof g_cfg.public_url);
+        cb_ctx ctx = { .cfg = &g_cfg };
+        char rp[64], origin[128];
+        T_CHECK(cb_oauth_passkey_rp(&ctx, rp, sizeof rp, origin, sizeof origin));
+        T_EQ_STR(rp, CASES[i].rp_id);
+        T_EQ_STR(origin, CASES[i].origin);
+    }
+    memset(&g_cfg, 0, sizeof g_cfg);
+    cb_ctx none = { .cfg = &g_cfg };
+    char rp[64], origin[128];
+    T_CHECK(!cb_oauth_passkey_rp(&none, rp, sizeof rp, origin, sizeof origin));   // no issuer
+    cb_strlcpy(g_cfg.public_url, "ftp://api.example", sizeof g_cfg.public_url);
+    T_CHECK(!cb_oauth_passkey_rp(&none, rp, sizeof rp, origin, sizeof origin));   // not http(s)
+    cb_strlcpy(g_cfg.public_url, "https://api.example", sizeof g_cfg.public_url);
+    T_CHECK(!cb_oauth_passkey_rp(&none, rp, 5, origin, sizeof origin));           // does not fit
+    T_EQ_STR(origin, "");
+}
+
 // ON, the whole trip: a password sign-in, a passkey added from the consent page, then a sign-in with the passkey alone
 // to a code, a token and the protected route.
 static void add_then_sign_in_with_the_passkey(void) {
@@ -927,6 +956,12 @@ static void sign_in_refusals(void) {
     T_EQ_INT(sign_in(&fl, &c, handle, &same), 401);
     T_CHECK(logged(seq, "refused: sign count"));
     T_CHECK(logged(seq, "cloned passkey"));
+    // A login form token that is not this page's: refused before a passkey byte is read.
+    refill();
+    login_page(&fl);
+    cb_strlcpy(fl.csrf, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", sizeof fl.csrf);
+    ceremony wrong_csrf = { 0 };
+    T_EQ_INT(sign_in(&fl, &c, handle, &wrong_csrf), 403);
     // After all of that, the passkey still signs in.
     login_page(&fl);
     T_EQ_INT(sign_in(&fl, &c, handle, &ok), 200);
@@ -991,13 +1026,17 @@ static void add_refusals(void) {
     ceremony stolen = { .challenge = alices_challenge };
     T_EQ_INT(add_passkey(&fl, &c, &stolen), 400);
     T_CHECK(logged(seq, "refused: challenge"));
-    // A register challenge offered to the sign-in step: another ceremony's.
+    // A register challenge offered to the sign-in step: another ceremony's. Bob adds the passkey, then signs in with it
+    // over the challenge alice's consent page was issued to register one.
+    refill();
     login_page(&fl);
     T_EQ_INT(do_login(&fl, "bob", PASSWORD), 200);
     take_page(&fl);
+    T_EQ_INT(add_passkey(&fl, &c, &(ceremony){ 0 }), 200);   // bob has this passkey now
+    login_page(&fl);
+    T_EQ_INT(do_login(&fl, "alice", PASSWORD), 200);
     char reg_challenge[64];
     attr_of("challenge", reg_challenge, sizeof reg_challenge);
-    T_EQ_INT(add_passkey(&fl, &c, &(ceremony){ 0 }), 200);   // bob has this passkey now
     login_page(&fl);
     seq = cb_log_last_seq();
     char bob_handle[32];
@@ -1007,6 +1046,7 @@ static void add_refusals(void) {
     ceremony kind = { .challenge = reg_challenge };
     T_EQ_INT(sign_in(&fl, &c, bob_handle, &kind), 401);
     T_CHECK(logged(seq, "refused: challenge"));
+    T_EQ_INT(sign_in(&fl, &c, bob_handle, &(ceremony){ 0 }), 200);   // the page's own challenge: bob's passkey holds
     // The same credential id again, for alice: refused, the first stays bob's.
     login_page(&fl);
     T_EQ_INT(do_login(&fl, "alice", PASSWORD), 200);
@@ -1121,6 +1161,7 @@ int main(void) {
     T_RUN(off_pages_match_the_golden);
     T_RUN(off_endpoint_pages_are_as_before);
     T_RUN(off_has_no_script_and_no_steps);
+    T_RUN(relying_party_of_the_issuer);
     T_RUN(on_the_pages_offer_a_passkey);
     T_RUN(add_then_sign_in_with_the_passkey);
     T_RUN(sign_in_refusals);
