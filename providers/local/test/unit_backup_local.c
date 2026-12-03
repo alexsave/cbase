@@ -11,7 +11,7 @@
 #include "net/https.h"
 #include "net/loop.h"
 #include "spawn.h"
-#include "tz/tz.h"
+#include "util/clock.h"
 #include "util/err.h"
 #include "util/log.h"
 
@@ -264,8 +264,13 @@ static int w_put(void *ud, const char *key, const char *path) {
 static int w_get(void *ud, const char *key, const char *path) { (void)ud; return g_inner.get(g_inner.ud, key, path); }
 static int w_del(void *ud, const char *key) { (void)ud; g_dels++; return g_inner.del(g_inner.ud, key); }
 
+// The wall-clock ms of a UTC date and time, through the clock's own reader (no zone, no mktime).
 static int64_t at(int y, int m, int d, int hh, int mm, int ss, int ms) {
-    return ((int64_t)tz_days_from_civil(y, m, d) * 86400 + hh * 3600 + mm * 60 + ss) * 1000 + ms;
+    char t[48];
+    snprintf(t, sizeof t, "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", y, m, d, hh, mm, ss, ms);
+    int64_t out = 0;
+    T_EQ_INT(cb_iso8601_parse(t, strlen(t), &out), CB_OK);
+    return out;
 }
 
 typedef struct {
