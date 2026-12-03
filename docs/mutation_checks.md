@@ -2382,3 +2382,18 @@ Each was run on the test named, restored by editing back, and the file touched a
 - tools/tz_gen.py: a window that stops counting at two offsets -> the self-test red (`15 transitions inside one window: 2 offsets counted, want 16`).
 - On tzdata 2026f the fullest window of any zone holds 2 offsets, against a limit of 16 (printed by `make tz-update`).
 - Item 7, RFC 8536's range of a utoff (tools/tz_gen.py's self-test, the cases -89999 and 93599 taken, -90000, 93600, -2**31 and 2**31-1 refused). The bounds widened to the 32-bit range -> red (`a type with utoff -90000 is taken, want refused`); the lower bound off by one (-89998) -> red (-89999 refused); the upper bound off by one either way (93598, 93600) -> red.
+
+## Foreign keys enforced
+
+All in providers/local/src/store/store_sqlite.c; the tests are providers/local/test/unit_foreign_keys.c.
+
+- store_sqlite.c: `apply_schema` does not turn enforcement back on after the open's transaction -> `every_connection_enforces` `w == 1`.
+- store_sqlite.c: `fail` maps SQLITE_CONSTRAINT_FOREIGNKEY to CB_E_NOT_FOUND again -> `a_dangling_child_is_refused_and_a_parent_cascades` `cb_sql_write(s, add_child, bad) == CB_E_CONFLICT`.
+- store_sqlite.c: `fail` does not log the foreign key -> `a_dangling_child_is_refused_and_a_parent_cascades` `strstr(logged(seq, "foreign key"), "foreign key constraint failed")`.
+- store_sqlite.c: `apply_schema` leaves enforcement on in the open's transaction (`fk_enforce(q, false)` dropped) -> `a_migration_may_rebuild_a_referenced_table` `scalar("SELECT count(*) FROM child") == 2` (the drop cascaded the children away).
+- store_sqlite.c: `apply_schema` does not call `foreign_key_check` before the COMMIT -> `a_migration_that_leaves_a_dangling_child_fails_the_open` `open_migs(LEAVE, 3, &s) == CB_E_STATE`.
+- store_sqlite.c: `foreign_key_check` answers CB_OK on a violation -> `a_migration_that_leaves_a_dangling_child_fails_the_open` `open_migs(LEAVE, 3, &s) == CB_E_STATE`, and `a_database_that_breaks_its_schema_is_refused` `open_app(&SCHEMA_APP, &s) == CB_E_STATE`.
+- store_sqlite.c: the message gives the total less one -> `a_database_that_breaks_its_schema_is_refused` `strstr(m, "3 row(s)")`.
+- store_sqlite.c: the list names six rows (FK_NAMED 6) -> `a_database_that_breaks_its_schema_is_refused` `strstr(m, "child rowid 6") == NULL`.
+- store_sqlite.c: the check before the migrations dropped (`migrating` false) -> `what_the_database_held_is_not_blamed_on_a_migration` `*logged(seq, "app migrations") == 0`.
+- store_sqlite.c: the message of a migrating open without the migrations' range -> `a_migration_that_leaves_a_dangling_child_fails_the_open` `strstr(logged(seq, "app migrations 2..3: foreign key violation at commit"), "2..3")`.

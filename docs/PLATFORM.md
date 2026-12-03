@@ -107,6 +107,12 @@ Before migrating an existing database (a stored version from 1 to n-1, not `:mem
 `cb_store_app_version` answers the version applied (0 for a fresh database or a product with no migrations).
 The DynamoDB backend ignores `sql_migrations`.
 
+The `REFERENCES` clauses of `sql_schema` are enforced: the local store turns `PRAGMA foreign_keys` on for its connection before anything else runs and refuses to open if SQLite does not answer 1.
+`ON DELETE CASCADE` and `ON DELETE SET NULL` work, and a write that names a missing parent, or removes a parent that a child still needs, answers `CB_E_CONFLICT` (as a duplicate key does) with a log line that names foreign keys.
+The open's transaction (the schema, `sql_upgrade` and the migrations) runs with enforcement off, as SQLite's recipe for changing a table has it, so a step may rebuild a referenced table: create the new one, copy, drop the old, rename, and the children keep pointing at it.
+Before the COMMIT, `PRAGMA foreign_key_check` judges the whole database; a row that breaks its reference fails the open and rolls it back, with a log line that names the migrations that ran ("app migrations 2..3: foreign key violation at commit: ...") or, for a violation the database already held, "foreign key check".
+The line gives the number of rows and the table, rowid and parent table of the first five.
+
 ### 2.3 Topics, subscriptions and authorization, as data
 
 A push names a target (`cb_rt_to`, `core/src/realtime/realtime.h`): one of the app's topic families with its `{user}` and `{doc}` filled in by `cb_rt_topic`, which refuses any id that could add a level or a wildcard.
