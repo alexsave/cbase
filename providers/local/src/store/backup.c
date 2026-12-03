@@ -5,7 +5,6 @@
 #include "store/blob_dir.h"
 #include "store/store.h"
 #include "net/https.h"
-#include "tz/tz.h"
 #include "util/clock.h"
 #include "util/err.h"
 #include "util/log.h"
@@ -274,7 +273,7 @@ static int64_t day_of(int64_t ms) { return ms >= 0 ? ms / DAY_MS : -((-ms + DAY_
 static void day_text(int64_t day, char *out, size_t cap) {
     int64_t y;
     int m, d;
-    tz_civil_from_days(day, &y, &m, &d);
+    cb_civil_from_days(day, &y, &m, &d);
     snprintf(out, cap, "%04lld-%02d-%02d", (long long)y, m, d);
 }
 
