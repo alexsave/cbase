@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"x","arguments":{"big":9223372036854775808,"min":-9223372036854775808,"f":1.0,"e":1e400,"z":"a\u0000b","\u0000":1}}}

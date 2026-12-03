@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"a-1","method":"tools/call","params":{"name":"paint","arguments":{"colour":"red","coats":null,"tags":["a","b"],"opts":{"depth":2,"note":"café 😀"},"ratio":-0.5e+3,"flag":true}}}
