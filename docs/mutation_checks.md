@@ -2366,3 +2366,6 @@ Each was run on the test named, restored by editing back, and the file touched a
 - tools/tz_libc_oracle.c: the staleness check ignoring the platform -> red (the Darwin entries of the real list are called stale on Linux, and the stale entry of another platform is an error).
 - tools/tz_libc_oracle.c: the staleness check removed -> `a stale entry of this platform is not an error` red.
 - The Darwin entries themselves (Nuuk, Godthab, Scoresbysund from 2038) could not be checked here: no macOS libc runs on Linux. They are taken from the review's measurement, are inert on other platforms (the cases above), and the staleness check calls them out on the first Darwin run if they no longer hold.
+- Item 4, APP_TZ_HISTORY (tools/tz_zones_test.sh, on a minimal product it writes into its temp directory). cbase.mk: the APP_TZ_ZONES refusal made unreachable (`ifneq (x,x)`) -> `APP_TZ_HISTORY with APP_TZ_ZONES is not refused` red.
+- cbase.mk: the value check made always false (`$(strip $(APP_TZ_HISTORY)),$(strip $(APP_TZ_HISTORY))`) -> `APP_TZ_HISTORY=yes is not refused` red.
+- cbase.mk: `lib/tz/tzhist.c` left out of the link under APP_TZ_HISTORY -> `a product with APP_TZ_HISTORY := 1 does not link` red.
