@@ -1,5 +1,8 @@
 # Mutation checks
 
+This file is closed: it holds the records up to 2026-12-03, and nothing more is added to it (tools/repo_gate_test.sh holds it to its hash).
+A new record is a file of its own in docs/mutation_checks/, one per change, so changes made side by side never edit the same lines; docs/mutation_checks/README.md says how.
+
 Every test in cbase was mutation-checked: the code it covers was broken, the named assertion went red, and the code was restored by rewriting it (never `git checkout`) with its objects deleted, because make compares whole seconds.
 Each line is: file, mutation, the assertion that failed.
 This file collects the six builders' records and the integration's; DESIGN.md says what each module is.
