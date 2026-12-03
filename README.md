@@ -477,6 +477,8 @@ static const cb_app APP = {
 
 The people are the platform's accounts.
 [docs/OAUTH.md](docs/OAUTH.md) is the whole description (the flow, each endpoint, the threat model), [example/mcp_todo/](example/mcp_todo/) is a complete app with a smoke test, and RUNBOOK.md has the steps to run one behind HTTPS and add it to Claude.
+An app that serves MCP tools need not write that route at all: it declares a table of tools in `cb_app.mcp_tools`, and the platform serves them at the resource path, JSON-RPC and argument checks included ([docs/PLATFORM.md section 2.13](docs/PLATFORM.md), `core/src/mcp/mcp.h`).
+[example/mcp_todo/](example/mcp_todo/) is such an app.
 
 - TypeScript: coming soon.
 - Swift: coming soon.

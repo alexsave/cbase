@@ -10,7 +10,10 @@
 // A TOOL is a name, a description, a table of parameters and a function. tools/list writes each
 // tool's inputSchema from the parameter table, and tools/call holds the arguments to the same table
 // before the function runs, so a function sees only arguments of the kinds it declared (a required
-// one present, a string within its max_len and enum, an object's known members of their kinds).
+// one present, a string within its max_len and enum and holding no NUL, an object's known members of
+// their kinds, a strict object's members all known). A refusal is JSON-RPC -32602 naming the
+// parameter's path ("argument opts.tags[2]: must be string"); then cb_app.mcp_before runs, then the
+// function.
 //
 //     static const char *const COLOURS[] = { "red", "green", NULL };
 //     static const cb_mcp_param PAINT[] = {
