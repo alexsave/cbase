@@ -241,6 +241,8 @@ def check_future(zone, trans, first, rule, horizon, notes):
 
 # ---- the history ----------------------------------------------------------------------------------
 
+UTOFF_MIN, UTOFF_MAX = -89999, 93599   # RFC 8536 section 3.2's range of a type's utoff; -2**31 is never valid, and lib/tz negates offsets
+
 WINDOW_MAX = [0]   # the fullest window of any zone so far, reported at the end
 
 ABBR_OK = re.compile(r"^[A-Za-z0-9+-]{1,7}$")
@@ -316,7 +318,7 @@ def history(zone, trans, first, rule):
             types.append(ty)
         idx.append(types.index(ty))
     for off, dst, ab in types:
-        if not ABBR_OK.match(ab) or not -2**31 <= off < 2**31:
+        if not ABBR_OK.match(ab) or not UTOFF_MIN <= off <= UTOFF_MAX:
             die("%s: a type lib/tz cannot hold: %r" % (zone, (off, dst, ab)))
     if len(types) > 256:
         die("%s: more than 256 types" % zone)
@@ -632,6 +634,15 @@ def self_test():
         got = window_offsets([1000000 + 60 * i for i in range(n)], [60 * (i + 1) for i in range(n)], 0, fixed)
         if got != want:
             print("tz_gen self-test: %d transitions inside one window: %d offsets counted, want %d" % (n, got, want))
+            return 1
+    for off, ok in ((-89999, True), (93599, True), (-90000, False), (93600, False), (-2**31, False), (2**31 - 1, False)):
+        try:
+            history("Test/Utoff", [(1000000, off, 0, "AAA"), (2000000, 0, 0, "XXX")], (0, 0, "LMT"), Rule("XXX0"))
+            took = True
+        except SystemExit:
+            took = False
+        if took != ok:
+            print("tz_gen self-test: a type with utoff %d is %s, want %s" % (off, "taken" if took else "refused", "taken" if ok else "refused"))
             return 1
     over = [(1000000 + 60 * i, 60 * (i + 1), 0, "T%d" % i) for i in range(16)] + [(1000960, 1020, 0, "CCC")]
     try:
