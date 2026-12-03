@@ -75,10 +75,14 @@ static void h_server_metadata(cb_ctx *ctx, const cb_http_req *req, cb_http_res *
         return;
     }
     char authz[640], token[640], reg[640], revoke[640], scopes[sizeof ctx->cfg->oauth_scopes + 24];
-    snprintf(authz, sizeof authz, "%s/authorize", issuer);
-    snprintf(token, sizeof token, "%s/token", issuer);
-    snprintf(reg, sizeof reg, "%s/register", issuer);
-    snprintf(revoke, sizeof revoke, "%s/revoke", issuer);
+    if (!cb_oauth_endpoint_url(ctx, CB_OAUTH_EP_AUTHORIZE, authz, sizeof authz) ||
+        !cb_oauth_endpoint_url(ctx, CB_OAUTH_EP_TOKEN, token, sizeof token) ||
+        !cb_oauth_endpoint_url(ctx, CB_OAUTH_EP_REGISTER, reg, sizeof reg) ||
+        !cb_oauth_endpoint_url(ctx, CB_OAUTH_EP_REVOKE, revoke, sizeof revoke)) {
+        CB_ERROR("oauth", "an endpoint URL does not fit: CBASE_PUBLIC_URL is too long");
+        cb_auth_http_failed(res, CB_E_STATE);
+        return;
+    }
     // offline_access is advertised here only (never in the resource's scopes_supported nor a challenge):
     // a client that appends it asks for a refresh token, which every grant gets (OAUTH_PLAN.md section 2).
     snprintf(scopes, sizeof scopes, "%s%soffline_access", ctx->cfg->oauth_scopes, ctx->cfg->oauth_scopes[0] ? " " : "");
@@ -157,25 +161,40 @@ static void h_register(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
 
 // ---- the routes --------------------------------------------------------------------------
 
-#define WELL_KNOWN_PRM "/.well-known/oauth-protected-resource"
-
-// The path of the resource's own metadata, WELL_KNOWN_PRM + the resource path: built at registration
-// from the configuration (a route's pattern outlives the router: one static, set once at boot).
-static char g_prm_path[sizeof WELL_KNOWN_PRM + 132];
+// The metadata documents' paths, built at registration from the configuration (a route's pattern outlives the
+// router: statics, set once at boot). The protected resource's document is asked for at
+//   WELL_KNOWN_PRM                                  (the bare form),
+//   WELL_KNOWN_PRM + resource path                  (RFC 9728 for an issuer with no path),
+//   WELL_KNOWN_PRM + issuer path + resource path    (RFC 9728 section 3.1 with the well-known segment inserted
+//                                                    ahead of the path, when the issuer has one)
+// and the authorization server's at WELL_KNOWN_AS and, when the issuer has a path, WELL_KNOWN_AS + issuer path (RFC 8414
+// section 3.1). A proxy that strips the issuer's path prefix forwards the two inserted forms unchanged. Two forms that
+// are the same string (an issuer with no path) are one route.
+static char g_prm_path[sizeof CB_OAUTH_WELL_KNOWN_PRM + 132];
+static char g_prm_inserted[sizeof CB_OAUTH_WELL_KNOWN_PRM + 600 + 132];
+static char g_as_inserted[sizeof CB_OAUTH_WELL_KNOWN_AS + 600];
 
 int cb_oauth_routes(cb_ctx *ctx) {
-    snprintf(g_prm_path, sizeof g_prm_path, "%s%s", WELL_KNOWN_PRM, ctx->cfg->oauth_resource_path);
-    const cb_route routes[] = {
-        { "GET", WELL_KNOWN_PRM, CB_ROUTE_INLINE, h_resource_metadata, 0, 0 },
-        { "GET", g_prm_path, CB_ROUTE_INLINE, h_resource_metadata, 0, 0 },
-        { "GET", "/.well-known/oauth-authorization-server", CB_ROUTE_INLINE, h_server_metadata, 0, 0 },
-        { "POST", "/register", CB_ROUTE_POOL, h_register, 0, CB_OAUTH_REGISTER_BODY_MAX },
-        { "GET", "/authorize", CB_ROUTE_POOL, cb_oauth_h_authorize_get, 0, 0 },
-        { "POST", "/authorize", CB_ROUTE_POOL, cb_oauth_h_authorize_post, 0, CB_OAUTH_AUTHORIZE_BODY_MAX },
-        { "POST", "/token", CB_ROUTE_POOL, cb_oauth_h_token, 0, CB_OAUTH_TOKEN_BODY_MAX },
-        { "POST", "/revoke", CB_ROUTE_POOL, cb_oauth_h_revoke, 0, CB_OAUTH_TOKEN_BODY_MAX },
-    };
-    return cb_router_add_all(ctx->router, routes, (int)(sizeof routes / sizeof routes[0]));
+    char ipath[600];
+    if (!cb_oauth_issuer_path(ctx, ipath, sizeof ipath)) ipath[0] = 0;   // no usable issuer: the handlers answer 503
+    snprintf(g_prm_path, sizeof g_prm_path, "%s%s", CB_OAUTH_WELL_KNOWN_PRM, ctx->cfg->oauth_resource_path);
+    snprintf(g_prm_inserted, sizeof g_prm_inserted, "%s%s%s", CB_OAUTH_WELL_KNOWN_PRM, ipath, ctx->cfg->oauth_resource_path);
+    snprintf(g_as_inserted, sizeof g_as_inserted, "%s%s", CB_OAUTH_WELL_KNOWN_AS, ipath);
+    cb_route routes[10];
+    int n = 0;
+    routes[n++] = (cb_route){ "GET", CB_OAUTH_WELL_KNOWN_PRM, CB_ROUTE_INLINE, h_resource_metadata, 0, 0 };
+    routes[n++] = (cb_route){ "GET", g_prm_path, CB_ROUTE_INLINE, h_resource_metadata, 0, 0 };
+    if (strcmp(g_prm_inserted, g_prm_path) != 0)
+        routes[n++] = (cb_route){ "GET", g_prm_inserted, CB_ROUTE_INLINE, h_resource_metadata, 0, 0 };
+    routes[n++] = (cb_route){ "GET", CB_OAUTH_WELL_KNOWN_AS, CB_ROUTE_INLINE, h_server_metadata, 0, 0 };
+    if (strcmp(g_as_inserted, CB_OAUTH_WELL_KNOWN_AS) != 0)
+        routes[n++] = (cb_route){ "GET", g_as_inserted, CB_ROUTE_INLINE, h_server_metadata, 0, 0 };
+    routes[n++] = (cb_route){ "POST", "/register", CB_ROUTE_POOL, h_register, 0, CB_OAUTH_REGISTER_BODY_MAX };
+    routes[n++] = (cb_route){ "GET", "/authorize", CB_ROUTE_POOL, cb_oauth_h_authorize_get, 0, 0 };
+    routes[n++] = (cb_route){ "POST", "/authorize", CB_ROUTE_POOL, cb_oauth_h_authorize_post, 0, CB_OAUTH_AUTHORIZE_BODY_MAX };
+    routes[n++] = (cb_route){ "POST", "/token", CB_ROUTE_POOL, cb_oauth_h_token, 0, CB_OAUTH_TOKEN_BODY_MAX };
+    routes[n++] = (cb_route){ "POST", "/revoke", CB_ROUTE_POOL, cb_oauth_h_revoke, 0, CB_OAUTH_TOKEN_BODY_MAX };
+    return cb_router_add_all(ctx->router, routes, n);
 }
 
 // ---- cb_oauth_require --------------------------------------------------------------------
@@ -194,7 +213,7 @@ static void quoted(cb_buf *b, const char *s) {
 
 // The challenge of a 401 or 403 (above). `error` NULL: none.
 static void challenge(cb_ctx *ctx, cb_http_res *res, int status, const char *error, const char *scope, const char *text) {
-    char issuer[600];
+    char prm[1024];
     cb_buf h;
     cb_buf_init(&h);
     cb_buf_puts(&h, "Bearer ");
@@ -209,13 +228,9 @@ static void challenge(cb_ctx *ctx, cb_http_res *res, int status, const char *err
         quoted(&h, scope);
         first = false;
     }
-    if (cb_oauth_issuer(ctx, issuer, sizeof issuer)) {
+    if (cb_oauth_prm_url(ctx, prm, sizeof prm)) {
         cb_buf_puts(&h, first ? "resource_metadata=" : ", resource_metadata=");
-        cb_buf md;
-        cb_buf_init(&md);
-        cb_buf_printf(&md, "%s/.well-known/oauth-protected-resource%s", issuer, ctx->cfg->oauth_resource_path);
-        quoted(&h, cb_buf_cstr(&md));
-        cb_buf_free(&md);
+        quoted(&h, prm);
         first = false;
     }
     if (status == 401 && scope && scope[0]) {

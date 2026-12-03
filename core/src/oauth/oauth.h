@@ -28,6 +28,38 @@
 // The issuer into out. false when the public URL is empty or does not fit.
 bool cb_oauth_issuer(const cb_ctx *ctx, char *out, size_t cap);
 
+// BEHIND A PATH PREFIX. An issuer may carry a path (https://host/openloops) when a proxy in front of the app strips
+// that prefix. Three things then depend on the path, and each has ONE owner here:
+//   - the endpoint URLs a client or a browser is sent to (cb_oauth_endpoint_url): the issuer and the endpoint's path,
+//     so a page's form posts back inside the prefix;
+//   - the well-known documents' paths (cb_oauth_issuer_path): RFC 9728 section 3.1 and RFC 8414 section 3.1 insert the
+//     well-known segment between the host and the path, so the app is also asked for
+//     /.well-known/oauth-authorization-server<issuer path> and /.well-known/oauth-protected-resource<issuer path><resource path>;
+//   - the URL a 401 names for the resource's metadata (cb_oauth_prm_url).
+#define CB_OAUTH_WELL_KNOWN_PRM "/.well-known/oauth-protected-resource"
+#define CB_OAUTH_WELL_KNOWN_AS  "/.well-known/oauth-authorization-server"
+
+// The path of the issuer ("/openloops", or "" when it has none) into out. false when there is no issuer or it does not fit.
+bool cb_oauth_issuer_path(const cb_ctx *ctx, char *out, size_t cap);
+
+// The server's endpoints, each at the issuer plus its fixed path.
+typedef enum {
+    CB_OAUTH_EP_AUTHORIZE,
+    CB_OAUTH_EP_TOKEN,
+    CB_OAUTH_EP_REGISTER,
+    CB_OAUTH_EP_REVOKE,
+} cb_oauth_endpoint;
+
+// The absolute URL of an endpoint (the issuer, then "/authorize", "/token", "/register" or "/revoke") into out. false
+// when there is no issuer or the URL does not fit. The metadata document and the pages' form actions both read it here.
+bool cb_oauth_endpoint_url(const cb_ctx *ctx, cb_oauth_endpoint ep, char *out, size_t cap);
+
+// Where a client finds the resource's metadata (RFC 9728 section 3.1): the issuer's scheme and authority, then
+// "/.well-known/oauth-protected-resource", then the resource URL's path (the issuer's path and the resource path).
+// With no issuer path that is the issuer, the well-known segment and the resource path, as it always was. This is what a
+// 401's resource_metadata names. false when there is no issuer or the URL does not fit.
+bool cb_oauth_prm_url(const cb_ctx *ctx, char *out, size_t cap);
+
 // RFC 8707 canonical form of an absolute http(s) URL, into out: the scheme and host in lowercase,
 // a port written as given unless it is the scheme's default (80, 443), no trailing slash on the
 // path (a path of only slashes is none), the path itself as given (a path is case-sensitive).
@@ -112,8 +144,8 @@ bool cb_oauth_form_verify(const cb_ctx *ctx, cb_oauth_form_kind kind, const char
 // token's user, with its aud and scope. On false the answer is written into res:
 //   - no token, or a token that is invalid, expired, revoked, of a session that ended, a first-party
 //     token, or one whose audience is not this resource: 401 with WWW-Authenticate
-//     Bearer [error="invalid_token", ]resource_metadata="<issuer>/.well-known/oauth-protected-resource
-//     <resource path>"[, scope="<scope>"]; error= only when a token was presented (RFC 6750 3.1);
+//     Bearer [error="invalid_token", ]resource_metadata="<cb_oauth_prm_url>"[, scope="<scope>"];
+//     error= only when a token was presented (RFC 6750 3.1);
 //   - a valid token that lacks a scope: 403 with Bearer error="insufficient_scope", scope="<scope>",
 //     resource_metadata="...";
 //   - the check could not run (the store, the loop): 5xx or the same request again on the pool, never
