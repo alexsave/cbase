@@ -4,6 +4,7 @@
 #include "oauth/redirect.h"
 
 #include <ctype.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -234,9 +235,16 @@ bool cb_page_csp_for(cb_buf *out, const char *redirect_uri) {
     cb_buf_puts(out, r.scheme);
     cb_buf_puts(out, "://");
     cb_buf_puts(out, r.host);
+    // The port: redirect.h gives 1..65535 or -1 (none); anything else is refused here, so the value is a uint16_t
+    // and the buffer holds ":65535" and its NUL, which the compiler can see.
+    if (r.port > 65535) {
+        cb_buf_puts(out, CB_PAGE_CSP_TAIL);
+        return false;
+    }
     if (r.port > 0) {
-        char p[8];
-        snprintf(p, sizeof p, ":%d", r.port);
+        const uint16_t port = (uint16_t)r.port;
+        char p[sizeof ":65535"];
+        snprintf(p, sizeof p, ":%u", (unsigned)port);
         cb_buf_puts(out, p);
     }
     for (const char *p = r.path; *p; p++) {
