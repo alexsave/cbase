@@ -45,4 +45,12 @@ int ca_auth_run(const cs_backend *b, int *checks);
 // no other account's. Run over its own store b opens, like ca_auth_run; the DynamoDB lane keeps none and skips it.
 int ca_passkey_run(const cs_backend *b, int *checks);
 
+// The one-account rule (store.h user_create with cb_store one_account): over its own store b opens, which must
+// start with no account. The first creation makes its account and every later one is CB_E_CLOSED with nothing
+// written, by user_create and user_create_identity alike, and of creations racing on the empty store exactly one
+// makes its account (many rounds); an identity linked to the account is kept; the account's delete opens the store
+// again; a store that held an account before the rule refuses the next creation; and without the rule a second
+// account is made.
+int ca_one_account_run(const cs_backend *b, int *checks);
+
 #endif

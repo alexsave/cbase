@@ -62,6 +62,7 @@ static int account_code(int rc) {
     case CB_AUTH_E_NEEDS_NAME: return CBW_ACCOUNT_E_NEEDS_NAME;
     case CB_AUTH_E_LINKED: return CBW_ACCOUNT_E_LINKED;
     case CB_AUTH_E_NO_PROVIDER: return CBW_ACCOUNT_E_NO_PROVIDER;
+    case CB_AUTH_E_CLOSED: return CBW_ACCOUNT_E_CLOSED;
     default: return 0;
     }
 }
@@ -69,7 +70,11 @@ static int account_code(int rc) {
 static void auth_failed(cb_http_res *res, int rc) {
     int code = account_code(rc);
     if (code)
-        cb_refuse(res, code == CBW_ACCOUNT_E_EXISTS || code == CBW_ACCOUNT_E_LINKED ? 409 : code == CBW_ACCOUNT_E_TOO_MANY ? 429 : 400,
+        cb_refuse(res,
+                  code == CBW_ACCOUNT_E_EXISTS || code == CBW_ACCOUNT_E_LINKED ? 409
+                  : code == CBW_ACCOUNT_E_TOO_MANY                             ? 429
+                  : code == CBW_ACCOUNT_E_CLOSED                               ? 403
+                                                                               : 400,
                   CBW_WHY_ACCOUNT, code);
     else if (rc == CB_E_NOT_FOUND) cb_refuse(res, 401, CBW_WHY_AUTH, 0);   // the account behind the token is gone
     else cb_auth_http_failed(res, rc);

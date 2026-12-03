@@ -973,6 +973,168 @@ static void passkey_user_delete_removes_them(void) {
     T_EQ_INT(CB_STORE_CALL(S, passkey_put, &pa), CB_OK);
 }
 
+// ---- THE ONE-ACCOUNT RULE (store.h user_create, cb_store one_account) -------------------------
+//
+// Over a store that starts empty: the first creation makes its account and every later one, by either op
+// and racing or not, is CB_E_CLOSED with nothing written; the account's delete opens the store again; and a
+// store whose product does not serve one person makes as many as it is asked.
+
+// An account's row (made by nothing yet): its email "<tag><seq>@ca<run>.example".
+static void one_row(cb_user_row *u, const char *tag) {
+    memset(u, 0, sizeof *u);
+    new_id(u->id);
+    snprintf(u->email, sizeof u->email, "%s%u@ca%08x.example", tag, SEQ, RUN);
+    snprintf(u->username, sizeof u->username, "%s%u", tag, SEQ);
+    strcpy(u->password_hash, HASH0);
+    u->created_at = now_ms();
+}
+
+static void one_ident(cb_identity_row *r, const cb_user_row *u) {
+    memset(r, 0, sizeof *r);
+    r->idp = 1;
+    snprintf(r->subject, sizeof r->subject, "one.%08x.%u", RUN, ++SEQ);
+    strcpy(r->user_id, u->id);
+    r->created_at = r->updated_at = u->created_at;
+}
+
+// No account by u's email, nor any by r's identity: nothing of a refused creation was written.
+static void nothing_of(const cb_user_row *u, const cb_identity_row *r) {
+    cb_user_row got;
+    T_EQ_INT(CB_STORE_CALL(S, user_by_email, u->email, &got), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(S, user_get, u->id, &got), CB_E_NOT_FOUND);
+    cb_identity_row ir;
+    if (r) T_EQ_INT(CB_STORE_CALL(S, identity_get, r->idp, r->subject, &ir), CB_E_NOT_FOUND);
+}
+
+static void one_account_refuses_a_second(void) {
+    S->one_account = true;
+    cb_user_row a, b, c;
+    cb_identity_row rc;
+    one_row(&a, "owner");
+    T_EQ_INT(CB_STORE_CALL(S, user_create, &a), CB_OK);
+    // A second account by a password sign-up, and by a new identity: refused, nothing written.
+    one_row(&b, "second");
+    T_EQ_INT(CB_STORE_CALL(S, user_create, &b), CB_E_CLOSED);
+    nothing_of(&b, NULL);
+    one_row(&c, "apple");
+    one_ident(&rc, &c);
+    T_EQ_INT(CB_STORE_CALL(S, user_create_identity, &c, &rc), CB_E_CLOSED);
+    nothing_of(&c, &rc);
+    // The owner's account is as it was, and an identity linked to it is kept (a sign-in by it still finds it).
+    cb_user_row got;
+    T_EQ_INT(CB_STORE_CALL(S, user_by_email, a.email, &got), CB_OK);
+    T_EQ_STR(got.id, a.id);
+    cb_identity_row ra, gr;
+    one_ident(&ra, &a);
+    T_EQ_INT(CB_STORE_CALL(S, identity_put, &ra, true), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, identity_get, ra.idp, ra.subject, &gr), CB_OK);
+    T_EQ_STR(gr.user_id, a.id);
+    // The account's delete opens the store again, here to an account made by an identity, which closes it in turn.
+    T_EQ_INT(CB_STORE_CALL(S, user_delete, a.id), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, user_create_identity, &c, &rc), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, user_create, &b), CB_E_CLOSED);
+    nothing_of(&b, NULL);
+    T_EQ_INT(CB_STORE_CALL(S, user_delete, c.id), CB_OK);
+}
+
+// THE RACE: creations at once on an empty store; exactly one makes its account.
+#define ONE_RACERS 8
+#define ONE_ROUNDS 25
+typedef struct {
+    cb_user_row     u;
+    cb_identity_row r;
+    bool            by_identity;
+    volatile int   *go;
+    int             rc;
+} one_racer;
+
+static void *one_race_main(void *ud) {
+    one_racer *t = ud;
+    while (!__atomic_load_n(t->go, __ATOMIC_ACQUIRE)) {}
+    t->rc = t->by_identity ? CB_STORE_CALL(S, user_create_identity, &t->u, &t->r) : CB_STORE_CALL(S, user_create, &t->u);
+    return NULL;
+}
+
+static void one_account_race(void) {
+    S->one_account = true;
+    int lone_wins = 0;
+    for (int round = 0; round < ONE_ROUNDS; round++) {
+        volatile int go = 0;
+        one_racer tk[ONE_RACERS];
+        pthread_t th[ONE_RACERS];
+        for (int i = 0; i < ONE_RACERS; i++) {
+            memset(&tk[i], 0, sizeof tk[i]);
+            one_row(&tk[i].u, "race");
+            tk[i].by_identity = (i + round) % 2 == 1;   // both ops race, each round a different mix
+            one_ident(&tk[i].r, &tk[i].u);
+            tk[i].go = &go;
+            T_EQ_INT(pthread_create(&th[i], NULL, one_race_main, &tk[i]), 0);
+        }
+        __atomic_store_n(&go, 1, __ATOMIC_RELEASE);
+        for (int i = 0; i < ONE_RACERS; i++) pthread_join(th[i], NULL);
+        int made = 0, winner = -1;
+        for (int i = 0; i < ONE_RACERS; i++) {
+            if (tk[i].rc == CB_OK) { made++; winner = i; }
+            else T_EQ_INT(tk[i].rc, CB_E_CLOSED);
+        }
+        T_EQ_INT(made, 1);
+        lone_wins += made == 1;
+        for (int i = 0; i < ONE_RACERS; i++)
+            if (i != winner) nothing_of(&tk[i].u, tk[i].by_identity ? &tk[i].r : NULL);
+        if (winner >= 0) T_EQ_INT(CB_STORE_CALL(S, user_delete, tk[winner].u.id), CB_OK);   // empty again for the next round
+    }
+    T_EQ_INT(lone_wins, ONE_ROUNDS);
+}
+
+// A store that held its account before its product served one person refuses the next creation all the same.
+static void one_account_switched_on_over_an_account(void) {
+    S->one_account = false;
+    cb_user_row a, b;
+    one_row(&a, "before");
+    T_EQ_INT(CB_STORE_CALL(S, user_create, &a), CB_OK);
+    S->one_account = true;
+    one_row(&b, "after");
+    T_EQ_INT(CB_STORE_CALL(S, user_create, &b), CB_E_CLOSED);
+    nothing_of(&b, NULL);
+    T_EQ_INT(CB_STORE_CALL(S, user_create, &b), CB_E_CLOSED);   // and again, now by the rule's own write
+    T_EQ_INT(CB_STORE_CALL(S, user_delete, a.id), CB_OK);
+}
+
+// Without the rule, a second account (and a third by an identity) is made as ever.
+static void one_account_unset_makes_a_second(void) {
+    S->one_account = false;
+    cb_user_row a, b, c;
+    cb_identity_row rc;
+    one_row(&a, "first");
+    one_row(&b, "second");
+    one_row(&c, "third");
+    one_ident(&rc, &c);
+    T_EQ_INT(CB_STORE_CALL(S, user_create, &a), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, user_create, &b), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, user_create_identity, &c, &rc), CB_OK);
+    cb_user_row got;
+    T_EQ_INT(CB_STORE_CALL(S, user_by_email, b.email, &got), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, user_by_email, c.email, &got), CB_OK);
+}
+
+int ca_one_account_run(const cs_backend *b, int *checks) {
+    RUN = ((unsigned)getpid() << 8) ^ (unsigned)SEQ ^ 0xc1000000u;
+    S = b->open ? b->open(b->ud) : NULL;
+    T_CHECK(S != NULL);
+    if (S) {
+        fprintf(stderr, "conformance/one-account: %s, run %08x\n", b->name, RUN);
+        T_RUN(one_account_refuses_a_second);
+        T_RUN(one_account_race);
+        T_RUN(one_account_switched_on_over_an_account);
+        T_RUN(one_account_unset_makes_a_second);
+        cb_store_close(S);
+        S = NULL;
+    }
+    if (checks) *checks = t_checks;
+    fprintf(stderr, "conformance/one-account: %s, %d cases, %d checks, %d failed\n", b->name, t_tests, t_checks, t_failed);
+    return t_failed;
+}
+
 int ca_passkey_run(const cs_backend *b, int *checks) {
     RUN = ((unsigned)getpid() << 8) ^ (unsigned)SEQ ^ 0xcb000000u;
     S = b->open ? b->open(b->ud) : NULL;

@@ -865,6 +865,49 @@ static void link_rules(void) {
     teardown();
 }
 
+// ONE ACCOUNT (cbase/app.h one_account): the owner's sign-up makes the account; a second sign-up is 403
+// CBW_ACCOUNT_E_CLOSED, and so is Apple's sign-in for an identity no account has (asked for a name first,
+// as ever, then refused with nothing written); the identity the owner linked still signs in to the owner.
+static void one_account_signup_and_apple(void) {
+    setup(true);
+    g_ctx.store->one_account = true;   // the store holds the switch (store.h cb_store one_account)
+    T_EQ_INT(signup("OWNER"), 200);
+    session owner;
+    T_CHECK(read_session(&owner));
+    T_EQ_INT(signup("SECOND"), 403);
+    T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_CLOSED));
+    cb_user_row u;
+    T_EQ_INT(CB_STORE_CALL(g_ctx.store, user_by_email, "second@accounts.example", &u), CB_E_NOT_FOUND);
+    // A new identity: its name is asked, then the account it would make is refused.
+    char tok[16384];
+    cb_strlcpy(tok, tok_for("apple.one.new"), sizeof tok);
+    T_EQ_INT(oidc(NULL, CBW_IDP_APPLE, 0, tok, NONCE, NULL, NULL), 400);
+    T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_NEEDS_NAME));
+    T_EQ_INT(oidc(NULL, CBW_IDP_APPLE, 0, tok, NONCE, NULL, "APPLER"), 403);
+    T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_CLOSED));
+    cb_identity_row r;
+    T_EQ_INT(identity_of("apple.one.new", &r), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(g_ctx.store, user_by_email, "appler@accounts.example", &u), CB_E_NOT_FOUND);
+    // The owner links an identity; it signs in to the owner, the rule notwithstanding.
+    T_EQ_INT(oidc(owner.access, CBW_IDP_APPLE, CBW_OIDC_LINK, tok_for("apple.one.owner"), NONCE, NULL, NULL), 204);
+    T_EQ_INT(oidc(NULL, CBW_IDP_APPLE, 0, tok_for("apple.one.owner"), NONCE, NULL, NULL), 200);
+    session s;
+    T_CHECK(read_session(&s));
+    T_EQ_STR(s.user_id, owner.user_id);
+    T_EQ_STR(s.name, "OWNER");
+    teardown();
+}
+
+// The same server without the rule makes a second account, by either path.
+static void one_account_unset_makes_more(void) {
+    setup(true);
+    T_CHECK(!g_ctx.store->one_account);
+    T_EQ_INT(signup("FIRST"), 200);
+    T_EQ_INT(signup("SECOND"), 200);
+    T_EQ_INT(oidc(NULL, CBW_IDP_APPLE, 0, tok_for("apple.more"), NONCE, NULL, "THIRD"), 200);
+    teardown();
+}
+
 // The races the store settles: an identity made between this request's read and its write.
 static int g_hide_gets;
 static const cb_store_ops *g_real;
@@ -1014,6 +1057,8 @@ int main(void) {
     T_RUN(a_failed_exchange_does_not_fail_the_sign_in);
     T_RUN(a_far_exp_signs_in_at_the_bound_only);
     T_RUN(link_rules);
+    T_RUN(one_account_signup_and_apple);
+    T_RUN(one_account_unset_makes_more);
     T_RUN(races);
     T_RUN(delete_revokes_at_apple);
     T_RUN(route_refusals);

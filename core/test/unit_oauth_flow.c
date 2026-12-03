@@ -27,7 +27,9 @@
 #include "util/str.h"
 
 #include <openssl/sha.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 static cb_config g_cfg;
 static cb_ctx    g_ctx;
@@ -96,11 +98,37 @@ static void setup_with(bool signup) {
 }
 static void setup(void) { setup_with(false); }
 
+// The same server with sign-up on over the real SQL store in a fresh file (g_sql_db), for the rules that store
+// decides (one_account: cbase/app.h, store.h user_create). teardown closes it.
+static char g_sql_db[512];
+static void setup_sql(bool one_account) {
+    setup_with(true);
+    cb_auth_free(g_ctx.auth);
+    auth_fakestore_free(g_ctx.store);
+    const char *tmp = getenv("TMPDIR");
+    snprintf(g_sql_db, sizeof g_sql_db, "%s/cbase-oauth-flow-%d.sqlite", tmp && *tmp ? tmp : "/tmp", (int)getpid());
+    unlink(g_sql_db);
+    T_EQ_INT(cb_store_open_sqlite(g_sql_db, &g_ctx.store), CB_OK);
+    g_ctx.store->one_account = one_account;
+    T_EQ_INT(cb_auth_new(&g_ctx, &g_ctx.auth), CB_OK);
+}
+
 static void teardown(void) {
     cb_auth_now = cb_now_ms;
     cb_router_free(g_ctx.router);
     cb_auth_free(g_ctx.auth);
-    auth_fakestore_free(g_ctx.store);
+    if (g_sql_db[0]) {
+        cb_store_close(g_ctx.store);
+        char side[600];
+        unlink(g_sql_db);
+        snprintf(side, sizeof side, "%s-wal", g_sql_db);
+        unlink(side);
+        snprintf(side, sizeof side, "%s-shm", g_sql_db);
+        unlink(side);
+        g_sql_db[0] = 0;
+    } else {
+        auth_fakestore_free(g_ctx.store);
+    }
     memset(&g_ctx, 0, sizeof g_ctx);
 }
 
@@ -1274,6 +1302,72 @@ static void consent_deny_and_signup(void) {
     teardown();
 }
 
+// ONE ACCOUNT (cbase/app.h one_account), on the SQL store: the login page offers sign-up while the store holds no
+// account and makes the owner's; from then on it offers none, and a sign-up step sent anyway is the page's
+// "Sign-up is closed" (403) with nothing made, while the owner still signs in.
+static bool count_user(const cb_user_row *r, void *ud) {
+    (void)r;
+    (void)ud;
+    return true;
+}
+static int users(void) { return CB_STORE_CALL(g_ctx.store, users_list, "", 0, 0, count_user, NULL); }
+
+static void one_account_login_page(void) {
+    setup_sql(true);
+    flow fl;
+    memset(&fl, 0, sizeof fl);
+    make_client("none", REDIRECT, fl.client_id, fl.secret);
+    authz_args a = args_for(fl.client_id);
+    T_EQ_INT(authorize(&a), 200);
+    T_CHECK(body_has("Create account"));   // no account yet: the owner's is made here
+    take_page(&fl);
+    form f;
+    login_body(&fl, "owner", "a-long-enough-password", "signup", &f);
+    T_EQ_INT(post("/authorize", f_str(&f)), 200);
+    f_free(&f);
+    T_CHECK(body_has("Allow access?"));
+    T_EQ_INT(users(), 1);
+    // The account exists: no sign-up offered.
+    T_EQ_INT(authorize(&a), 200);
+    T_CHECK(!body_has("Create account"));
+    T_CHECK(body_has("Sign in"));
+    // A sign-up step sent anyway: the store refuses it, the page says so, nothing is made.
+    take_page(&fl);
+    login_body(&fl, "second", "a-long-enough-password", "signup", &f);
+    T_EQ_INT(post("/authorize", f_str(&f)), 403);
+    f_free(&f);
+    T_CHECK(body_has("Sign-up is closed"));
+    T_CHECK(!body_has("Create account"));
+    check_page();
+    T_EQ_INT(users(), 1);
+    // The owner signs in as ever.
+    take_page(&fl);
+    T_EQ_INT(do_login(&fl, "owner", "a-long-enough-password"), 200);
+    T_CHECK(body_has("Allow access?"));
+    teardown();
+}
+
+// Without the rule, the same page on the same store keeps offering sign-up and makes a second account.
+static void one_account_unset_login_page(void) {
+    setup_sql(false);
+    flow fl;
+    memset(&fl, 0, sizeof fl);
+    make_client("none", REDIRECT, fl.client_id, fl.secret);
+    authz_args a = args_for(fl.client_id);
+    form f;
+    const char *const names[] = { "first", "second" };
+    for (int i = 0; i < 2; i++) {
+        T_EQ_INT(authorize(&a), 200);
+        T_CHECK(body_has("Create account"));
+        take_page(&fl);
+        login_body(&fl, names[i], "a-long-enough-password", "signup", &f);
+        T_EQ_INT(post("/authorize", f_str(&f)), 200);
+        f_free(&f);
+        T_EQ_INT(users(), i + 1);
+    }
+    teardown();
+}
+
 // A confidential client: the secret by Basic or in the body; wrong or missing is 401 invalid_client.
 static void client_authentication(void) {
     setup();
@@ -1536,6 +1630,8 @@ int main(void) {
     T_RUN(lockout_through_the_form);
     T_RUN(authorize_is_rate_limited);
     T_RUN(consent_deny_and_signup);
+    T_RUN(one_account_login_page);
+    T_RUN(one_account_unset_login_page);
     T_RUN(client_authentication);
     T_RUN(revoke_rules);
     T_RUN(pages_escape_and_carry_headers);
