@@ -241,6 +241,8 @@ def check_future(zone, trans, first, rule, horizon, notes):
 
 # ---- the history ----------------------------------------------------------------------------------
 
+WINDOW_MAX = [0]   # the fullest window of any zone so far, reported at the end
+
 ABBR_OK = re.compile(r"^[A-Za-z0-9+-]{1,7}$")
 
 
@@ -273,6 +275,34 @@ def trim(zone, trans, first, rule):
     return trans[:k]
 
 
+def window_offsets_limit():
+    """TZ_WINDOW_OFFS, read from lib/tz/tz.c, which owns it."""
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib", "tz", "tz.c")).read()
+    m = re.search(r"^#define TZ_WINDOW_OFFS (\d+)$", src, re.M)
+    if not m:
+        die("lib/tz/tz.c has no '#define TZ_WINDOW_OFFS n' line")
+    return int(m[1])
+
+
+def window_offsets(at, offs, first_off, rule):
+    """The most distinct offsets any window [x, x + 2M] holds, M the largest |offset| of the zone (lib/tz/tz.c's
+    local-to-UTC window is [L - M, L + M]): the offset in force at x and the offset each transition in (x, x + 2M]
+    starts, with the rule's two once the window reaches past the last transition. at and offs are the
+    kept transitions and the offset each starts. The windows that can be fullest begin at a transition, or just
+    before the first."""
+    m = max([abs(first_off)] + [abs(o) for o in offs] + ([abs(rule.std_off), abs(rule.dst_off)] if rule.dst else [abs(rule.std_off)]))
+    worst = 0
+    for x, state, k in [(at[0] - 1, first_off, 0)] + [(at[j], offs[j], j + 1) for j in range(len(at))]:
+        seen = {state}
+        while k < len(at) and at[k] <= x + 2 * m:
+            seen.add(offs[k])
+            k += 1
+        if x + 2 * m > at[-1] and rule.dst:
+            seen |= {rule.std_off, rule.dst_off}
+        worst = max(worst, len(seen))
+    return worst
+
+
 def history(zone, trans, first, rule):
     """(at, idx, types) of a zone, or None when the rule holds at every instant. Type 0 is the file's."""
     kept = trim(zone, trans, first, rule)
@@ -290,6 +320,11 @@ def history(zone, trans, first, rule):
             die("%s: a type lib/tz cannot hold: %r" % (zone, (off, dst, ab)))
     if len(types) > 256:
         die("%s: more than 256 types" % zone)
+    limit = window_offsets_limit()
+    worst = window_offsets([t[0] for t in kept], [t[1] for t in kept], first[0], rule)
+    if worst > limit:
+        die("%s: a window of its largest offset either side of a local time holds %d distinct offsets, lib/tz/tz.c keeps %d (TZ_WINDOW_OFFS)" % (zone, worst, limit))
+    WINDOW_MAX[0] = max(WINDOW_MAX[0], worst)
     return (tuple(t[0] for t in kept), tuple(idx), tuple(types))
 
 
@@ -591,6 +626,28 @@ def self_test():
         if is_rearguard(footer) != want:
             print("tz_gen self-test: %s: is_rearguard is %s, want %s" % (what, not want, want))
             return 1
+    # a window of 17 offsets a minute apart is over the limit of 16, one of 16 is not
+    fixed = Rule("CCC-0:15")
+    for n, want in ((15, 16), (16, 17)):
+        got = window_offsets([1000000 + 60 * i for i in range(n)], [60 * (i + 1) for i in range(n)], 0, fixed)
+        if got != want:
+            print("tz_gen self-test: %d transitions inside one window: %d offsets counted, want %d" % (n, got, want))
+            return 1
+    over = [(1000000 + 60 * i, 60 * (i + 1), 0, "T%d" % i) for i in range(16)] + [(1000960, 1020, 0, "CCC")]
+    try:
+        history("Test/Many", over, (0, 0, "LMT"), Rule("CCC-0:17"))
+        print("tz_gen self-test: a zone with 18 offsets in one window is not refused")
+        return 1
+    except SystemExit as e:
+        if "TZ_WINDOW_OFFS" not in str(e):
+            print("tz_gen self-test: the refusal of 18 offsets in one window says: %s" % e)
+            return 1
+    if window_offsets([0, 1500], [1000, 500], 0, Rule("CCC0")) != 3:
+        print("tz_gen self-test: a window is not twice the largest offset wide")
+        return 1
+    if window_offsets([0, 10 ** 9], [3600, 0], 0, Rule("CCC0")) != 2:
+        print("tz_gen self-test: two windows far apart are not counted apart")
+        return 1
     if self_test_fixture():
         return 1
     print("tz_gen self-test: ok")
@@ -728,8 +785,9 @@ def main():
         shutil.move(src, dst)
     for n in notes:
         print("tz_gen: note:", n, file=sys.stderr)
-    print("tz_gen: tzdata %s: %d zones in tzdb.tsv, %d distinct rules, %d rule bytes; %d zones in tzhist.c, %d distinct histories, %d transitions"
-          % (ver, len(zones), len(by_rule), sum(len(r) for r in by_rule), len(table), nhist, ntrans))
+    print("tz_gen: tzdata %s: %d zones in tzdb.tsv, %d distinct rules, %d rule bytes; %d zones in tzhist.c, %d distinct histories, %d transitions; "
+          "the fullest local-time window holds %d offsets (limit %d)"
+          % (ver, len(zones), len(by_rule), sum(len(r) for r in by_rule), len(table), nhist, ntrans, WINDOW_MAX[0], window_offsets_limit()))
 
 
 if __name__ == "__main__":

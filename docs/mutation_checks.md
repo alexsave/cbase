@@ -2373,3 +2373,10 @@ Each was run on the test named, restored by editing back, and the file touched a
 - lib/tz/tz.c: the instant bound removed from tz_local, from tz_offset_s, from tz_isdst (one each) -> red each (instant TZ_MS_LIMIT + 1 answered).
 - lib/tz/tz.c: the day bound off by one (`>=` for `>`) -> red (day 2000000000, an in-range day, refused).
 - lib/tz/tz.c: the instant bound off by one (`<` for `<=`) -> red (the instant TZ_MS_LIMIT itself refused).
+- Item 6, the window's offsets (tz_test's `many offsets: a window of 16 distinct offsets is answered, one of 18 is an error`, tools/tz_gen.py's self-test). The silent drop in add_off put back -> `many offsets` red (18 offsets: rc 0).
+- lib/tz/tz.c: the overflow check of `hist_utc_ms` removed -> `many offsets` red (18 offsets: rc 0, 1000200000 ms).
+- lib/tz/tz.c: TZ_WINDOW_OFFS 15 -> `many offsets` red (16 offsets: rc -1).
+- tools/tz_gen.py: the refusal of a zone over the limit disabled (`if False:`) -> the self-test red (`a zone with 18 offsets in one window is not refused`).
+- tools/tz_gen.py: the window one largest-offset wide, not two -> the self-test red (`a window is not twice the largest offset wide`).
+- tools/tz_gen.py: a window that stops counting at two offsets -> the self-test red (`15 transitions inside one window: 2 offsets counted, want 16`).
+- On tzdata 2026f the fullest window of any zone holds 2 offsets, against a limit of 16 (printed by `make tz-update`).

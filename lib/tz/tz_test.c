@@ -34,6 +34,17 @@ static const uint8_t ix_od[] = { 1, 2 };
 static const tz_type ty_od[] = { { 3600, 0, "AAA" }, { 0, 0, "BBB" }, { 7200, 0, "CCC" } };
 static const tz_hist h_od = { 2, 3, at_od, ix_od, ty_od };
 
+/* A window (+-the largest offset) holding many distinct offsets: transitions a minute apart to offsets 1 minute,
+ * 2, ... apart. 15 of them with type 0 is 16 offsets, the most a window holds (TZ_WINDOW_OFFS in tz.c); 17 is 18. */
+static const int64_t at_sixteen[] = { 1000000, 1000060, 1000120, 1000180, 1000240, 1000300, 1000360, 1000420, 1000480, 1000540, 1000600, 1000660, 1000720, 1000780, 1000840 };
+static const uint8_t ix_sixteen[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+static const tz_type ty_sixteen[] = { { 0, 0, "T0" }, { 60, 0, "T1" }, { 120, 0, "T2" }, { 180, 0, "T3" }, { 240, 0, "T4" }, { 300, 0, "T5" }, { 360, 0, "T6" }, { 420, 0, "T7" }, { 480, 0, "T8" }, { 540, 0, "T9" }, { 600, 0, "T10" }, { 660, 0, "T11" }, { 720, 0, "T12" }, { 780, 0, "T13" }, { 840, 0, "T14" }, { 900, 0, "T15" } };
+static const tz_hist h_sixteen = { 15, 16, at_sixteen, ix_sixteen, ty_sixteen };
+static const int64_t at_many[] = { 1000000, 1000060, 1000120, 1000180, 1000240, 1000300, 1000360, 1000420, 1000480, 1000540, 1000600, 1000660, 1000720, 1000780, 1000840, 1000900, 1000960 };
+static const uint8_t ix_many[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17 };
+static const tz_type ty_many[] = { { 0, 0, "T0" }, { 60, 0, "T1" }, { 120, 0, "T2" }, { 180, 0, "T3" }, { 240, 0, "T4" }, { 300, 0, "T5" }, { 360, 0, "T6" }, { 420, 0, "T7" }, { 480, 0, "T8" }, { 540, 0, "T9" }, { 600, 0, "T10" }, { 660, 0, "T11" }, { 720, 0, "T12" }, { 780, 0, "T13" }, { 840, 0, "T14" }, { 900, 0, "T15" }, { 960, 0, "T16" }, { 1020, 0, "T17" } };
+static const tz_hist h_many = { 17, 18, at_many, ix_many, ty_many };
+
 /* The zones this test links, as an app names its own (Makefile: APP_TZ_ZONES). */
 const tz_zone tz_zones[] = {
     { "America/New_York", "EST5EDT,M3.2.0,M11.1.0", 0 },
@@ -45,8 +56,10 @@ const tz_zone tz_zones[] = {
     { "Test/Two", "CCC-1:30", &h_two },
     { "Test/OverlapGap", "CCC-2", &h_od },
     { "Test/UpDst", "EST5EDT,M3.2.0,M11.1.0", &h_up },
+    { "Test/Sixteen", "CCC-0:15", &h_sixteen },
+    { "Test/Many", "CCC-0:17", &h_many },
 };
-const int tz_zone_count = 9;
+const int tz_zone_count = 11;
 
 static FILE *open_data(const char *rel)
 {
@@ -194,7 +207,7 @@ static void gap_and_overlap(void)
     u = 7;
     CHECK(tz_utc_ms(ny, 0, 1440, &u) == TZ_ERR && tz_utc_ms(ny, 0, -1, &u) == TZ_ERR && tz_utc_ms(99, 0, 0, &u) == TZ_ERR && tz_utc_ms(-1, 0, 0, &u) == TZ_ERR && u == 7, "refused");
     CHECK(tz_local(99, 0, NULL, NULL, NULL, NULL) == -1 && tz_find("Mars/Olympus") == -1 && tz_find(NULL) == -1 && tz_find("America/New_Yorkx") == -1 && tz_find("America/New_Yor") == -1, "unknown zones");
-    CHECK(tz_find("Asia/Singapore") == 4 && tz_find("America/New_York") == 0 && !strcmp(tz_zone_name(2), "Europe/Oslo") && tz_zone_name(9) == NULL, "the handles are positions");
+    CHECK(tz_find("Asia/Singapore") == 4 && tz_find("America/New_York") == 0 && !strcmp(tz_zone_name(2), "Europe/Oslo") && tz_zone_name(11) == NULL, "the handles are positions");
 }
 
 static void weekly(void)
@@ -391,8 +404,26 @@ static void extremes(void)
     }
 }
 
+/* A window that holds more distinct offsets than tz.c keeps is an error, not a silently wrong answer: the generator
+ * proves no zone's does (tools/tz_gen.py), and a test build with one finds out here. */
+static void many_offsets(void)
+{
+    int sixteen = tz_find("Test/Sixteen"), many = tz_find("Test/Many");
+    int64_t u = 7;
+    TEST("many offsets: a window of 16 distinct offsets is answered, one of 18 is an error");
+    CHECK(sixteen >= 0 && many >= 0, "the zones are in the table");
+    if (sixteen < 0 || many < 0) return;
+    int64_t L = 1000440;   /* a whole minute inside the run of transitions */
+    int rc = tz_utc_ms(sixteen, (int32_t)(L / 86400), (int)(L % 86400 / 60), &u);
+    CHECK(rc >= 0 && rc <= TZ_OVERLAP, "16 offsets: rc %d", rc);
+    u = 7;
+    rc = tz_utc_ms(many, (int32_t)(L / 86400), (int)(L % 86400 / 60), &u);
+    CHECK(rc == TZ_ERR && u == 7, "18 offsets: rc %d, %lld ms", rc, (long long)u);
+}
+
 int main(void)
 {
+    many_offsets();
     extremes();
     hist_gaps();
     oracle();
