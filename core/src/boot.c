@@ -109,7 +109,7 @@ int cb_boot(cb_ctx *ctx, char *err, size_t cap) {
     }
     if (ctx->app && ctx->app->oauth_server && !cfg->dev && !cb_config_issuer_url_ok(cfg->public_url)) {
         snprintf(err, cap, "the app %s serves the OAuth authorization server (cb_app.oauth_server), whose issuer is CBASE_PUBLIC_URL, "
-                 "and the MCP spec wants it on HTTPS: write it as https://host or https://host:port, the origin alone, in lowercase "
+                 "and the MCP spec wants it on HTTPS: write it as https://host, https://host:port or either with a path of letters, digits and - . _ ~ (https://host/prefix), in lowercase, with no trailing slash "
                  "(CBASE_DEV=1 allows http for development)", ctx->app->name ? ctx->app->name : "");
         return CB_E_INVALID;
     }

@@ -461,6 +461,22 @@ int cb_config_check_serve(const cb_config *c, bool storeless, char *err, size_t 
     return CB_OK;
 }
 
+// An issuer's path (a proxy in front of the app strips it): one or more "/segment", each of the characters A-Z a-z 0-9
+// - . _ ~ (so nothing a URL parser or a client would read another way), no empty segment, no "." or ".." segment, no
+// trailing slash.
+static bool issuer_path_ok(const char *path) {
+    while (*path) {
+        if (*path++ != '/') return false;
+        const char *s = path;
+        while ((*path >= 'A' && *path <= 'Z') || (*path >= 'a' && *path <= 'z') || (*path >= '0' && *path <= '9') ||
+               *path == '-' || *path == '.' || *path == '_' || *path == '~')
+            path++;
+        size_t n = (size_t)(path - s);
+        if (n == 0 || (n == 1 && s[0] == '.') || (n == 2 && s[0] == '.' && s[1] == '.')) return false;
+    }
+    return true;
+}
+
 bool cb_config_issuer_url_ok(const char *url) {
     if (!url || strncmp(url, "https://", 8) != 0) return false;
     const char *h = url + 8;
@@ -470,8 +486,8 @@ bool cb_config_issuer_url_ok(const char *url) {
         if (*e != ']') return false;
         e++;
     } else {
-        while (*e && *e != ':') {
-            if (*e == '/' || *e == '?' || *e == '#' || *e == '@' || *e == '[' || *e == ']') return false;
+        while (*e && *e != ':' && *e != '/') {
+            if (*e == '?' || *e == '#' || *e == '@' || *e == '[' || *e == ']') return false;
             e++;
         }
     }
@@ -479,11 +495,11 @@ bool cb_config_issuer_url_ok(const char *url) {
     for (const char *p = h; p < e; p++) if ((unsigned char)*p <= ' ' || (unsigned char)*p >= 0x7f) return false;
     if (*e == ':') {
         e++;
-        if (!*e) return false;
-        for (; *e; e++) if (*e < '0' || *e > '9') return false;
-        return true;
+        if (!*e || *e == '/') return false;
+        while (*e >= '0' && *e <= '9') e++;
+        return *e == 0 || (*e == '/' && issuer_path_ok(e));
     }
-    return *e == 0;
+    return *e == 0 || (*e == '/' && issuer_path_ok(e));
 }
 
 bool cb_config_origin_proven(const cb_config *c, const char *value) {

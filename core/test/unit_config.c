@@ -603,11 +603,15 @@ static void oauth_server_boot_rules(void) {
 // The issuer rule, one table: https, lowercase, host[:port], nothing after.
 static void issuer_url_rule(void) {
     static const char *const OK[] = { "https://a.example", "https://a.example:8443", "https://mcp.a.example", "https://127.0.0.1:8443",
-                                      "https://[::1]", "https://[::1]:8443" };
-    static const char *const BAD[] = { "https://a.example/", "https://a.example/x", "http://a.example", "HTTPS://a.example",
+                                      "https://[::1]", "https://[::1]:8443", "https://a.example/openloops", "https://a.example:8443/a/b-c_d.e~f",
+                                      "https://[::1]:8443/x", "https://a.example/.well-known-x", "https://a.example/..a" };
+    static const char *const BAD[] = { "https://a.example/", "http://a.example", "HTTPS://a.example",
                                        "https://u@a.example", "https://", "https://a.example?x", "https://a.example#f", "https://:8443",
                                        "https://a.example:", "https://a.example:80x", "https://a b.example", "https://[::1", "https://[]",
-                                       "a.example", "", "ftp://a.example", "https://a.example//" };
+                                       "a.example", "", "ftp://a.example", "https://a.example//", "https://a.example/x/", "https://a.example/a//b",
+                                       "https://a.example/a/./b", "https://a.example/a/..", "https://a.example/a b", "https://a.example/a%2Fb",
+                                       "https://a.example/a?x", "https://a.example/a#f", "https://a.example/a:b", "https://a.example/a@b",
+                                       "https://a.example:8443/", "https://a.example:/x", "https://a.example:80x/y", "https://a.example/\\a" };
     for (size_t i = 0; i < sizeof OK / sizeof OK[0]; i++) T_CHECK(cb_config_issuer_url_ok(OK[i]));
     for (size_t i = 0; i < sizeof BAD / sizeof BAD[0]; i++) {
         if (cb_config_issuer_url_ok(BAD[i])) fprintf(stderr, "accepted: %s\n", BAD[i]);
@@ -637,7 +641,7 @@ static void oauth_server_boot_needs_https(void) {
     ctx.app = &OAUTH;
     c.dev = false;
     c.public_url_given = true;
-    static const char *const REFUSED[] = { "http://mcp.example.com", "https://mcp.example.com/", "https://mcp.example.com/x", "HTTPS://mcp.example.com" };
+    static const char *const REFUSED[] = { "http://mcp.example.com", "https://mcp.example.com/", "https://mcp.example.com/x/", "https://mcp.example.com/a b", "HTTPS://mcp.example.com" };
     for (size_t i = 0; i < sizeof REFUSED / sizeof REFUSED[0]; i++) {
         strcpy(c.public_url, REFUSED[i]);
         err[0] = 0;
@@ -648,6 +652,10 @@ static void oauth_server_boot_needs_https(void) {
     strcpy(c.public_url, "https://mcp.example.com");
     err[0] = 0;
     T_EQ_INT(cb_boot(&ctx, err, sizeof err), CB_E_INVALID);   // refused on the store rule, so the issuer rule let it by
+    T_CHECK(strstr(err, "platform's store") != NULL && strstr(err, "HTTPS") == NULL);
+    strcpy(c.public_url, "https://mcp.example.com/openloops");   // a path prefix is let by the same way
+    err[0] = 0;
+    T_EQ_INT(cb_boot(&ctx, err, sizeof err), CB_E_INVALID);
     T_CHECK(strstr(err, "platform's store") != NULL && strstr(err, "HTTPS") == NULL);
     c.dev = true;                                       // dev mode keeps http
     strcpy(c.public_url, "http://127.0.0.1:8080");

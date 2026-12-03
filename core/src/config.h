@@ -230,8 +230,10 @@ int cb_config_check_secrets(const cb_config *cfg, bool lambda, char *err, size_t
 int cb_config_check_serve(const cb_config *cfg, bool storeless, char *err, size_t cap);
 
 // The rule for an OAuth issuer outside dev mode (the MCP spec wants every authorization server endpoint on HTTPS):
-// `https://` in lowercase, then a non-empty host with an optional :port, and nothing after it (no userinfo,
-// path, trailing slash, query or fragment). The one place the rule lives; boot applies it when the app sets oauth_server.
+// `https://` in lowercase, then a non-empty host with an optional :port and an optional path of segments written with
+// letters, digits and - . _ ~ ("https://host/openloops": the prefix a proxy strips, docs/OAUTH.md "Behind a path
+// prefix"), and nothing after it (no userinfo, trailing slash, query or fragment, empty or dot segment).
+// The one place the rule lives; boot applies it when the app sets oauth_server.
 bool cb_config_issuer_url_ok(const char *url);
 
 // A timer of the platform's own (a schedule's period under serve) as this

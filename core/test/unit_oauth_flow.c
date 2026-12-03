@@ -57,11 +57,13 @@ static void mcp_route(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
     cb_res_text(res, 200, b);
 }
 
+static const char *g_public_url = ISSUER "/";   // CBASE_PUBLIC_URL of the next setup
+
 static void setup_with(bool signup) {
     memset(&g_cfg, 0, sizeof g_cfg);
     strcpy(g_cfg.jwt_secret, "unit-oauth-flow-secret-with-enough-bytes");
     strcpy(g_cfg.allowed_origins, "*");
-    strcpy(g_cfg.public_url, ISSUER "/");
+    cb_strlcpy(g_cfg.public_url, g_public_url, sizeof g_cfg.public_url);
     strcpy(g_cfg.oauth_resource_path, "/mcp");
     strcpy(g_cfg.oauth_scopes, "mcp");
     strcpy(g_cfg.oauth_redirect_allow,
@@ -504,6 +506,40 @@ static void check_json(void) {
 // ===========================================================================================================
 // THE TESTS
 // ===========================================================================================================
+
+// Both pages' forms post to the issuer's authorize URL (so behind a path prefix they stay inside it), written through the
+// page's one escape.
+static void forms_post_to_the_issuers_authorize_url(void) {
+    static const struct { const char *public_url, *action; } CASES[] = {
+        { ISSUER "/", ISSUER "/authorize" },
+        { ISSUER, ISSUER "/authorize" },
+        { ISSUER "/openloops", ISSUER "/openloops/authorize" },
+        { ISSUER "/a/b/", ISSUER "/a/b/authorize" },
+        { ISSUER "/a&b", ISSUER "/a&amp;b/authorize" },   // an address goes through the escape like any value
+    };
+    for (size_t i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
+        g_public_url = CASES[i].public_url;
+        setup();
+        make_user("ALICE");
+        char id[64], secret[64];
+        make_client("none", REDIRECT, id, secret);
+        authz_args a = args_for(id);
+        a.resource = NULL;   // left out: this server's resource, whatever the prefix is
+        T_EQ_INT(authorize(&a), 200);
+        char want[300];
+        snprintf(want, sizeof want, "<form method=\"post\" action=\"%s\">", CASES[i].action);
+        T_CHECK(body_has(want));
+        flow fl;
+        memset(&fl, 0, sizeof fl);
+        take_page(&fl);
+        T_EQ_INT(do_login(&fl, "alice", PASSWORD), 200);
+        T_CHECK(body_has("<h1>Allow access?</h1>"));
+        T_CHECK(body_has(want));
+        T_CHECK(!body_has("action=\"/authorize\""));
+        teardown();
+    }
+    g_public_url = ISSUER "/";
+}
 
 // The whole trip, by the routes: register (JSON), authorize, log in, consent, exchange the code, call the protected
 // route, refresh, revoke. Each step's answer is the one a client reads.
@@ -1420,6 +1456,7 @@ static void every_token_answer_is_no_store(void) {
 int main(void) {
     cb_log_init(CB_LOG_DEBUG, 2048);
     T_RUN(the_whole_flow);
+    T_RUN(forms_post_to_the_issuers_authorize_url);
     T_RUN(redirect_and_client_are_judged_first);
     T_RUN(later_errors_redirect);
     T_RUN(code_exchange_refusals);

@@ -347,6 +347,65 @@ static void metadata_documents(void) {
     teardown();
 }
 
+// ---- behind a path prefix ---------------------------------------------------------------------
+
+// An issuer with a path (a proxy strips it for every route but the two well-known documents, which it forwards as the
+// RFCs name them): RFC 9728 section 3.1 and RFC 8414 section 3.1 insert the well-known segment ahead of the path.
+static void metadata_behind_a_path_prefix(void) {
+    setup_full(true, "https://api.example/openloops/", "/mcp", "mcp", "*");
+    static const char PRM[] = "{\"resource\":\"https://api.example/openloops/mcp\","
+                              "\"authorization_servers\":[\"https://api.example/openloops\"],"
+                              "\"scopes_supported\":[\"mcp\"],\"bearer_methods_supported\":[\"header\"]}";
+    // The three spellings of the protected resource's metadata: bare, with the resource path, and with the issuer's path
+    // inserted (the one a client builds from the resource URL).
+    const char *prm[] = { "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
+                          "/.well-known/oauth-protected-resource/openloops/mcp" };
+    for (int i = 0; i < 3; i++) {
+        T_EQ_INT(get(prm[i]), 200);
+        T_EQ_STR(g_a.body, PRM);
+        T_CHECK(has_header("Access-Control-Allow-Origin", "*"));
+        T_CHECK(has_header("Cache-Control", "no-store"));
+        T_CHECK(!g_a.to_pool);
+    }
+    T_EQ_INT(get("/.well-known/oauth-protected-resource/openloops"), 404);        // the path alone is no resource path
+    T_EQ_INT(get("/.well-known/oauth-protected-resource/other/mcp"), 404);        // nor another prefix's
+    // The server's own document, at the bare path and with the issuer's path inserted.
+    const char *as[] = { "/.well-known/oauth-authorization-server", "/.well-known/oauth-authorization-server/openloops" };
+    char first[4096] = "";
+    for (int i = 0; i < 2; i++) {
+        T_EQ_INT(get(as[i]), 200);
+        T_CHECK(strstr(g_a.body, "\"issuer\":\"https://api.example/openloops\"") != NULL);
+        T_CHECK(strstr(g_a.body, "\"authorization_endpoint\":\"https://api.example/openloops/authorize\"") != NULL);
+        T_CHECK(strstr(g_a.body, "\"token_endpoint\":\"https://api.example/openloops/token\"") != NULL);
+        T_CHECK(strstr(g_a.body, "\"registration_endpoint\":\"https://api.example/openloops/register\"") != NULL);
+        T_CHECK(strstr(g_a.body, "\"revocation_endpoint\":\"https://api.example/openloops/revoke\"") != NULL);
+        T_CHECK(has_header("Access-Control-Allow-Origin", "*"));
+        if (i == 0) cb_strlcpy(first, g_a.body, sizeof first);
+        else T_EQ_STR(g_a.body, first);   // the same document under both
+    }
+    T_EQ_INT(get("/.well-known/oauth-authorization-server/other"), 404);
+    // The endpoints themselves stay at the app's root (the proxy strips the prefix before them).
+    bool known = false;
+    T_CHECK(cb_router_match(g_ctx.router, CB_M_POST, "/register", &known) != NULL);
+    T_CHECK(cb_router_match(g_ctx.router, CB_M_GET, "/authorize", &known) != NULL);
+    T_CHECK(cb_router_match(g_ctx.router, CB_M_POST, "/openloops/register", &known) == NULL);
+    teardown();
+}
+
+// With no path in the issuer the two inserted forms are the plain ones: registered once (the router refuses a pattern
+// twice, so a second registration would fail the whole set), and nothing else answers.
+static void metadata_without_an_issuer_path_registers_each_form_once(void) {
+    static const char *const URLS[] = { "https://api.example", "https://api.example/", "http://127.0.0.1:8642", "" };
+    for (size_t i = 0; i < sizeof URLS / sizeof URLS[0]; i++) {
+        setup_full(true, URLS[i], "/mcp", "mcp", "*");   // setup_full asserts that the routes registered
+        T_EQ_INT(get("/.well-known/oauth-authorization-server/openloops"), 404);
+        T_EQ_INT(get("/.well-known/oauth-protected-resource/openloops/mcp"), 404);
+        T_EQ_INT(get("/.well-known/oauth-protected-resource/mcp"), URLS[i][0] ? 200 : 503);
+        T_EQ_INT(get("/.well-known/oauth-authorization-server"), URLS[i][0] ? 200 : 503);
+        teardown();
+    }
+}
+
 static void metadata_headers_methods_and_cors(void) {
     setup();
     // HEAD: the same headers, no body.
@@ -692,6 +751,27 @@ static void require_without_a_token(void) {
     teardown();
 }
 
+// Behind a prefix the challenge names the metadata where RFC 9728 section 3.1 puts it, and the app answers there.
+static void require_challenge_behind_a_path_prefix(void) {
+    setup_full(true, "https://api.example/openloops", "/mcp", "mcp", "*");
+    const char *url = "https://api.example/.well-known/oauth-protected-resource/openloops/mcp";
+    T_EQ_INT(mcp("/mcp", NULL), 401);
+    T_CHECK(challenge_is("Bearer resource_metadata=\"https://api.example/.well-known/oauth-protected-resource/openloops/mcp\", scope=\"mcp\""));
+    T_EQ_INT(mcp("/mcp", "not-a-token"), 401);
+    T_CHECK(challenge_is("Bearer error=\"invalid_token\", resource_metadata=\"https://api.example/.well-known/oauth-protected-resource/openloops/mcp\", scope=\"mcp\""));
+    // The path of the URL it names is a route of this server, and its document names the resource under the prefix.
+    T_EQ_INT(get(url + strlen("https://api.example")), 200);
+    T_CHECK(strstr(g_a.body, "\"resource\":\"https://api.example/openloops/mcp\"") != NULL);
+    // A valid token for the resource under the prefix is let through, and one for the unprefixed URL is not.
+    make_user();
+    cb_session s = token_for("https://api.example/openloops/mcp", "mcp");
+    T_EQ_INT(mcp("/mcp", s.access_token), 200);
+    T_EQ_STR(g_a.body, "hello REQ [https://api.example/openloops/mcp] [mcp]");
+    cb_session other = token_for("https://api.example/mcp", "mcp");
+    T_EQ_INT(mcp("/mcp", other.access_token), 401);
+    teardown();
+}
+
 static void require_accepts_a_good_token(void) {
     setup();
     make_user();
@@ -865,6 +945,8 @@ int main(void) {
     T_RUN(oauth_off_changes_nothing);
     T_RUN(oauth_routes_exist_only_when_on);
     T_RUN(metadata_documents);
+    T_RUN(metadata_behind_a_path_prefix);
+    T_RUN(metadata_without_an_issuer_path_registers_each_form_once);
     T_RUN(metadata_headers_methods_and_cors);
     T_RUN(metadata_without_an_issuer_is_the_servers_failure);
     T_RUN(register_a_public_client);
@@ -873,6 +955,7 @@ int main(void) {
     T_RUN(register_is_limited_per_address);
     T_RUN(register_store_failures_are_not_client_errors);
     T_RUN(require_without_a_token);
+    T_RUN(require_challenge_behind_a_path_prefix);
     T_RUN(require_accepts_a_good_token);
     T_RUN(require_refuses_what_is_not_a_token_for_this_resource);
     T_RUN(require_insufficient_scope);
