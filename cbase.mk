@@ -248,7 +248,7 @@ $(eval $(call C_VARIANT,build/obj/asan-extra,CC,APP_EXTRA_ASAN_CFLAGS))
 $(eval $(call C_VARIANT,build/obj/asan,CC,ASAN_CB_CFLAGS,,$(SIDE_STAMP)))
 
 # ---- what is embedded, and what is linked ------------------------------------------------------
-# The schema and the admin console, embedded so the binary needs no file beside it at run time;
+# The schema, the admin console and the login page's script, embedded so the binary needs no file beside it at run time;
 # the product's own files (APP_EMBED) the same way.
 build/embed: $(CB)tools/embed.c
 	@mkdir -p $(@D)
@@ -257,6 +257,12 @@ build/gen/console_html.c: $(CB)core/src/admin/console.html build/embed
 	@mkdir -p $(@D)
 	build/embed $< cbase_console_html > $@.new && mv $@.new $@
 CB_GEN := build/gen/console_html.c
+# The OAuth login page's one script (core/src/oauth/passkey.js, docs/OAUTH.md "Passkeys"), served only with
+# CBASE_OAUTH_PASSKEYS=1.
+build/gen/passkey_js.c: $(CB)core/src/oauth/passkey.js build/embed
+	@mkdir -p $(@D)
+	build/embed $< cbase_passkey_js > $@.new && mv $@.new $@
+CB_GEN += build/gen/passkey_js.c
 ifneq ($(CB_LOCAL),)
 build/gen/schema_sql.c: $(CB)providers/local/sql/schema.sql build/embed
 	@mkdir -p $(@D)
