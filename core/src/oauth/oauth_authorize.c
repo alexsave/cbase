@@ -400,6 +400,15 @@ static void render_consent(const cb_ctx *ctx, const azq *a, cb_http_res *res, co
     cb_buf_free(&b);
 }
 
+static const char ERR_MANY[] = "Too many attempts, try again later";
+
+// One from `kind`'s bucket for `key`, or false with the retry seconds.
+static bool within(cb_limit_kind kind, const char *key, int *retry) {
+    if (cb_limit_take(kind, key, cb_auth_now(), retry)) return true;
+    CB_INFO("oauth", "rate limit %s: %s", cb_limit_rules[kind].name, key);
+    return false;
+}
+
 // ---- GET ----------------------------------------------------------------------------------------------
 
 void cb_oauth_h_authorize_get(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
@@ -408,7 +417,15 @@ void cb_oauth_h_authorize_get(cb_ctx *ctx, const cb_http_req *req, cb_http_res *
     const char *q = req->query ? req->query : "";
     az_fail f;
     if (cb_oauth_params_parse(q, strlen(q), &a->p) != CB_OK) send_error_page(res, 400, BAD_LINK_HEAD, BAD_LINK_TEXT);
-    else if (!answer_failure(res, a, validate(ctx, a, &f), &f)) render_login(ctx, a, res, 200, NULL, 0);
+    else if (!answer_failure(res, a, validate(ctx, a, &f), &f)) {
+        // With passkeys on, this page writes a challenge row: the address's bucket (the one the POST's steps take) bounds
+        // that, and a page past it is a 429 that writes none. With them off the page is as it was, with no bucket.
+        char ip[96];
+        int retry = 0;
+        if (passkeys_on(ctx)) cb_viewer_key(ctx, req, ip, sizeof ip);
+        if (passkeys_on(ctx) && !within(CB_LIMIT_AUTHORIZE_IP, ip, &retry)) render_login(ctx, a, res, 429, ERR_MANY, retry);
+        else render_login(ctx, a, res, 200, NULL, 0);
+    }
     cb_oauth_params_clear(&a->p);
     free(a);
 }
@@ -416,7 +433,6 @@ void cb_oauth_h_authorize_get(cb_ctx *ctx, const cb_http_req *req, cb_http_res *
 // ---- POST ---------------------------------------------------------------------------------------------
 
 static const char ERR_LOGIN[] = "Wrong username or password";
-static const char ERR_MANY[] = "Too many attempts, try again later";
 
 static bool is_form(const cb_http_req *req) {
     const char *ct = cb_http_header_get(req, "content-type");
@@ -436,13 +452,6 @@ static int account_of(const cb_ctx *ctx, const char *username, char *canon, size
     if (cn <= 0 || cn > CBW_NAME_MAX) return -1;
     if (cb_auth_name_email(domain, canon, (size_t)cn, email) < 0) return -2;
     return 0;
-}
-
-// One from `kind`'s bucket for `key`, or false with the retry seconds.
-static bool within(cb_limit_kind kind, const char *key, int *retry) {
-    if (cb_limit_take(kind, key, cb_auth_now(), retry)) return true;
-    CB_INFO("oauth", "rate limit %s: %s", cb_limit_rules[kind].name, key);
-    return false;
 }
 
 static void expired_page(cb_http_res *res) {
