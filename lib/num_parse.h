@@ -95,6 +95,9 @@ static inline bool num_parse_i64_cstr(const char *s, int64_t lo, int64_t hi, int
 #ifdef NUM_PARSE_F64
 
 #include <locale.h>
+#if defined(__APPLE__)
+#include <xlocale.h>   /* strtod_l: macOS declares it here, glibc in stdlib.h */
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
