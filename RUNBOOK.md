@@ -58,7 +58,7 @@ Exactly one place is named; both settings together refuse the start.
 | `CBASE_BACKUP_KEEP_DAYS` | 14 | 1 to 3650 | How many UTC days of daily copies are kept. |
 | `CBASE_BACKUP_HOOK` | | the absolute path of an executable | Run after each daily copy (below). |
 | `CBASE_BACKUP_HOOK_TIMEOUT_S` | 600 | 1 to 86400 | How long the hook may run before it is killed. |
-| `CBASE_BACKUP_PING_URL` | | an `https://host[:port]/path` URL with no blank, control character or `#` in it | The dead-man check-in (below). |
+| `CBASE_BACKUP_PING_URL` | | an `https://host[:port]/path` URL of printable characters, none of them a blank or `#` | The dead-man check-in (below). |
 
 A bad value in any of these refuses the start with a sentence naming the setting.
 
