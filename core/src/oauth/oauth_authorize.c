@@ -340,7 +340,10 @@ static void render_login(const cb_ctx *ctx, const azq *a, cb_http_res *res, int 
     cb_page_view v;
     fill_view(a, csrf, &v);
     v.error = error;
-    v.offer_signup = ctx->cfg->oauth_allow_signup && ctx->app && ctx->app->account_domain && ctx->app->account_domain[0];
+    // A product that serves one person offers no sign-up once their account exists (auth.h cb_auth_signup_offered);
+    // the store still refuses a sign-up step sent anyway (step_login's "Sign-up is closed").
+    v.offer_signup = ctx->cfg->oauth_allow_signup && ctx->app && ctx->app->account_domain && ctx->app->account_domain[0] &&
+                     cb_auth_signup_offered(ctx->auth);
     passkey_offer o;
     bool offer = passkeys_on(ctx) && status != 429 && passkey_offer_make(ctx, a, CB_PASSKEY_AUTHENTICATE, NULL, &o);
     if (offer) view_offer(&v, &o);
@@ -497,6 +500,7 @@ static void step_login(cb_ctx *ctx, azq *a, cb_http_res *res, const char *ip, bo
         case CB_AUTH_E_BAD_USERNAME:
         case CB_AUTH_E_BAD_EMAIL: msg = "That username cannot be used"; break;
         case CB_AUTH_E_TOO_MANY: msg = ERR_MANY; status = 429; break;
+        case CB_AUTH_E_CLOSED: msg = "Sign-up is closed"; status = 403; break;   // one person's server, who has their account
         default: send_server_page(res, rc); return;
         }
         if (msg) {

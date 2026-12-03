@@ -74,5 +74,7 @@
 #define CBW_ACCOUNT_E_NEEDS_NAME    11  // no account has this identity: send it again with a name
 #define CBW_ACCOUNT_E_LINKED        12  // the identity is another account's (a link, 409)
 #define CBW_ACCOUNT_E_NO_PROVIDER   13  // this server does not offer that provider
+#define CBW_ACCOUNT_E_CLOSED        14  // sign-up is closed: the server serves one person, whose account
+                                        // exists (a sign-up, or a new identity's sign-in; 403)
 
 #endif

@@ -48,8 +48,24 @@ static void sqlite_keeps_passkeys(void) {
     unlink(side);
 }
 
+static void sqlite_keeps_one_account(void) {
+    snprintf(g_db, sizeof g_db, "%s/cbase-conf-one-%d.sqlite", getenv("TMPDIR") && *getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
+    unlink(g_db);
+    cs_backend b = { "sqlite", open_sqlite, NULL };
+    int checks = 0;
+    T_EQ_INT(ca_one_account_run(&b, &checks), 0);
+    T_CHECK(checks > 300);
+    char side[600];
+    unlink(g_db);
+    snprintf(side, sizeof side, "%s-wal", g_db);
+    unlink(side);
+    snprintf(side, sizeof side, "%s-shm", g_db);
+    unlink(side);
+}
+
 int main(void) {
     T_RUN(sqlite_conforms);
     T_RUN(sqlite_keeps_passkeys);
+    T_RUN(sqlite_keeps_one_account);
     return T_DONE();
 }

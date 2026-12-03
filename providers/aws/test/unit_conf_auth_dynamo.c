@@ -26,11 +26,19 @@ static void dynamo_conforms(void) {
     T_CHECK(checks > 200);
 }
 
+static void dynamo_keeps_one_account(void) {
+    cs_backend b = { "dynamo", open_dynamo, NULL };   // a fresh table: the rule's cases start with no account
+    int checks = 0;
+    T_EQ_INT(ca_one_account_run(&b, &checks), 0);
+    T_CHECK(checks > 300);
+}
+
 int main(void) {
     if (!tdl_enabled()) {
         printf("skip unit_conf_auth_dynamo.c: no DynamoDB Local (CBASE_STORE=dynamo, make check-dynamo)\n");
         return 0;
     }
     T_RUN(dynamo_conforms);
+    T_RUN(dynamo_keeps_one_account);
     return T_DONE();
 }

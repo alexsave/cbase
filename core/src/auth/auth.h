@@ -55,6 +55,7 @@ typedef struct {
 #define CB_AUTH_E_NO_PROVIDER   (-114)  // oidc: the provider is not configured
 #define CB_AUTH_E_BAD_SCOPE     (-115)  // oauth refresh: a scope the session's grant does not hold (invalid_scope)
 #define CB_AUTH_E_BAD_RESOURCE  (-116)  // oauth refresh: a resource other than the session's grant's (invalid_target)
+#define CB_AUTH_E_CLOSED        (-117)  // signup, oidc: the product serves one person and has them (cb_app one_account)
 
 // Passwords (sign-up and a change; sign-in takes any password, so an account
 // made under an older rule still signs in): at least CB_AUTH_PASSWORD_MIN
@@ -115,7 +116,13 @@ int cb_auth_session_live(cb_auth *a, const cb_user *u);
 void cb_auth_hold_sessions(cb_auth *a);
 void cb_auth_forget_sessions(cb_auth *a);
 
+// A new account, signed in. CB_AUTH_E_CLOSED when the product serves one person and the store holds their
+// account (cb_app one_account; the store decides it, store.h user_create).
 int cb_auth_signup(cb_auth *a, const char *email, const char *password, const char *username, cb_session *out);
+// Whether a sign-up is worth offering: false only when the product serves one person and the store answers
+// that it holds an account. A page's choice to show the form, never the rule: the store still refuses
+// (cb_auth_signup's CB_AUTH_E_CLOSED) whatever this said a moment before.
+bool cb_auth_signup_offered(cb_auth *a);
 int cb_auth_signin(cb_auth *a, const char *email, const char *password, cb_session *out);
 // The sign-in's password check alone, for a login page that begins no session (the OAuth
 // authorization page): the same code cb_auth_signin runs first, so the lockout (CB_AUTH_E_TOO_MANY
@@ -225,7 +232,8 @@ typedef struct {
     const char *name;   // a new account's name, NULL or "" for none
     const char *email;  // that name's email
 } cb_oidc_ask;
-// The identity's account signed in (or made). CB_OK and *out, CB_AUTH_E_*, or the store's failure;
+// The identity's account signed in (or made). CB_OK and *out, CB_AUTH_E_* (CB_AUTH_E_CLOSED for an identity
+// no account has, when the product serves one person and has them), or the store's failure;
 // CB_E_BUSY when the provider's keys could not be had (the client may send it again).
 int cb_auth_oidc(cb_auth *a, const cb_oidc_ask *q, cb_session *out);
 // The identity added to u's account (no session is made). CB_OK (also when it is u's already),

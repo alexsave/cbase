@@ -159,6 +159,14 @@ struct cb_app {
     // neither CBASE_JWT_SECRET nor CBASE_PUBLIC_URL for it (config.h cb_config_check_serve). false (the
     // default): the provider's store is opened, as for every app before this field.
     bool                 storeless;
+    // ONE ACCOUNT: the product serves one person: once an account exists, every way of making another
+    // is refused. The store's account creation is the rule's one owner (store.h user_create): it decides
+    // atomically with the insert, so two sign-ups racing on an empty store make exactly one account.
+    // Each path answers that refusal its own way: POST /v1/auth/signup 403 CBW_ACCOUNT_E_CLOSED, the
+    // OAuth login page "Sign-up is closed" (and no sign-up offered while the account exists), Sign in
+    // with Apple CBW_ACCOUNT_E_CLOSED for an identity no account has (the linked one still signs in).
+    // The product's, never the deploy's: no setting turns it off. false (the default): any number.
+    bool                 one_account;
     // Delete-account (docs/PLATFORM.md 2.5): the one implementation, which
     // the console's users/delete runs. CB_OK; a refusal's kernel code and
     // detail in *code and *detail. NULL: accounts are not deleted.

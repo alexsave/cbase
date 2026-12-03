@@ -479,8 +479,22 @@ int cb_auth_signup(cb_auth *a, const char *email, const char *password, const ch
     u.created_at = u.last_sign_in_at = cb_auth_now();   // confirmations are off: signed in at once
     rc = CB_STORE_CALL(a->store, user_create, &u);
     if (rc == CB_E_CONFLICT) return CB_AUTH_E_EXISTS;
+    if (rc == CB_E_CLOSED) return CB_AUTH_E_CLOSED;
     if (rc != CB_OK) return rc;
     return begin_session(a, &u, out);
+}
+
+static bool any_user(const cb_user_row *r, void *ud) {
+    (void)r;
+    (void)ud;
+    return false;
+}
+
+bool cb_auth_signup_offered(cb_auth *a) {
+    if (!a->store || !a->store->one_account) return true;
+    // One account looked for: a count >= 1 is the account the store holds. A store that cannot say is
+    // offered the form, and its own creation answers then.
+    return CB_STORE_CALL(a->store, users_list, "", 0, 1, any_user, NULL) < 1;
 }
 
 // Spent on an unknown email, so a miss costs what a wrong password does. A
@@ -951,6 +965,7 @@ int cb_auth_oidc(cb_auth *a, const cb_oidc_ask *q, cb_session *out) {
     identity_from(&r, q, &id, u.id, u.created_at);
     oidc_grant(a, q, &id, r.grant);
     rc = CB_STORE_CALL(a->store, user_create_identity, &u, &r);
+    if (rc == CB_E_CLOSED) return CB_AUTH_E_CLOSED;   // the product serves one person, who has their account
     if (rc == CB_E_CONFLICT) {
         // The name is taken, or the same identity was made a moment ago (a second tap): that account.
         cb_identity_row now;
