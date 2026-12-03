@@ -2569,3 +2569,10 @@ The test rig runs a loop and a spawner on their own thread, as serve does.
 - backup_hook.c: no timeout handed to the spawner -> `a_hook_that_runs_too_long_is_killed` `(int64_t)time(NULL) - t0 < 6`.
 - backup_hook.c: timeout not flagged -> `a_hook_that_runs_too_long_is_killed` `strstr(s.last_fail_reason, "timed out") != NULL`.
 - backup_hook.c: exit status not read -> `a_hook_that_does_not_start_is_a_failed_step` `hr.status == 0`, and `a_failing_hook_is_a_failed_off_site_step_not_a_failed_backup` `tail`.
+- backup_hook.c: the CBASE_ prefix not withheld -> `the_withheld_names` `cb_hook_env_withheld("CBASE_PLAIN")`, and `the_hook_gets_no_secrets_and_no_shell` `strstr(e, "CBASE_PLAIN") == NULL && strstr(e, "plain-value") == NULL`.
+- backup_hook.c: _SECRET not withheld -> `the_withheld_names` `cb_hook_env_withheld("FOO_SECRET")`.
+- backup_hook.c: _KEY not withheld -> `the_withheld_names` `cb_hook_env_withheld("FOO_KEY")`, and `the_hook_gets_no_secrets_and_no_shell` `strstr(e, "AWS_SECRET_ACCESS_KEY") == NULL && strstr(e, "aws-secret-value") == NULL`.
+- backup_hook.c: _TOKEN not withheld -> `the_withheld_names` `cb_hook_env_withheld("AWS_SESSION_TOKEN")`, and `the_hook_gets_no_secrets_and_no_shell` `strstr(e, "AWS_SESSION_TOKEN") == NULL && strstr(e, "aws-session-value") == NULL`.
+- backup_hook.c: _PASSWORD not withheld -> `the_withheld_names` `cb_hook_env_withheld("DB_PASSWORD")`, and `the_hook_gets_no_secrets_and_no_shell` `strstr(e, "DB_PASSWORD") == NULL && strstr(e, "db-password-value") == NULL`.
+- backup_hook.c: a suffix without its underscore (KEY for _KEY) -> `the_withheld_names` `!cb_hook_env_withheld("MONKEY")`.
+- backup_hook.c: the prefix without its underscore (CBASE for CBASE_) -> `the_withheld_names` `!cb_hook_env_withheld("CBASE")`.
