@@ -121,7 +121,7 @@ static void prm_url_without_an_issuer_path_is_unchanged(void) {
         { "http://127.0.0.1:8642", "/mcp", "http://127.0.0.1:8642/.well-known/oauth-protected-resource/mcp" },
         { "https://[::1]:8443", "/x", "https://[::1]:8443/.well-known/oauth-protected-resource/x" },
     };
-    char b[600], old[600], issuer[600];
+    char b[600], old[700], issuer[600];   // old: the issuer, the 37-byte segment and a resource path
     for (size_t i = 0; i < sizeof SAME / sizeof SAME[0]; i++) {
         setup(SAME[i].public_url, SAME[i].path);
         T_CHECK(cb_oauth_prm_url(&g_ctx, b, sizeof b));
