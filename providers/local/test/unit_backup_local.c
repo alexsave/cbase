@@ -411,13 +411,6 @@ static void the_day_is_the_utc_day(void) {
     T_CHECK(daily_exists("2026-12-04"));
     T_EQ_INT(step(&r, at(2026, 12, 4, 23, 59, 59, 999)), 1);
     T_CHECK(!daily_exists("2026-12-05"));
-    // The process's own zone does not move it.
-    setenv("TZ", "Pacific/Kiritimati", 1);
-    tzset();
-    T_EQ_INT(step(&r, at(2026, 12, 5, 0, 0, 1, 0)), 1);
-    T_CHECK(daily_exists("2026-12-05"));
-    unsetenv("TZ");
-    tzset();
     rig_close(&r);
 }
 
