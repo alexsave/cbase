@@ -15,6 +15,31 @@
 #             header_up X-Forwarded-For {remote_host}
 #         }
 #     }
+#
+# The same server under a path prefix of a host that other things share (CBASE_PUBLIC_URL=https://<host>/openloops;
+# RUNBOOK.md "Under a path prefix", docs/OAUTH.md section 4.1): the proxy strips the prefix for everything under it and
+# hands the two well-known paths that RFC 9728 and RFC 8414 insert the prefix into to the app unchanged.
+#     us-east-3.alexsave.com {
+#         import access_log
+#         handle_path /openloops/* {
+#             reverse_proxy 127.0.0.1:8642 {
+#                 header_up -Forwarded
+#                 header_up X-Forwarded-For {remote_host}
+#             }
+#         }
+#         handle /.well-known/oauth-protected-resource/openloops/* {
+#             reverse_proxy 127.0.0.1:8642 {
+#                 header_up -Forwarded
+#                 header_up X-Forwarded-For {remote_host}
+#             }
+#         }
+#         handle /.well-known/oauth-authorization-server/openloops {
+#             reverse_proxy 127.0.0.1:8642 {
+#                 header_up -Forwarded
+#                 header_up X-Forwarded-For {remote_host}
+#             }
+#         }
+#     }
 
 # One line per request, in its own file. Caddy caps it itself: past 5 MiB it starts a new file and keeps the
 # last 2 old ones, gzipped. (The watchdog caps cbase-mac-caddy.log, Caddy's own messages, which launchd writes.)

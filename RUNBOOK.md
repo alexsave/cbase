@@ -206,9 +206,10 @@ Every shell command below was run against that example on a laptop, with `127.0.
 ### The machine and its name
 
 The machine needs a public hostname that resolves to it, and ports 80 and 443 open to the internet (the proxy gets its certificate over them).
-`CBASE_PUBLIC_URL` is that name written the way a person types it into Claude, minus the path: `https://mcp.example.com`.
-It is the OAuth issuer, every URL in the metadata is built from it, and a client compares it with the URL it was given, so it must be `https`, spell the host exactly as the connector's URL does, and be the origin alone.
-Outside dev mode boot enforces this: it refuses to serve, with a sentence, unless the value is `https://` in lowercase and a host with an optional port, with no userinfo, path, trailing slash, query or fragment.
+`CBASE_PUBLIC_URL` is that name written the way a person types it into Claude, minus the resource path: `https://mcp.example.com`.
+It is the OAuth issuer, every URL in the metadata is built from it, and a client compares it with the URL it was given, so it must be `https` and spell the host exactly as the connector's URL does.
+An app served under a path prefix of a shared host writes the prefix too (`https://us-east-3.alexsave.com/openloops`; see "Under a path prefix").
+Outside dev mode boot enforces this: it refuses to serve, with a sentence, unless the value is `https://` in lowercase, a host with an optional port and an optional path of letters, digits and `-` `.` `_` `~`, with no userinfo, trailing slash, query or fragment.
 `CBASE_LISTEN=127.0.0.1:8642` keeps serve on loopback, where only the proxy reaches it.
 
 ### TLS in front
@@ -266,6 +267,40 @@ A relay on another host (a tunnel or a load balancer) connects to serve from its
 List that address, or the small private range it comes from, in `CBASE_TRUSTED_PROXIES` (a comma list of addresses and CIDRs, for example `10.0.0.5` or `10.0.0.0/28`), and bind serve to the interface it reaches (`CBASE_LISTEN=10.0.0.7:8642`) instead of loopback.
 The relay must write one of the two headers with the connecting client's address only, replacing the client's.
 List only what you run: every address in the list is trusted to name any client.
+
+### Under a path prefix
+
+One host can serve several apps, each under its own prefix: `https://us-east-3.alexsave.com/openloops` for this app.
+The proxy strips the prefix before the app, and `CBASE_PUBLIC_URL=https://us-east-3.alexsave.com/openloops` makes every URL the app writes carry it (the forms, the endpoints, the issuer and the resource).
+The two metadata documents are the exception, because RFC 9728 section 3.1 and RFC 8414 section 3.1 put the well-known segment between the host and the path: a client asks the host for `/.well-known/oauth-protected-resource/openloops/mcp` and `/.well-known/oauth-authorization-server/openloops`, and the proxy hands those two to the app unchanged.
+`curl -si -X POST https://us-east-3.alexsave.com/openloops/mcp` then answers `401` with a `WWW-Authenticate` that names `https://us-east-3.alexsave.com/.well-known/oauth-protected-resource/openloops/mcp`.
+The Caddyfile (`caddy validate` answered "Valid configuration" for it, Caddy 2.11.9), with the same two `header_up` lines as above:
+
+```
+us-east-3.alexsave.com {
+    handle_path /openloops/* {
+        reverse_proxy 127.0.0.1:8642 {
+            header_up -Forwarded
+            header_up X-Forwarded-For {remote_host}
+        }
+    }
+    handle /.well-known/oauth-protected-resource/openloops/* {
+        reverse_proxy 127.0.0.1:8642 {
+            header_up -Forwarded
+            header_up X-Forwarded-For {remote_host}
+        }
+    }
+    handle /.well-known/oauth-authorization-server/openloops {
+        reverse_proxy 127.0.0.1:8642 {
+            header_up -Forwarded
+            header_up X-Forwarded-For {remote_host}
+        }
+    }
+}
+```
+
+On the Mac server the same three `handle` blocks go inside the name's block of `/etc/cbase-mac/Caddyfile` (`providers/local/ops/mac_Caddyfile` has them as a comment).
+The details of each URL are in docs/OAUTH.md section 4.1.
 
 ### The env file and secrets
 
