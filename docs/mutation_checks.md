@@ -2470,6 +2470,13 @@ The test reaches the real caddy only through a wrapper that passes on `validate`
 - mac_app.sh: ensure_dir makes a directory that exists -> `a second install succeeds`, `install over an edited env file succeeds`, `the env file's mode is put back to 0600`, `the prefix /a/b-c_d.e~f is taken`, `install validates with the real caddy`.
 - mac_app.sh: install refuses an env file with no secret -> `install over an edited env file succeeds`.
 
+## The Mac app health check reads the body (2026-12-03: mac-app-health)
+
+providers/local/ops/mac_app.sh health(); the test is providers/local/ops/test/mac_app_test.sh, whose stub curl now answers FAKE_CURL_BODY.
+- The repro first: with health() taking any 200 (the code before this change), the stub answering the public name's placeholder ("<host> is up") -> red at `upgrade fails when a 200 is not cbase serve's health` and `status reports a 200 that is not cbase serve's health` (got `0 no`).
+- The `"ok cbase "*` case widened to `*` -> the same two red.
+- The "is not cbase serve's /health" message dropped (the no-answer line for both) -> the same two red on their `out_has` half.
+
 ## Foreign keys enforced
 
 All in providers/local/src/store/store_sqlite.c; the tests are providers/local/test/unit_foreign_keys.c.
