@@ -20,6 +20,10 @@ int64_t cb_thread_cpu_us(void);   // CLOCK_THREAD_CPUTIME_ID: the calling thread
                                   // (a real syscall, about 0.25 us; a descheduled thread's does not move)
 void    cb_sleep_ms(int64_t ms);
 
+// The UTC calendar date of a day number (days since 1970-01-01, negative before it): the one owner of the
+// calendar in core, for the callers that need a date and no time zone (the local backups' daily names).
+void cb_civil_from_days(int64_t days, int64_t *year, int *month, int *day);
+
 // "2026-10-13T12:34:56.789000+00:00": UTC, microsecond precision, the way
 // PostgREST prints a timestamptz. Returns the characters written (32), or -1
 // when cap < 33.
