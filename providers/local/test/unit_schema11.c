@@ -15,7 +15,7 @@
 static char g_db[512];
 
 static void wipe(void) {
-    const char *sfx[] = { "", "-wal", "-shm", ".pre-schema11", ".pre-schema11.tmp" };
+    const char *sfx[] = { "", "-wal", "-shm", ".pre-schema12", ".pre-schema12.tmp" };
     for (int i = 0; i < 5; i++) {
         char p[600];
         snprintf(p, sizeof p, "%s%s", g_db, sfx[i]);
@@ -73,7 +73,6 @@ static void a_schema_10_database_upgrades(void) {
     snprintf(u.password_hash, sizeof u.password_hash, "$2b$10$abcdefghijklmnopqrstuuabcdefghijklmnopqrstuvwxyz01234");
     T_EQ_INT(CB_STORE_CALL(s, user_create, &u), CB_OK);
     T_EQ_INT(user_version(), CB_SCHEMA_VERSION);
-    T_EQ_INT(CB_SCHEMA_VERSION, 11);
     cb_store_close(s);
 
     // The database as schema 10 left it: no OAuth tables, user_version 10.
@@ -84,7 +83,7 @@ static void a_schema_10_database_upgrades(void) {
     sqlite3_close(raw);
 
     T_EQ_INT(cb_store_open_sqlite(g_db, &s), CB_OK);
-    T_EQ_INT(user_version(), 11);
+    T_EQ_INT(user_version(), CB_SCHEMA_VERSION);
     T_EQ_INT(scalar(s, "SELECT count(*) FROM sqlite_schema WHERE name IN ('oauth_clients', 'oauth_codes', 'oauth_grants')"), 3);
     cb_user_row g;
     T_EQ_INT(CB_STORE_CALL(s, user_get, u.id, &g), CB_OK);   // the rows it had are as they were
@@ -100,7 +99,7 @@ static void a_schema_10_database_upgrades(void) {
 
     // A database whose version is newer than the binary's is refused, as before.
     T_EQ_INT(sqlite3_open(g_db, &raw), SQLITE_OK);
-    T_EQ_INT(sqlite3_exec(raw, "PRAGMA user_version = 12;", NULL, NULL, NULL), SQLITE_OK);
+    T_EQ_INT(sqlite3_exec(raw, "PRAGMA user_version = 13;", NULL, NULL, NULL), SQLITE_OK);
     sqlite3_close(raw);
     T_CHECK(cb_store_open_sqlite(g_db, &s) != CB_OK);
     wipe();

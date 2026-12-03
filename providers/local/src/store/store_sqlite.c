@@ -296,6 +296,7 @@ static void unlock(sq *q) { pthread_mutex_unlock(&q->mu); }
 // ---- store_sql.h: what a product's rows use ------------------------------------------------
 
 static const cb_store_ops SQLITE_OPS;
+static int sq_app_version(cb_store *s, int64_t *out);
 
 bool cb_store_is_sql(const cb_store *s) { return s && s->ops == &SQLITE_OPS; }
 
@@ -659,10 +660,10 @@ static int sync_path(const char *path) {
 // THE COPY BEFORE AN UPGRADE (store.h cb_store_local_pre_upgrade_path): the whole database, as it is
 // before any step of the upgrade, through the online backup into "<copy>.tmp", synced, then renamed over
 // the copy (an earlier attempt's, which the rolled-back upgrade left: the same old schema), and the
-// rename synced. CB_OK, or why not, with the database untouched.
-static int pre_upgrade_copy(sq *q, const char *db_path, int64_t have) {
-    char dst[1100], tmp[1110];
-    if (!cb_store_local_pre_upgrade_path(db_path, dst, sizeof dst)) return CB_E_INVALID;
+// rename synced. CB_OK, or why not, with the database untouched. One owner for both copies: the
+// platform's (kind "schema", ".pre-schema<N>") and the product's (kind "app schema", ".pre-app<n>").
+static int copy_before_upgrade(sq *q, const char *dst, const char *kind, int64_t have, int want) {
+    char tmp[1110];
     snprintf(tmp, sizeof tmp, "%s.tmp", dst);
     (void)unlink(tmp);
     sqlite3 *out = NULL;
@@ -685,13 +686,80 @@ static int pre_upgrade_copy(sq *q, const char *db_path, int64_t have) {
     if (r == CB_OK) r = sync_path(dst);
     if (r != CB_OK) {
         (void)unlink(tmp);
-        CB_ERROR(MOD, "the database is at schema %lld and its copy before the upgrade to %d could not be written to %s (%s): "
-                 "not upgrading, not opening", (long long)have, CB_SCHEMA_VERSION, dst, rc != SQLITE_OK ? msg : strerror(errno));
+        CB_ERROR(MOD, "the database is at %s %lld and its copy before the upgrade to %d could not be written to %s (%s): "
+                 "not upgrading, not opening", kind, (long long)have, want, dst, rc != SQLITE_OK ? msg : strerror(errno));
         return r;
     }
-    CB_INFO(MOD, "the database is at schema %lld: copied to %s before the upgrade to %d (kept)", (long long)have, dst,
-            CB_SCHEMA_VERSION);
+    CB_INFO(MOD, "the database is at %s %lld: copied to %s before the upgrade to %d (kept)", kind, (long long)have, dst, want);
     return CB_OK;
+}
+
+static int pre_upgrade_copy(sq *q, const char *db_path, int64_t have) {
+    char dst[1100];
+    if (!cb_store_local_pre_upgrade_path(db_path, dst, sizeof dst)) return CB_E_INVALID;
+    return copy_before_upgrade(q, dst, "schema", have, CB_SCHEMA_VERSION);
+}
+
+// ---- the product's numbered migrations (store.h cb_store_app sql_migrations) ------------------------
+
+// The table's shape, judged before the database is touched: 1, 2, ... n, each with exactly one of sql and fn.
+static int migrations_check(const cb_store_app *app) {
+    if (!app || !app->sql_migrations || app->n_sql_migrations <= 0) return CB_OK;
+    for (int i = 0; i < app->n_sql_migrations; i++) {
+        const cb_sql_migration *m = &app->sql_migrations[i];
+        if (m->version != i + 1) {
+            CB_ERROR(MOD, "app migrations are not contiguous from 1: entry %d is version %d, want %d: not opening", i, m->version,
+                     i + 1);
+            return CB_E_INVALID;
+        }
+        if ((m->sql != NULL) == (m->fn != NULL)) {
+            CB_ERROR(MOD, "app migration %d has %s: exactly one of sql and fn: not opening", m->version,
+                     m->sql ? "both sql and fn" : "neither sql nor fn");
+            return CB_E_INVALID;
+        }
+    }
+    return CB_OK;
+}
+
+// The version stored in cb_app_schema: 0 for no table (a database older than schema 12) or no row.
+static int app_version_read(sq *q, int64_t *out) {
+    *out = 0;
+    int64_t has = 0;
+    int rc = pragma_int(q->db, "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'cb_app_schema'", &has);
+    if (rc != CB_OK) return fail(q, "app schema table", 0);
+    if (!has) return CB_OK;
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(q->db, "SELECT version FROM cb_app_schema WHERE id = 1", -1, &st, NULL) != SQLITE_OK)
+        return fail(q, "app schema read", 0);
+    const int r = sqlite3_step(st);
+    if (r == SQLITE_ROW) *out = sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+    return r == SQLITE_ROW || r == SQLITE_DONE ? CB_OK : fail(q, "app schema read", r);
+}
+
+// Runs the migrations newer than `stored`, in order, then stores n: in the open's transaction.
+static int migrations_run(sq *q, const cb_store_app *app, int64_t stored) {
+    const int n = app->n_sql_migrations;
+    if (stored == n) return CB_OK;
+    for (int i = 0; i < n; i++) {
+        const cb_sql_migration *m = &app->sql_migrations[i];
+        if (m->version <= stored) continue;
+        int rc;
+        if (m->sql) {
+            char *err = NULL;
+            rc = sqlite3_exec(q->db, m->sql, NULL, NULL, &err) == SQLITE_OK ? CB_OK : CB_E_DB;
+            if (rc != CB_OK) CB_ERROR(MOD, "app migration %d failed: %s", m->version, err ? err : sqlite3_errmsg(q->db));
+            sqlite3_free(err);
+        } else {
+            rc = m->fn(q);
+            if (rc != CB_OK) CB_ERROR(MOD, "app migration %d failed: its function answered %d", m->version, rc);
+        }
+        if (rc != CB_OK) return rc;
+    }
+    char v[128];
+    snprintf(v, sizeof v, "INSERT INTO cb_app_schema (id, version) VALUES (1, %d) "
+                          "ON CONFLICT (id) DO UPDATE SET version = excluded.version", n);
+    return exec(q, v);
 }
 
 // The schema (the platform's, then the product's), applied in one transaction, then the version stamp.
@@ -711,7 +779,27 @@ static int apply_schema(sq *q, const cb_store_app *app, const char *db_path) {
         const int rc = pre_upgrade_copy(q, db_path, have);
         if (rc != CB_OK) return rc;
     }
-    int rc = begin(q);
+    // The product's numbered migrations: their table judged, and the version the database holds read,
+    // before anything is written; a database newer than the binary is refused, an older one copied.
+    int rc = migrations_check(app);
+    if (rc != CB_OK) return rc;
+    const bool migrates = app && app->sql_migrations && app->n_sql_migrations > 0;
+    int64_t stored = 0;
+    if (migrates) {
+        if ((rc = app_version_read(q, &stored)) != CB_OK) return rc;
+        if (stored > app->n_sql_migrations) {
+            CB_ERROR(MOD, "database is at app schema %lld, this binary knows %d: not opening", (long long)stored,
+                     app->n_sql_migrations);
+            return CB_E_STATE;
+        }
+        char dst[1100];
+        if (stored > 0 && stored < app->n_sql_migrations && strcmp(db_path, ":memory:") != 0) {
+            const int n = snprintf(dst, sizeof dst, "%s.pre-app%d", db_path, app->n_sql_migrations);
+            if (n <= 0 || (size_t)n >= sizeof dst) return CB_E_INVALID;
+            if ((rc = copy_before_upgrade(q, dst, "app schema", stored, app->n_sql_migrations)) != CB_OK) return rc;
+        }
+    }
+    rc = begin(q);
     if (rc != CB_OK) return rc;
     // Schemas 1 to 5 had tables of the names 7 uses, in other shapes, which a CREATE ... IF NOT EXISTS
     // would keep: they go first, with what a development database had in them (SQLite held no production
@@ -726,6 +814,7 @@ static int apply_schema(sq *q, const cb_store_app *app, const char *db_path) {
     if ((rc = exec(q, cbase_schema_sql)) != CB_OK) goto out;
     if (app && app->sql_schema && (rc = exec(q, app->sql_schema)) != CB_OK) goto out;
     if (app && app->sql_upgrade && have > 0 && have < CB_SCHEMA_VERSION && (rc = app->sql_upgrade(q, have)) != CB_OK) goto out;
+    if (migrates && (rc = migrations_run(q, app, stored)) != CB_OK) goto out;
     char v[64];
     snprintf(v, sizeof v, "PRAGMA user_version = %d", CB_SCHEMA_VERSION);
     if ((rc = exec(q, v)) != CB_OK) goto out;
@@ -861,7 +950,9 @@ static int prepare_all(sq *q) {
     return CB_OK;
 }
 
-int cb_store_open_sqlite(const char *path, cb_store **out) {
+int cb_store_open_sqlite(const char *path, cb_store **out) { return cb_store_open_sqlite_app(path, NULL, out); }
+
+int cb_store_open_sqlite_app(const char *path, const cb_store_app *app, cb_store **out) {
     *out = NULL;
     pthread_once(&g_sqlite_cfg_once, sqlite_configure);
     cb_store *s = calloc(1, sizeof *s);
@@ -875,6 +966,7 @@ int cb_store_open_sqlite(const char *path, cb_store **out) {
     pthread_mutex_init(&q->qmu, NULL);
     pthread_cond_init(&q->cv, NULL);
     cb_store_init(s, &SQLITE_OPS, q);
+    if (app) s->app = app;
     if (s->app && s->app->n_sql_stmts > 0) {
         q->app_st = calloc((size_t)s->app->n_sql_stmts, sizeof *q->app_st);
         if (!q->app_st) {
@@ -2118,6 +2210,7 @@ static int sq_admin_browse(cb_store *st, const char *collection, const char *pre
 
 static const cb_store_ops SQLITE_OPS = {
     .name = "sqlite",
+    .app_version = sq_app_version,
     .close = sq_close,
     .ready = sq_ready,
     .user_get = sq_user_get,
@@ -2158,3 +2251,14 @@ static const cb_store_ops SQLITE_OPS = {
 
 static int sqlite_backend_open(const char *db_path, const char *table, cb_store **out) { return cb_store_open_sqlite(db_path, out); }
 const cb_store_backend cb_store_backend_sqlite = { "sqlite", sqlite_backend_open };
+
+// The version of the product's migrations applied (store.h cb_store_app_version), read under the connection's lock.
+static int sq_app_version(cb_store *s, int64_t *out) {
+    sq *q = Q(s);
+    lock(q);
+    const int rc = app_version_read(q, out);
+    unlock(q);
+    return rc;
+}
+
+int cb_store_app_version(cb_store *s, int64_t *out) { return CB_STORE_CALL(s, app_version, out); }

@@ -144,3 +144,9 @@ CREATE TABLE IF NOT EXISTS oauth_grants (
     expires_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS oauth_grants_expiry ON oauth_grants(expires_at);
+
+-- The version of the product's own numbered migrations (cb_store_app sql_migrations), one row once any ran.
+CREATE TABLE IF NOT EXISTS cb_app_schema (
+    id      INTEGER PRIMARY KEY CHECK (id = 1),
+    version INTEGER NOT NULL
+);

@@ -306,6 +306,9 @@ typedef struct cb_store_ops {
     // (DynamoDB: a keys-only Scan in pages of 100, paced in bulk mode). fn
     // answers false to stop; it may call the store.
     int (*item_keys)(cb_store *s, cb_ikey_fn fn, void *ud);
+    // The product's schema version applied to the store (cb_store_app_version): 0 for none.
+    // SQLite only; NULL elsewhere (CB_E_NOTIMPL).
+    int (*app_version)(cb_store *s, int64_t *out);
 } cb_store_ops;
 
 // WHAT A PRODUCT ADDS TO EVERY STORE (docs/PLATFORM.md 2.2 and 2.5): its own
@@ -323,6 +326,13 @@ typedef struct {
     const char *alias;   // the console's name: "orders" (a SQLite table of that name)
     const char *family;  // "ORDER"
 } cb_store_alias;
+
+// One of a product's numbered schema steps (cb_store_app sql_migrations): exactly one of sql and fn.
+typedef struct {
+    int         version;          // 1, 2, 3, ...: contiguous, ascending, from 1
+    const char *sql;              // statements run as one script, or NULL
+    int (*fn)(struct cb_sql *x);  // or a function (store_sql.h); an error rolls the open back
+} cb_sql_migration;
 
 typedef struct cb_store_app {
     // The product's operations table, opaque here: the product's own call
@@ -370,6 +380,21 @@ typedef struct cb_store_app {
     // transaction with the user_version the database had (never 0 nor CB_SCHEMA_VERSION). An
     // error rolls the open back. NULL: none.
     int (*sql_before)(struct cb_sql *x, int64_t from_version);
+    // THE PRODUCT'S OWN NUMBERED MIGRATIONS, which keep a schema version of the product's own (the
+    // platform's user_version stays CB_SCHEMA_VERSION's, and the product borrows none of it).
+    // sql_migrations[0..n) are versions 1, 2, ... n, contiguous and ascending from 1, each with
+    // exactly one of sql and fn; a table that is not is refused at open, before the database is
+    // touched. At every open, in the open's one transaction, after the platform's schema and the
+    // product's sql_schema and sql_upgrade, each migration newer than the version stored in the
+    // platform table cb_app_schema (none: 0) runs in order, then the version n is stored (nothing
+    // is written when it already is). A migration that fails rolls the whole open back, and the
+    // open fails naming it ("app migration 3 failed: ..."). A database stored at a version newer
+    // than n is refused. Before migrating a database that has a version stored (1 to n-1; not
+    // ":memory:") its copy is kept beside it as "<db>.pre-app<n>", as the platform's upgrade keeps
+    // ".pre-schema<N>". NULL or 0: none, and nothing is written. The version applied:
+    // cb_store_app_version. The DynamoDB backend ignores these fields.
+    const cb_sql_migration *sql_migrations;
+    int                     n_sql_migrations;
 
     // ON THE ITEM LAYOUT (items.h): the product's key families, after the platform's USER, EMAIL and
     // REFRESH (the console's collections, a browse's pk prefix "<FAMILY>#"); a family marked whole
@@ -438,6 +463,9 @@ void cb_store_init(cb_store *s, const cb_store_ops *ops, void *impl);
 // Opens SQLite at `path`, applying providers/local/sql/schema.sql (embedded) under a
 // PRAGMA user_version check. CB_OK and *out, or a CB_E_*.
 int cb_store_open_sqlite(const char *path, cb_store **out);
+// The same with `app` as the product's cb_store_app in place of the linked one (a test of a product's
+// own tables and migrations, which cannot change the app its program links).
+int cb_store_open_sqlite_app(const char *path, const cb_store_app *app, cb_store **out);
 // Gives back what the calling thread's local store keeps between requests (write-scratch items) and
 // what the process-wide block pools hold. Nothing is needed for correctness; a leak-counting test
 // calls it after a request, and a process may at exit.
@@ -533,9 +561,14 @@ void cb_store_throttle_note(bool gave_up);
 // embedded schema text (build/gen/schema_sql.c, from providers/local/sql/schema.sql).
 // 10: the product's own upgrade step from 9 (cb_store_app sql_upgrade).
 // 11: the OAuth server's tables (oauth_clients, oauth_codes, oauth_grants).
-#define CB_SCHEMA_VERSION 11
+// 12: cb_app_schema, the version of the product's own numbered migrations (cb_store_app sql_migrations).
+#define CB_SCHEMA_VERSION 12
 extern const char cbase_schema_sql[];
 extern const unsigned long cbase_schema_sql_len;
+
+// The product's schema version applied to s (cb_store_app sql_migrations): 0 for a fresh database
+// or a product with no migrations. CB_E_NOTIMPL on a store that is not the SQL store.
+int cb_store_app_version(cb_store *s, int64_t *out);
 
 // ---- wrappers: call these, not s->ops->... ------------------------------------------
 //
