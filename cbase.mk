@@ -322,7 +322,8 @@ build/gen/tz_zones.c: CB_FORCE_TZ $(CB)lib/tz/tzdb.tsv $(CB)tools/tz_zones.awk
 CB_FORCE_TZ:
 CB_GEN += build/gen/tz_zones.c
 CB_LIB_SRC += $(CB)lib/tz/tz.c $(CB)lib/ics/ics.c $(CB)lib/ics/gcal.c
-else ifneq ($(CB_LOCAL),)
+else ifeq ($(strip $(APP_TZ_HISTORY)),)
+ifneq ($(CB_LOCAL),)
 # The local provider reads the UTC calendar date (tz_civil_from_days) for its daily backups and names no
 # zone: lib/tz is linked with an empty zone table, so tz_find answers none.
 build/gen/tz_zones.c: CB_FORCE_TZ
@@ -334,6 +335,7 @@ build/gen/tz_zones.c: CB_FORCE_TZ
 CB_FORCE_TZ:
 CB_GEN += build/gen/tz_zones.c
 CB_LIB_SRC += $(CB)lib/tz/tz.c
+endif
 endif
 LIB_SRC  := $(sort $(filter-out $(MAIN_SERVE) $(MAIN_LAMBDA),$(foreach r,$(SRC_ROOTS),$(wildcard $(r)/*.c $(r)/*/*.c)))) $(CB_LIB_SRC) \
             $(APP_LIB_SRC) $(CB_GEN) $(APP_GEN)
