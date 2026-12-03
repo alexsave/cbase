@@ -299,7 +299,7 @@ us-east-3.alexsave.com {
 }
 ```
 
-On the Mac server the same three `handle` blocks go inside the name's block of `/etc/cbase-mac/Caddyfile` (`providers/local/ops/mac_Caddyfile` has them as a comment).
+On the Mac server, `providers/local/ops/mac_app.sh` installs the app with this site under its prefix (`mac_app.caddy`), its LaunchDaemon and its env file: providers/local/ops/MAC_RUNBOOK.md "Running a cbase app".
 The details of each URL are in docs/OAUTH.md section 4.1.
 
 ### The env file and secrets
