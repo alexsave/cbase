@@ -71,6 +71,43 @@ It needs the public name's A record to point at the house's IPv4 address and the
 Its log is `~/Library/Logs/cbase-mac-caddy.log`; its certificates are in `~/Library/Application Support/Caddy`.
 Every request, to the public name or to the bare address (scanners), goes on one line of `~/Library/Logs/cbase-mac-caddy-access.log`, which Caddy starts afresh past 5 MiB, keeping the last 2 gzipped.
 
+## Running a cbase app
+
+An app built on cbase runs on this Mac as a LaunchDaemon behind Caddy, under a path prefix of the public name: openloops is `https://us-east-3.alexsave.com/openloops`.
+`mac_app.sh` puts it there with one command, the same way every time.
+
+Quick start:
+
+1. `sudo providers/local/ops/mac_setup.sh us-east-3 us-east-3.alexsave.com`
+2. `sudo providers/local/ops/mac_app.sh install openloops --binary <the app's cbase build> --port 8642 --prefix /openloops`
+3. `curl https://us-east-3.alexsave.com/openloops/health`
+
+Step 1 is needed once, for the Caddyfile that imports the apps' sites; `mac_app.sh` refuses to go on while the installed Caddyfile lacks that import.
+`--prefix` defaults to `/<name>`, and `--user` (the serving user) to the account that ran `sudo`.
+The prefix follows the issuer path rule of `CBASE_PUBLIC_URL`: one or more `/segment`, each of letters, digits, `-`, `.`, `_` and `~`, none `.` or `..`, no trailing slash.
+A port or a prefix that another app's env file already holds is refused.
+Then make the owner account against `http://127.0.0.1:8642` (RUNBOOK.md "Creating the owner account").
+
+The other verbs:
+
+- `sudo providers/local/ops/mac_app.sh upgrade openloops --binary <the new build>` swaps the binary by rename (the running process keeps its old file), restarts the job with `launchctl kickstart -k` and checks the health.
+- `sudo providers/local/ops/mac_app.sh status openloops` prints the job's state, the log's last 20 lines and the health check.
+- `sudo providers/local/ops/mac_app.sh remove openloops` takes the site out of Caddy, unloads the job and deletes its plist and binary; the data directory, the env file and the log stay, and it says where.
+
+Every verb is safe to re-run: `install` changes only what differs from what it would write, and restarts the job only when its plist or binary changed.
+Each ends with the health check through Caddy on this Mac (`curl --resolve <name>:443:127.0.0.1`), so it proves the proxy, the certificate and the app together.
+
+What each file is, for an app `<name>`:
+
+| file | from | what |
+|---|---|---|
+| `/usr/local/cbase/<name>/bin/cbase` | `--binary` | the app's binary, root's, 0755 |
+| `/usr/local/cbase/<name>/data/` | | the working directory and the SQLite database (`CBASE_DB=<name>.sqlite` there), the serving user's, 0700 |
+| `/etc/cbase-mac/apps/<name>.env` | `mac_app.env` | `CBASE_ENV_FILE`: the public URL, the listen address on loopback, the database, the trusted proxy and a new `CBASE_JWT_SECRET`, the serving user's, 0600; written once and never again, so edits to it stay |
+| `/Library/LaunchDaemons/com.cbase.app.<name>.plist` | `mac_app.plist` | the job: `cbase serve` as the serving user at boot, restarted when it exits, umask 077; the comment at its top says what it takes from `cbase.service` |
+| `/var/log/cbase-mac/<name>.log` | | the job's output; launchd keeps it open, so the watchdog caps it (a line in `/etc/cbase-mac/capped-logs`) |
+| `/etc/cbase-mac/sites/<name>.caddy` | `mac_app.caddy` | the site: the prefix stripped for everything under it, the two OAuth well-known paths handed over unchanged (RUNBOOK.md "Under a path prefix"), validated with the whole Caddyfile before it goes in, then `caddy reload` |
+
 ## Getting in
 
 - `ssh vlad@us-east-3` through Tailscale SSH, with your tailnet login.
@@ -103,4 +140,5 @@ The watchdog's check-in is one plain-text POST, so a cbase endpoint on the VM ca
 ## Testing
 
 `make ops-test` runs `test/mac_watchdog_test.sh`: the watchdog against stub macOS commands, on Linux as on macOS.
+It also runs `test/mac_app_test.sh`: `mac_app.sh` with `--root` in a scratch directory, against stub `launchctl`, `caddy` and `curl`, on macOS (it needs `plutil`); with Caddy installed, the real `caddy validate` checks the main Caddyfile with the snippet, on copies in the scratch directory.
 After a change to `mac_setup.sh`, re-run it on the Mac and read its Verify block, then reboot and check in from another machine.

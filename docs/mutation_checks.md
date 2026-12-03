@@ -2383,6 +2383,93 @@ Each was run on the test named, restored by editing back, and the file touched a
 - On tzdata 2026f the fullest window of any zone holds 2 offsets, against a limit of 16 (printed by `make tz-update`).
 - Item 7, RFC 8536's range of a utoff (tools/tz_gen.py's self-test, the cases -89999 and 93599 taken, -90000, 93600, -2**31 and 2**31-1 refused). The bounds widened to the 32-bit range -> red (`a type with utoff -90000 is taken, want refused`); the lower bound off by one (-89998) -> red (-89999 refused); the upper bound off by one either way (93598, 93600) -> red.
 
+## The Mac app template
+
+All in providers/local/ops (mac_app.sh and its templates mac_app.plist, mac_app.env, mac_app.caddy); the test is providers/local/ops/test/mac_app_test.sh, 92 assertions.
+Each mutant was made on a copy of those files, the test run against the copy, and the copy thrown away, so the tree stayed as committed; together the 80 mutants turned every one of the 92 assertions red at least once.
+The test reaches the real caddy only through a wrapper that passes on `validate` alone, so a mutant that reloads Caddy cannot reach the live server.
+
+- mac_app.sh: install's binary copied from the script itself -> `the binary is the one given`, `no placeholder is left in any file`.
+- mac_app.sh: install's binary mode 750 -> `the binary is 0755`.
+- mac_app.sh: install's binary owner root:staff -> `the binary is root's`.
+- mac_app.sh: the bin directory 0700 -> `the binary's directory is 0755 and root's`.
+- mac_app.sh: the data directory 0755 -> `the data directory is 0700`.
+- mac_app.sh: the data directory root's -> `the data directory is the serving user's`.
+- mac_app.sh: the new env file 0644 -> `the env file is 0600`, `a second install writes nothing`.
+- mac_app.sh: the new env file root's -> `the env file is the serving user's`, `a second install writes nothing`.
+- mac_app.env: the prefix left out of CBASE_PUBLIC_URL -> `the env file's public URL is the host and the prefix`, `a second install succeeds`.
+- mac_app.env: CBASE_LISTEN on 0.0.0.0 -> `the env file listens on loopback at the port`.
+- mac_app.env: CBASE_DB outside the data directory -> `the env file's database is in the data directory`.
+- mac_app.env: CBASE_TRUSTED_PROXIES 10.0.0.1 -> `the env file trusts the proxy on loopback`.
+- mac_app.env: the secret prefixed with x -> `the env file's secret is 64 hex digits`.
+- mac_app.sh: the key listing without its indent -> `the output names every key of the env file`.
+- mac_app.sh: the key listing shows the secret -> `the output never shows the secret`.
+- mac_app.sh: the plist 0640 -> `the plist is 0644 and root's`.
+- mac_app.sh and mac_app.plist: the script's plutil -lint dropped and mac_app.plist broken -> `the plist passes plutil -lint`, `the plist's label`, `the plist runs as the serving user`, `the plist runs the binary's serve`, `the plist names the env file`, `the plist works in the data directory`, `the plist's umask is 077`, `the plist starts at boot and restarts`, `the plist logs to the app's log`.
+- mac_app.plist: Label com.cbase.__NAME__ -> `the plist's label`.
+- mac_app.plist: UserName root -> `the plist runs as the serving user`.
+- mac_app.plist: run instead of serve -> `the plist runs the binary's serve`.
+- mac_app.plist: the env file in /etc/cbase-mac -> `the plist names the env file`.
+- mac_app.plist: WorkingDirectory the app directory -> `the plist works in the data directory`.
+- mac_app.plist: Umask 77 -> `the plist's umask is 077`.
+- mac_app.plist: KeepAlive false -> `the plist starts at boot and restarts`.
+- mac_app.plist: StandardOutPath /tmp -> `the plist logs to the app's log`.
+- mac_app.sh: the log 0644 -> `the log exists, 0600, the serving user's`.
+- mac_app.sh: the capped-logs line never added -> `the watchdog caps the log`.
+- mac_app.sh: the snippet 0600 -> `the snippet is 0644 and root's`.
+- mac_app.caddy: handle instead of handle_path -> `the snippet strips the prefix`.
+- mac_app.caddy: the RFC 8414 path left out -> `the snippet hands the two well-known paths over unchanged`.
+- mac_app.caddy: the well-known proxy to 8080 -> `the snippet proxies to the port, both times`.
+- mac_app.sh: fill's __GROUP__ and its leftover check dropped -> `the plist runs as the serving user`, `no placeholder is left in any file`.
+- mac_app.sh: validate_sites never called -> `caddy validates before the snippet goes in`, `a snippet that fails validation is refused`, `a refused snippet is not installed`, `the real caddy refuses a broken site file, and install with it`.
+- mac_app.sh: reload_caddy runs under --root too -> `install succeeds`, `Caddy is not reloaded under --root`, `the health check asks the public URL`, `the prefix /a/b-c_d.e~f is taken`, `install validates with the real caddy`, `remove succeeds`, `remove unloads the job`, `remove deletes the plist`, `remove deletes the binary`, `remove drops the capped-logs line`, `remove says where the data and the env file are`, `a second remove calls no launchctl verb that acts`.
+- mac_app.sh: bootstrap given the live plist path -> `the job is bootstrapped`.
+- mac_app.sh: the health URL without the prefix -> `the health check asks the public URL`, `upgrade checks the health`, `status prints the health check`.
+- mac_app.sh: put_file copies the temp file over the old one -> `the binary is 0755`, `the plist is 0644 and root's`, `the snippet is 0644 and root's`, `no temp file is left`, `a second install writes nothing`, `upgrade renames a new file in (a new inode)`, `upgrade leaves no temp file`.
+- mac_app.sh: put_file writes even when the bytes are the same -> `a second install writes nothing`, `a second install neither loads, unloads nor restarts the job`.
+- mac_app.sh: the job reloaded on every install -> `a second install neither loads, unloads nor restarts the job`.
+- mac_app.sh: an existing env file rewritten -> `a second install writes nothing`, `the edited env file is kept as it was`.
+- mac_app.sh: an existing env file's mode left alone -> `the env file's mode is put back to 0600`.
+- mac_app.sh: a --port that differs from the env file's taken -> `a port that differs from the env file's is refused`.
+- mac_app.sh: upgrade puts no binary -> `upgrade puts the new binary in`, `upgrade renames a new file in (a new inode)`.
+- mac_app.sh: upgrade's binary 0700 -> `upgrade keeps the binary 0755`.
+- mac_app.sh: upgrade's kickstart without -k -> `upgrade restarts the job with kickstart -k`.
+- mac_app.sh: upgrade's health check given 0 tries -> `upgrade succeeds`, `upgrade checks the health`.
+- mac_app.sh: upgrade's health check dropped -> `upgrade checks the health`, `upgrade fails when the health check does`.
+- mac_app.sh: upgrade rewrites the plist (a copy renamed over it) -> `upgrade leaves the plist alone`.
+- mac_app.sh: upgrade's installed check dropped -> `upgrade of an app that is not installed is refused, saying so`.
+- mac_app.sh: status's grep without state -> `status prints the job's state`.
+- mac_app.sh: status's tail of 0 lines -> `status prints the log's last lines`.
+- mac_app.sh: status's health given 0 tries -> `status succeeds`, `status prints the health check`.
+- mac_app.sh: status's health dropped -> `status prints the health check`.
+- mac_app.sh: prefix_ok takes an empty segment -> `the prefix [/a/] is refused`, `the prefix [/a//b] is refused`, `the prefix [/] is refused`, `a refused prefix writes no env file`.
+- mac_app.sh: prefix_ok's leading-slash check dropped -> `the prefix [a] is refused`, `a refused prefix writes no env file`, `caddy validates the main Caddyfile with the snippet`, `install validates with the real caddy`.
+- mac_app.sh: prefix_ok's . and .. check dropped -> `the prefix [/a/./b] is refused`, `the prefix [/a/..] is refused`, `a refused prefix writes no env file`.
+- mac_app.sh: prefix_ok's class widened with blank, % and : -> `the prefix [/a b] is refused`, `the prefix [/a%2Fb] is refused`, `the prefix [/a:b] is refused`, `a refused prefix writes no env file`, `caddy validates the main Caddyfile with the snippet`, `install validates with the real caddy`.
+- mac_app.sh: prefix_ok's class without ~ -> `the prefix /a/b-c_d.e~f is taken`.
+- mac_app.sh: a bad prefix warned, not refused -> `the prefix [/a/] is refused`, `the prefix [a] is refused`, `the prefix [/a//b] is refused`, `the prefix [/a/./b] is refused`, `the prefix [/a/..] is refused`, `the prefix [/a b] is refused`, `the prefix [/a%2Fb] is refused`, `the prefix [/] is refused`, `the prefix [/a:b] is refused`, `a refused prefix writes no env file`, `caddy validates the main Caddyfile with the snippet`, `install validates with the real caddy`.
+- mac_app.sh: the name check dropped -> `a bad name is refused, saying what a name is`.
+- mac_app.sh: the port-taken check dropped -> `a port another app's env file holds is refused`, `the refusal names the app that holds the port`, `a refused port writes no env file`.
+- mac_app.sh: the port-taken refusal without the file -> `the refusal names the app that holds the port`.
+- mac_app.sh: the prefix-taken check dropped -> `a prefix another app serves under is refused`.
+- mac_app.sh: a failed validation warned, not refused -> `a snippet that fails validation is refused`, `a refused snippet is not installed`, `the real caddy refuses a broken site file, and install with it`.
+- mac_app.sh: the snippet put in before validation -> `a refused snippet is not installed`.
+- mac_app.sh: the Caddyfile import check dropped -> `a Caddyfile that does not import the sites is refused, saying to re-run mac_setup.sh`.
+- mac_app.caddy: an unknown directive -> `caddy validates the main Caddyfile with the snippet`, `install validates with the real caddy`.
+- mac_app.sh: validate_sites stages this app's snippet alone -> `the real caddy refuses a broken site file, and install with it`.
+- mac_app.sh: remove's bootout dropped -> `remove unloads the job`.
+- mac_app.sh: remove keeps the plist -> `remove deletes the plist`.
+- mac_app.sh: remove keeps the snippet -> `remove deletes the snippet`.
+- mac_app.sh: remove keeps the binary -> `remove deletes the binary`.
+- mac_app.sh: remove keeps the capped-logs line -> `remove drops the capped-logs line`.
+- mac_app.sh: remove deletes the data directory -> `remove keeps the data directory`.
+- mac_app.sh: remove deletes the env file -> `remove keeps the env file`.
+- mac_app.sh: remove's Kept line dropped -> `remove says where the data and the env file are`.
+- mac_app.sh: remove refuses an app that is not installed -> `a second remove succeeds`.
+- mac_app.sh: remove unloads whether loaded or not -> `a second remove calls no launchctl verb that acts`.
+- mac_app.sh: ensure_dir makes a directory that exists -> `a second install succeeds`, `install over an edited env file succeeds`, `the env file's mode is put back to 0600`, `the prefix /a/b-c_d.e~f is taken`, `install validates with the real caddy`.
+- mac_app.sh: install refuses an env file with no secret -> `install over an edited env file succeeds`.
+
 ## Foreign keys enforced
 
 All in providers/local/src/store/store_sqlite.c; the tests are providers/local/test/unit_foreign_keys.c.
