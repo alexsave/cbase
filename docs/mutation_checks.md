@@ -2469,3 +2469,11 @@ The test reaches the real caddy only through a wrapper that passes on `validate`
 - mac_app.sh: remove unloads whether loaded or not -> `a second remove calls no launchctl verb that acts`.
 - mac_app.sh: ensure_dir makes a directory that exists -> `a second install succeeds`, `install over an edited env file succeeds`, `the env file's mode is put back to 0600`, `the prefix /a/b-c_d.e~f is taken`, `install validates with the real caddy`.
 - mac_app.sh: install refuses an env file with no secret -> `install over an edited env file succeeds`.
+
+## MCP strict top-level arguments
+
+Each was run on core/test/unit_mcp.c, restored by editing back, and the file touched a second later, because make compares whole seconds.
+
+- core/src/mcp/mcp.c: the CB_MCP_STRICT flag ignored (valid_object's strict argument `false`) -> `a_strict_tool_refuses_an_unknown_argument` red (the -32602 code, the message `arguments: has an unknown member "extra"`, and the function not called).
+- core/src/core_json.c: cb_js_mcp_input_schema not emitting `additionalProperties:false` for a strict tool -> `a_strict_tool_refuses_an_unknown_argument` red (the tools/list schema of the strict tool).
+- core/src/mcp/mcp.c: CB_MCP_STRICT left out of MCP_FLAGS_ALL -> `boot_refuses_a_malformed_table` red (a table with the flag refused) and `a_strict_tool_refuses_an_unknown_argument` red (boot refused).
