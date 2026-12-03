@@ -182,6 +182,7 @@ export FAKE_CURL_RC=22
 check "upgrade fails when the health check does" "$(run upgrade openloops --binary "$tmp/cbase-v1")" "1"
 unset FAKE_CURL_RC
 check "upgrade of an app that is not installed is refused" "$(run upgrade nosuch --binary "$tmp/cbase-v1")" "1"
+check "the refusal says it is not installed" "$(out_has 'nosuch is not installed')" "yes"
 
 # ---- status --------------------------------------------------------------------
 echo "serve: listening on 127.0.0.1:8642" >> "$root$LOG"
@@ -210,6 +211,7 @@ run remove third > /dev/null
 cp "$root/etc/cbase-mac/Caddyfile" "$tmp/Caddyfile.kept"
 grep -v 'import /etc/cbase-mac/sites/' "$tmp/Caddyfile.kept" > "$root/etc/cbase-mac/Caddyfile"
 check "a Caddyfile that does not import the sites is refused" "$(run install fourth --binary "$tmp/cbase-v1" --port 8703 --user "$me")" "1"
+check "the refusal says to re-run mac_setup.sh" "$(out_has 're-run mac_setup.sh')" "yes"
 cp "$tmp/Caddyfile.kept" "$root/etc/cbase-mac/Caddyfile"
 run remove fourth > /dev/null
 
