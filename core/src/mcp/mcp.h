@@ -100,6 +100,7 @@ typedef int (*cb_mcp_fn)(cb_ctx *ctx, const cb_user *who, cb_mcp_val args, cb_mc
 #define CB_MCP_DESTRUCTIVE 0x2   // destructiveHint
 #define CB_MCP_IDEMPOTENT  0x4   // idempotentHint
 #define CB_MCP_SLOW        0x8   // waits on a remote: the MCP route runs on the slow pool (below)
+#define CB_MCP_STRICT      0x10  // a call whose arguments hold a member the params do not name is refused, as a param's .strict refuses one inside it
 
 // A TOOL. SLOW: a router picks a route's pool before the body is read, so it cannot know which tool
 // a POST calls; when any tool of the table is SLOW, every call (and initialize, ping, tools/list)
