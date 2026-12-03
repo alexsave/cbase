@@ -9,11 +9,15 @@
 #include "t.h"
 #include "lib_tls.h"
 #include "net/https.h"
+#include "net/loop.h"
+#include "spawn.h"
 #include "tz/tz.h"
 #include "util/err.h"
 #include "util/log.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
 #include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +29,35 @@
 static char g_dir[256];     // the test's scratch directory
 static char g_place[512];   // the backup directory
 static char g_db[300];
+
+// The server's loop and child supervisor (core/src/spawn.h), which runs the hook: a loop on its own thread, as in
+// serve, up for the first test that needs it and down at the end.
+static cb_loop *g_loop;
+static cb_spawner *g_sp;
+static pthread_t g_loop_th;
+
+static void *loop_main(void *ud) {
+    (void)ud;
+    (void)cb_loop_run(g_loop);
+    return NULL;
+}
+
+static void spawner_up(void) {
+    if (g_sp) return;
+    g_loop = cb_loop_new();
+    g_sp = g_loop ? cb_spawner_new(g_loop) : NULL;
+    T_CHECK(g_sp != NULL);
+    T_EQ_INT(pthread_create(&g_loop_th, NULL, loop_main, NULL), 0);
+}
+
+static void spawner_down(void) {
+    if (!g_sp) return;
+    cb_loop_stop(g_loop);
+    pthread_join(g_loop_th, NULL);
+    cb_spawner_free(g_sp);
+    cb_loop_free(g_loop);
+    g_sp = NULL;
+}
 
 static void sh(const char *fmt, const char *a, const char *b) {
     char cmd[1400];
@@ -258,6 +291,8 @@ static void rig_open(rig *r, cb_backup_opts o, bool with_del) {
     snprintf(r->cfg.db_path, sizeof r->cfg.db_path, "%s", g_db);
     r->ctx.cfg = &r->cfg;
     r->ctx.store = r->st;
+    spawner_up();
+    r->ctx.spawner = g_sp;
     r->b = cb_backup_start(&r->ctx, &r->blob, "cbase/latest.sqlite", 0);
     T_CHECK(r->b != NULL);
     o.now_ms = clock_now;
@@ -512,6 +547,33 @@ static void a_failing_hook_is_a_failed_off_site_step_not_a_failed_backup(void) {
     rig_close(&r);
 }
 
+// The hook sees the descriptors spawn.h gives it and no other: a file the server holds open without
+// close-on-exec (a library that forgot it) is not there.
+static void a_descriptor_open_in_the_server_is_not_in_the_hook(void) {
+    fresh();
+    char leak[400], seen[400], extra[900];
+    snprintf(leak, sizeof leak, "%s/leak.marker", g_dir);
+    snprintf(seen, sizeof seen, "%s/hook.fd", g_dir);
+    const int fd = open(leak, O_WRONLY | O_CREAT, 0600);
+    T_CHECK(fd >= 0);
+    T_CHECK((fcntl(fd, F_GETFD) & FD_CLOEXEC) == 0);
+    char num[16];
+    snprintf(num, sizeof num, "%d", fd);
+    setenv("UNIT_BACKUP_FD", num, 1);
+    snprintf(extra, sizeof extra, "if [ -e \"/dev/fd/$UNIT_BACKUP_FD\" ]; then echo open; else echo closed; fi > '%s'", seen);
+    hook_script(0, "", extra);
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14, .hook = g_hook, .hook_timeout_s = 20 }, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    T_EQ_INT(runs(), 1);
+    char *f = slurp(seen);
+    T_EQ_STR(f, "closed\n");
+    free(f);
+    rig_close(&r);
+    close(fd);
+    unsetenv("UNIT_BACKUP_FD");
+}
+
 static void a_hook_that_runs_too_long_is_killed(void) {
     fresh();
     char flag[400];
@@ -594,8 +656,9 @@ static void the_withheld_names(void) {
 }
 
 static void a_hook_that_does_not_start_is_a_failed_step(void) {
+    spawner_up();
     cb_hook_result hr;
-    T_EQ_INT(cb_hook_run("/nonexistent/hook", "x", 5, &hr), CB_E_IO);
+    T_EQ_INT(cb_hook_run(g_sp, "/nonexistent/hook", "x", 5, &hr), CB_E_IO);
     T_EQ_INT(hr.status, -1);
     T_CHECK(!hr.timed_out);
     // A long stderr keeps its last lines only.
@@ -603,7 +666,7 @@ static void a_hook_that_does_not_start_is_a_failed_step(void) {
     char extra[300];
     snprintf(extra, sizeof extra, "i=0; while [ $i -lt 400 ]; do echo \"line $i\" >&2; i=$((i+1)); done");
     hook_script(0, "", extra);
-    T_EQ_INT(cb_hook_run(g_hook, "x", 20, &hr), CB_OK);
+    T_EQ_INT(cb_hook_run(g_sp, g_hook, "x", 20, &hr), CB_OK);
     T_EQ_INT(hr.status, 0);
     T_CHECK(strstr(hr.tail, "line 399") != NULL);
     T_CHECK(strstr(hr.tail, "line 0\n") == NULL);
@@ -964,6 +1027,7 @@ int main(void) {
     T_RUN(the_hook_runs_after_each_daily_with_its_path);
     T_RUN(a_bucket_place_hands_the_hook_the_key);
     T_RUN(a_failing_hook_is_a_failed_off_site_step_not_a_failed_backup);
+    T_RUN(a_descriptor_open_in_the_server_is_not_in_the_hook);
     T_RUN(a_hook_that_runs_too_long_is_killed);
     T_RUN(the_hook_gets_no_secrets_and_no_shell);
     T_RUN(the_withheld_names);
@@ -977,6 +1041,7 @@ int main(void) {
     T_RUN(serve_starts_with_the_defaults_and_says_so);
     T_RUN(the_settings_are_refused_when_they_do_not_hold);
     T_RUN(a_start_restores_from_the_directory_and_stops_when_it_cannot);
+    spawner_down();
     char cmd[300];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);
     T_CHECK(system(cmd) == 0);
