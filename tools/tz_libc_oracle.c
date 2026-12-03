@@ -11,7 +11,7 @@
 // kept transition (1900 for a zone without a history) to 2100, and a second either side; and a fixed
 // step of 169 hours from 1900-01-01 to 2101-01-01.
 //
-// Any disagreement outside EXCLUDED below is printed, naming the zone and the instant, and the exit
+// Any disagreement outside EXCLUDED below (the entries of this platform) is printed, naming the zone and the instant, and the exit
 // status is 1: tz_gen.py then writes nothing. A zone file that cannot be opened is a disagreement too
 // (glibc would quietly read a missing file as UTC).
 //
@@ -21,21 +21,35 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/utsname.h>
 #include <time.h>
 #include "../lib/tz/tz.h"
 
-// Instants where libc and lib/tz are allowed to differ, each with its reason: [from, to) in UTC
-// seconds, in one zone. Empty while every zone agrees; a line here is a decision, and a stale line
-// (one that excuses nothing) is itself an error.
+// Instants where a platform's libc and lib/tz are allowed to differ, each with its reason: the platform
+// (uname's sysname) and [from, to) in UTC seconds, in one zone. An entry applies only on its platform, and
+// there a stale entry (one that excuses nothing) is itself an error; on another platform it is not looked at.
+// A line here is a decision: it says the libc is wrong, not lib/tz.
 typedef struct {
+    const char *platform;
     const char *zone;
     int64_t     from, to;
     const char *why;
 } excluded;
 static const excluded EXCLUDED[] = {
-    { 0, 0, 0, 0 },
+    // macOS's libc mishandles a footer rule with a negative transition time (M3.5.0/-1, which tzdata writes
+    // for Greenland) once the zone's explicit transitions have run out, from 2038 on. Taken from a review's
+    // measurement of /usr/share/zoneinfo on macOS (6309 disagreements in these three zones); the staleness
+    // check is what tells the first run on a Mac that an entry no longer holds.
+    { "Darwin", "America/Nuuk", 2145916800LL, 4133980800LL, "macOS libc: negative transition time in the footer past the explicit data" },
+    { "Darwin", "America/Godthab", 2145916800LL, 4133980800LL, "macOS libc: negative transition time in the footer past the explicit data" },
+    { "Darwin", "America/Scoresbysund", 2145916800LL, 4133980800LL, "macOS libc: negative transition time in the footer past the explicit data" },
+#ifdef TZ_ORACLE_TEST_EXCLUDED   // tools/tz_zones_test.sh: entries of its own, to test this machinery
+    TZ_ORACLE_TEST_EXCLUDED
+#endif
 };
-static int excused[sizeof EXCLUDED / sizeof EXCLUDED[0]];
+#define N_EXCLUDED (sizeof EXCLUDED / sizeof EXCLUDED[0])
+static int excused[N_EXCLUDED];
+static char platform[256];   // uname's sysname
 
 static const int64_t FROM_1900 = -2208988800LL;   // 1900-01-01 00:00:00 UTC
 static const int64_t TO_2101 = 4133980800LL;      // 2101-01-01 00:00:00 UTC
@@ -55,8 +69,8 @@ static void utc_text(int64_t t, char *out, size_t n)
 
 static int is_excluded(const char *zone, int64_t t)
 {
-    for (size_t i = 0; i < sizeof EXCLUDED / sizeof EXCLUDED[0]; i++) {
-        if (!EXCLUDED[i].zone || strcmp(EXCLUDED[i].zone, zone) || t < EXCLUDED[i].from || t >= EXCLUDED[i].to) continue;
+    for (size_t i = 0; i < N_EXCLUDED; i++) {
+        if (strcmp(EXCLUDED[i].platform, platform) || strcmp(EXCLUDED[i].zone, zone) || t < EXCLUDED[i].from || t >= EXCLUDED[i].to) continue;
         excused[i] = 1;
         return 1;
     }
@@ -102,6 +116,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: tz_libc_oracle <absolute zoneinfo dir>\n");
         return 2;
     }
+    struct utsname un;
+    if (uname(&un)) {
+        fprintf(stderr, "tz_libc_oracle: uname failed\n");
+        return 2;
+    }
+    snprintf(platform, sizeof platform, "%s", un.sysname);
     int zones_bad = 0;
     for (int z = 0; z < tz_zone_count; z++) {
         const char *name = tz_zones[z].name;
@@ -149,9 +169,9 @@ int main(int argc, char **argv)
             if (bad_zone > 5) printf("tz_libc_oracle: %s: %d disagreements in all\n", name, bad_zone);
         }
     }
-    for (size_t i = 0; i < sizeof EXCLUDED / sizeof EXCLUDED[0]; i++) {
-        if (EXCLUDED[i].zone && !excused[i]) {
-            printf("tz_libc_oracle: the exclusion of %s excuses nothing: remove it\n", EXCLUDED[i].zone);
+    for (size_t i = 0; i < N_EXCLUDED; i++) {
+        if (!strcmp(EXCLUDED[i].platform, platform) && !excused[i]) {
+            printf("tz_libc_oracle: the exclusion of %s on %s excuses nothing: remove it\n", EXCLUDED[i].zone, platform);
             disagreed++;
         }
     }

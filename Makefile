@@ -72,9 +72,11 @@ example-check:
 	$(MAKE) -C example check CBASE_CLIENT_CHECK=0
 example-serve:
 	$(MAKE) -C example build/$(APP_SERVE)
-# THE TIME ZONE DATA (lib/tz): `make tz-update TZDATA=<a compiled tzdata release's zoneinfo directory>` runs
-# tools/tz_gen.py, which rewrites lib/tz/tzdb.tsv (every zone's POSIX rule, from the TZif footers) and the
-# test oracle lib/tz/test/transitions.tsv (from Python's zoneinfo), and stops on a zone the footer cannot say.
+# THE TIME ZONE DATA (lib/tz): `make tz-update TZDATA=<a compiled main-format tzdata release's zoneinfo directory>` runs
+# tools/tz_gen.py, which rewrites lib/tz/tzdb.tsv (every zone's POSIX rule, from the TZif footers), lib/tz/tzhist.c
+# (every zone with its history, for APP_TZ_HISTORY) and the test oracle lib/tz/test/transitions.tsv (from Python's
+# zoneinfo), and stops on a zone the footer cannot say. TZDATA must be main-format tzdata (an IANA release through
+# zic, or the PyPI tzdata wheel's zoneinfo); rearguard data, which macOS ships in /usr/share/zoneinfo, is refused.
 # Then `make lib-tests` runs the oracle tests. Python and the tzdata files are this target's alone; no build needs them.
 .PHONY: tz-update ics-oracle
 tz-update:
