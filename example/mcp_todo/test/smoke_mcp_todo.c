@@ -30,6 +30,9 @@
 //   (15) CBASE_TRUSTED_PROXIES: the limits and the lockout follow the forwarded client; without the setting a
 //        forwarded header changes nothing
 //   (16) the Origin rule: a foreign Origin is 403 before any token check, a listed one is served; GET /mcp is 405
+//   (17) the whole trip again with CBASE_PUBLIC_URL carrying a path (/openloops), through a proxy that strips the
+//        prefix, forwards the two inserted well-known paths unchanged and refuses everything else (a root-absolute
+//        URL anywhere in the flow is a 404 and a failure); the client follows only the URLs the server advertised
 #include "t.h"
 #include "lib_client.h"
 #include "lib_proc.h"
@@ -41,6 +44,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -48,6 +52,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -67,7 +72,8 @@
 
 static const char *g_bin;
 static char        g_dbdir[256];
-static int         g_port;
+static int         g_port;           // where the client connects: the server itself, or in (17) the proxy in front of it
+static int         g_srv_port;       // where `cbase serve` listens
 static char        g_pub[64];        // http://127.0.0.1:<port>
 static tp_child    g_child;
 
@@ -218,7 +224,7 @@ static int free_port(void) {
 // Starts `cbase serve` on g_port with a database in g_dbdir. extra: one more "NAME=value", or NULL.
 static void server_start(const char *extra) {
     static char listen_e[64], pub_e[96], db_e[300];
-    snprintf(listen_e, sizeof listen_e, "CBASE_LISTEN=127.0.0.1:%d", g_port);
+    snprintf(listen_e, sizeof listen_e, "CBASE_LISTEN=127.0.0.1:%d", g_srv_port);
     snprintf(pub_e, sizeof pub_e, "CBASE_PUBLIC_URL=%s", g_pub);
     snprintf(db_e, sizeof db_e, "CBASE_DB=%s/todo.sqlite", g_dbdir);
     char *env[10];
@@ -263,7 +269,7 @@ static int wire_session(const char *what, int kind, const char *name, const char
     tc_response r;
     memset(&r, 0, sizeof r);
     int st = -1;
-    if (tc_http(g_port, "POST", path, "Content-Type: application/octet-stream\r\n", b, n, &r) == 0) st = r.status;
+    if (tc_http(g_srv_port, "POST", path, "Content-Type: application/octet-stream\r\n", b, n, &r) == 0) st = r.status;
     if (st == 200 && out && r.body.len > 4) {
         const uint8_t *p = r.body.p;
         size_t al = (size_t)p[2] | ((size_t)p[3] << 8);
@@ -519,6 +525,7 @@ static void the_whole_trip(void) {
     A(0, tp_tempdir(g_dbdir, sizeof g_dbdir) == 0);
     g_port = free_port();
     A(0, g_port > 0);
+    g_srv_port = g_port;
     snprintf(g_pub, sizeof g_pub, "http://127.0.0.1:%d", g_port);
     server_start(NULL);
 
@@ -964,6 +971,405 @@ static void the_whole_trip(void) {
     rmdir(g_dbdir);
 }
 
+// ---- the prefix-stripping proxy of (17) -----------------------------------------------------------------------
+//
+// What a Caddy `handle_path /openloops/*` in front of the app does, and nothing more: a path under PREFIX goes to the
+// server with the prefix removed; the two well-known paths RFC 9728 and RFC 8414 insert the prefix into go unchanged;
+// every other path is answered 404 here (so a URL of the flow that leaves the prefix fails the test). It sets
+// X-Forwarded-For, as the server's CBASE_TRUSTED_PROXIES expects. One request per connection, one at a time.
+
+#define PREFIX "/openloops"
+#define WK_PRM "/.well-known/oauth-protected-resource" PREFIX "/"
+#define WK_AS  "/.well-known/oauth-authorization-server" PREFIX
+
+static struct {
+    int         lfd;
+    atomic_int  stop;
+    pthread_t   th;
+    atomic_int  stripped, unchanged, refused;
+    char        refused_path[4][96];
+} g_px;
+
+// Reads one HTTP message (head and its Content-Length body) from fd into `in`.
+static bool px_read(int fd, cb_buf *in, size_t *head_len, size_t *body_len) {
+    for (;;) {
+        char *he = strstr((char *)cb_buf_cstr(in), "\r\n\r\n");
+        if (he) {
+            *head_len = (size_t)(he - (char *)in->p) + 4;
+            char *cl = strcasestr((char *)in->p, "\r\ncontent-length:");
+            size_t want = 0;
+            if (cl && cl < he) want = (size_t)strtoul(cl + strlen("\r\ncontent-length:"), NULL, 10);
+            *body_len = want;
+            if (in->len >= *head_len + want) return true;
+        }
+        struct pollfd p = { fd, POLLIN, 0 };
+        if (poll(&p, 1, 10000) <= 0) return false;
+        if (!cb_buf_reserve(in, 8192)) return false;
+        ssize_t n = recv(fd, in->p + in->len, in->cap - in->len - 1, 0);
+        if (n <= 0) return false;
+        in->len += (size_t)n;
+        in->p[in->len] = 0;
+    }
+}
+
+static void px_send_all(int fd, const void *p, size_t n) {
+    const char *b = p;
+    while (n) {
+        ssize_t w = send(fd, b, n, 0);
+        if (w <= 0) return;
+        b += w;
+        n -= (size_t)w;
+    }
+}
+
+// Where the proxy sends a client's target: the path and query for the server, or NULL for a 404 here.
+static const char *px_route(const char *target, char *up, size_t cap) {
+    const char *q = strchr(target, '?');
+    size_t pl = q ? (size_t)(q - target) : strlen(target);
+    size_t plen = strlen(PREFIX);
+    if (pl >= plen && strncmp(target, PREFIX, plen) == 0 && (pl == plen || target[plen] == '/')) {
+        if (pl == plen) snprintf(up, cap, "/%s", q ? q : "");
+        else snprintf(up, cap, "%s", target + plen);
+        atomic_fetch_add(&g_px.stripped, 1);
+        return up;
+    }
+    if ((pl > strlen(WK_PRM) && strncmp(target, WK_PRM, strlen(WK_PRM)) == 0) ||
+        (pl == strlen(WK_AS) && strncmp(target, WK_AS, pl) == 0)) {
+        atomic_fetch_add(&g_px.unchanged, 1);
+        return target;
+    }
+    return NULL;
+}
+
+static void px_serve(int cfd) {
+    cb_buf in;
+    cb_buf_init(&in);
+    size_t head_len = 0, body_len = 0;
+    char method[16], target[2048], up[2100];
+    if (px_read(cfd, &in, &head_len, &body_len) && sscanf((char *)in.p, "%15s %2047s", method, target) == 2) {
+        const char *fwd = px_route(target, up, sizeof up);
+        if (!fwd) {
+            int k = atomic_fetch_add(&g_px.refused, 1);
+            if (k < 4) snprintf(g_px.refused_path[k], sizeof g_px.refused_path[0], "%s %.80s", method, target);
+            static const char NF[] = "HTTP/1.1 404 Not Found\r\nContent-Length: 10\r\nConnection: close\r\n\r\nnot found\n";
+            px_send_all(cfd, NF, sizeof NF - 1);
+        } else {
+            // The request with the new target, and Connection and X-Forwarded-For replaced.
+            cb_buf out;
+            cb_buf_init(&out);
+            cb_buf_printf(&out, "%s %s HTTP/1.1\r\n", method, fwd);
+            const char *line = strstr((char *)in.p, "\r\n") + 2;
+            const char *end = (char *)in.p + head_len - 2;
+            while (line < end) {
+                const char *e = strstr(line, "\r\n");
+                size_t n = (size_t)(e - line) + 2;
+                if (strncasecmp(line, "x-forwarded-for:", 16) != 0 && strncasecmp(line, "connection:", 11) != 0)
+                    cb_buf_append(&out, line, n);
+                line += n;
+            }
+            cb_buf_puts(&out, "X-Forwarded-For: 198.51.100.77\r\nConnection: close\r\n\r\n");
+            cb_buf_append(&out, in.p + head_len, body_len);
+            int ufd = tc_connect(g_srv_port);
+            if (ufd >= 0) {
+                px_send_all(ufd, out.p, out.len);
+                cb_buf rs;
+                cb_buf_init(&rs);
+                size_t rh = 0, rb = 0;
+                if (px_read(ufd, &rs, &rh, &rb)) px_send_all(cfd, rs.p, rh + rb);
+                cb_buf_free(&rs);
+                close(ufd);
+            }
+            cb_buf_free(&out);
+        }
+    }
+    cb_buf_free(&in);
+    close(cfd);
+}
+
+static void *px_run(void *arg) {
+    (void)arg;
+    while (!atomic_load(&g_px.stop)) {
+        struct pollfd p = { g_px.lfd, POLLIN, 0 };
+        if (poll(&p, 1, 100) <= 0) continue;
+        int cfd = accept(g_px.lfd, NULL, NULL);
+        if (cfd >= 0) px_serve(cfd);
+    }
+    return NULL;
+}
+
+static bool px_start(int port) {
+    memset(&g_px, 0, sizeof g_px);
+    g_px.lfd = socket(AF_INET, SOCK_STREAM, 0);
+    int one = 1;
+    setsockopt(g_px.lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    if (g_px.lfd < 0 || bind(g_px.lfd, (struct sockaddr *)&a, sizeof a) != 0 || listen(g_px.lfd, 16) != 0) return false;
+    return pthread_create(&g_px.th, NULL, px_run, NULL) == 0;
+}
+
+static void px_stop(void) {
+    atomic_store(&g_px.stop, 1);
+    pthread_join(g_px.th, NULL);
+    close(g_px.lfd);
+}
+
+// ---- (17) the trip behind a path prefix -----------------------------------------------------------------------
+
+static char g_origin[64];   // http://127.0.0.1:<proxy port>: what the client's URLs begin with
+
+// One request to an absolute URL the server advertised: it must be on the public origin, and goes to the proxy as its path.
+static int rqu(const char *method, const char *url, const char *headers, const char *body, tc_response *r) {
+    size_t ol = strlen(g_origin);
+    if (strncmp(url, g_origin, ol) != 0 || (url[ol] != '/' && url[ol] != 0)) {
+        fprintf(stderr, "(17) a URL off the public origin: \"%s\"\n", url);
+        memset(r, 0, sizeof *r);
+        return -1;
+    }
+    return rq(method, url[ol] ? url + ol : "/", headers, body, r);
+}
+
+// The action of the page's form, unescaped, or "".
+static void form_action(const tc_response *r, char *out, size_t cap) {
+    static const char KEY[] = "<form method=\"post\" action=\"";
+    out[0] = 0;
+    const char *p = strstr(body_of(r), KEY);
+    if (!p) return;
+    p += sizeof KEY - 1;
+    char raw[700];
+    size_t n = strcspn(p, "\"");
+    if (n >= sizeof raw) return;
+    memcpy(raw, p, n);
+    raw[n] = 0;
+    unescape(raw, out, cap);
+}
+
+// The resource_metadata URL of a WWW-Authenticate header, or "".
+static void challenge_metadata(const tc_response *r, char *out, size_t cap) {
+    char h[1500];
+    out[0] = 0;
+    if (!tc_header(r, "WWW-Authenticate", h, sizeof h)) return;
+    const char *a = strstr(h, "resource_metadata=\"");
+    if (!a) return;
+    a += strlen("resource_metadata=\"");
+    size_t n = strcspn(a, "\"");
+    if (n < cap) {
+        memcpy(out, a, n);
+        out[n] = 0;
+    }
+}
+
+static void the_trip_behind_a_prefix(void) {
+    tc_response r;
+    char v[2300], url[700];
+    A(0, tp_tempdir(g_dbdir, sizeof g_dbdir) == 0);
+    g_srv_port = free_port();
+    g_port = free_port();
+    A(0, g_srv_port > 0 && g_port > 0 && g_srv_port != g_port);
+    snprintf(g_origin, sizeof g_origin, "http://127.0.0.1:%d", g_port);
+    snprintf(g_pub, sizeof g_pub, "%s" PREFIX, g_origin);
+    A(0, px_start(g_port));
+    server_start("CBASE_TRUSTED_PROXIES=127.0.0.1");
+
+    first_party owner;
+    memset(&owner, 0, sizeof owner);
+    A(0, wire_session("signup", 1, OWNER, PASSWORD, &owner) == 200);
+
+    // The proxy is strict: a root path outside the prefix never reaches the server.
+    A(17, rq("GET", "/authorize", NULL, NULL, &r) == 404);
+    tc_response_free(&r);
+    A(17, rq("GET", "/.well-known/oauth-authorization-server", NULL, NULL, &r) == 404);
+    tc_response_free(&r);
+    A(17, atomic_load(&g_px.refused) == 2);
+    atomic_store(&g_px.refused, 0);
+
+    // The 401: its resource_metadata is RFC 9728 section 3.1's, the well-known segment inserted after the host.
+    const char *INIT =
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\","
+        "\"capabilities\":{},\"clientInfo\":{\"name\":\"smoke\",\"version\":\"1\"}}}";
+    snprintf(url, sizeof url, "%s/mcp", g_pub);
+    A(17, rqu("POST", url, JSONCT "Accept: application/json, text/event-stream\r\n", INIT, &r) == 401);
+    char prm_url[700];
+    challenge_metadata(&r, prm_url, sizeof prm_url);
+    snprintf(v, sizeof v, "%s/.well-known/oauth-protected-resource" PREFIX "/mcp", g_origin);
+    A(17, strcmp(prm_url, v) == 0);
+    if (strcmp(prm_url, v) != 0) dump("(17) 401", &r);
+    tc_response_free(&r);
+
+    // The protected resource document, from the URL the challenge named.
+    A(17, rqu("GET", prm_url, NULL, NULL, &r) == 200);
+    char resource[700], issuer[700];
+    jstr(&r, "resource", resource, sizeof resource);
+    jstr(&r, "authorization_servers.0", issuer, sizeof issuer);
+    snprintf(v, sizeof v, "%s/mcp", g_pub);
+    A(17, strcmp(resource, v) == 0);
+    A(17, strcmp(issuer, g_pub) == 0);
+    tc_response_free(&r);
+
+    // The server's document, from the issuer as RFC 8414 section 3.1 builds it (the well-known segment inserted
+    // between the host and the issuer's path).
+    snprintf(url, sizeof url, "%s/.well-known/oauth-authorization-server%s", g_origin, issuer + strlen(g_origin));
+    A(17, rqu("GET", url, NULL, NULL, &r) == 200);
+    A(17, jis(&r, "issuer", g_pub));
+    char authz_ep[700], token_ep[700], reg_ep[700], revoke_ep[700];
+    jstr(&r, "authorization_endpoint", authz_ep, sizeof authz_ep);
+    jstr(&r, "token_endpoint", token_ep, sizeof token_ep);
+    jstr(&r, "registration_endpoint", reg_ep, sizeof reg_ep);
+    jstr(&r, "revocation_endpoint", revoke_ep, sizeof revoke_ep);
+    snprintf(v, sizeof v, "%s/authorize", g_pub);
+    A(17, strcmp(authz_ep, v) == 0);
+    snprintf(v, sizeof v, "%s/token", g_pub);
+    A(17, strcmp(token_ep, v) == 0);
+    tc_response_free(&r);
+
+    // Registration, at the endpoint it named.
+    flow fl;
+    memset(&fl, 0, sizeof fl);
+    const char *reg_body =
+        "{\"redirect_uris\":[\"" REDIRECT "\"],\"client_name\":\"Prefix Client\",\"token_endpoint_auth_method\":\"none\","
+        "\"grant_types\":[\"authorization_code\",\"refresh_token\"],\"response_types\":[\"code\"]}";
+    A(17, rqu("POST", reg_ep, JSONCT, reg_body, &r) == 201);
+    jstr(&r, "client_id", fl.client_id, sizeof fl.client_id);
+    A(17, strlen(fl.client_id) == 24);
+    tc_response_free(&r);
+
+    // The authorization request at the endpoint it named; the page's form posts to the same endpoint.
+    {
+        form f;
+        f_init(&f);
+        f_add(&f, "response_type", "code");
+        f_add(&f, "client_id", fl.client_id);
+        f_add(&f, "redirect_uri", REDIRECT);
+        f_add(&f, "code_challenge", CHALLENGE);
+        f_add(&f, "code_challenge_method", "S256");
+        f_add(&f, "scope", "mcp");
+        f_add(&f, "resource", resource);
+        f_add(&f, "state", "prefix-state");
+        snprintf(url, sizeof url, "%s?%s", authz_ep, f_str(&f));
+        f_free(&f);
+    }
+    A(17, rqu("GET", url, NULL, NULL, &r) == 200);
+    char action[700];
+    form_action(&r, action, sizeof action);
+    A(17, strcmp(action, authz_ep) == 0);
+    if (strcmp(action, authz_ep) != 0) fprintf(stderr, "(17) login form action \"%s\", advertised endpoint \"%s\"\n", action, authz_ep);
+    take_page(&fl, &r);
+    tc_response_free(&r);
+
+    // The login post goes where the page said, and so does the consent post.
+    {
+        form f;
+        f_init(&f);
+        for (int i = 0; i < N_FIELDS; i++) f_add(&f, FIELD_KEYS[i], fl.fields[i]);
+        f_add(&f, "csrf", fl.csrf);
+        f_add(&f, "username", OWNER);
+        f_add(&f, "password", PASSWORD);
+        f_add(&f, "step", "login");
+        int st = rqu("POST", action, FORM, f_str(&f), &r);
+        f_free(&f);
+        A(17, st == 200);
+        A(17, body_has(&r, "Allow access?"));
+        form_action(&r, v, sizeof v);
+        A(17, strcmp(v, authz_ep) == 0);
+        take_page(&fl, &r);
+        tc_response_free(&r);
+        f_init(&f);
+        for (int i = 0; i < N_FIELDS; i++) f_add(&f, FIELD_KEYS[i], fl.fields[i]);
+        f_add(&f, "csrf", fl.csrf);
+        f_add(&f, "step", "consent");
+        f_add(&f, "user", fl.user);
+        f_add(&f, "decision", "allow");
+        st = rqu("POST", v, FORM, f_str(&f), &r);
+        f_free(&f);
+        A(17, st == 302);
+        loc_param(&r, "code", fl.code, sizeof fl.code);
+        A(17, strlen(fl.code) == 43);
+        loc_param(&r, "iss", v, sizeof v);
+        A(17, strcmp(v, g_pub) == 0);
+        tc_response_free(&r);
+    }
+
+    // The tokens, at the endpoint it named.
+    {
+        form f;
+        f_init(&f);
+        f_add(&f, "grant_type", "authorization_code");
+        f_add(&f, "code", fl.code);
+        f_add(&f, "redirect_uri", REDIRECT);
+        f_add(&f, "code_verifier", VERIFIER);
+        f_add(&f, "client_id", fl.client_id);
+        f_add(&f, "resource", resource);
+        int st = rqu("POST", token_ep, FORM, f_str(&f), &r);
+        f_free(&f);
+        A(17, st == 200);
+        jstr(&r, "access_token", fl.access, sizeof fl.access);
+        jstr(&r, "refresh_token", fl.refresh, sizeof fl.refresh);
+        tc_response_free(&r);
+    }
+    A(17, fl.access[0] != 0 && fl.refresh[0] == 'o');
+
+    // A tool call at the resource the document named.
+    {
+        char hdr[2600];
+        snprintf(hdr, sizeof hdr, JSONCT "Accept: application/json, text/event-stream\r\nAuthorization: Bearer %s\r\n", fl.access);
+        A(17, rqu("POST", resource, hdr, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"add_todo\","
+                  "\"arguments\":{\"text\":\"behind a prefix\"}}}", &r) == 200);
+        A(17, jis(&r, "result.content.0.text", "added"));
+        tc_response_free(&r);
+        A(17, rqu("POST", resource, hdr, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"list_todos\","
+                  "\"arguments\":{}}}", &r) == 200);
+        A(17, body_has(&r, "behind a prefix"));
+        tc_response_free(&r);
+    }
+
+    // Refresh, then revoke, at the endpoints it named.
+    {
+        form f;
+        f_init(&f);
+        f_add(&f, "grant_type", "refresh_token");
+        f_add(&f, "refresh_token", fl.refresh);
+        f_add(&f, "client_id", fl.client_id);
+        int st = rqu("POST", token_ep, FORM, f_str(&f), &r);
+        f_free(&f);
+        A(17, st == 200);
+        jstr(&r, "access_token", fl.access, sizeof fl.access);
+        jstr(&r, "refresh_token", fl.refresh, sizeof fl.refresh);
+        tc_response_free(&r);
+        A(17, fl.refresh[0] == 'o' && fl.access[0] != 0);
+        f_init(&f);
+        f_add(&f, "token", fl.refresh);
+        f_add(&f, "client_id", fl.client_id);
+        st = rqu("POST", revoke_ep, FORM, f_str(&f), &r);
+        f_free(&f);
+        A(17, st == 200);
+        tc_response_free(&r);
+        char hdr[2600];
+        snprintf(hdr, sizeof hdr, JSONCT "Accept: application/json, text/event-stream\r\nAuthorization: Bearer %s\r\n", fl.access);
+        A(17, rqu("POST", resource, hdr, INIT, &r) == 401);
+        A(17, header_has(&r, "WWW-Authenticate", "error=\"invalid_token\""));
+        challenge_metadata(&r, v, sizeof v);
+        A(17, strcmp(v, prm_url) == 0);   // the same pointer as the first 401
+        tc_response_free(&r);
+    }
+
+    // The proxy saw only what a deployment forwards: no URL left the prefix, and the two inserted well-known paths
+    // went through unchanged.
+    for (int i = 0; i < 4 && i < atomic_load(&g_px.refused); i++) fprintf(stderr, "(17) refused by the proxy: %s\n", g_px.refused_path[i]);
+    A(17, atomic_load(&g_px.refused) == 0);
+    A(17, atomic_load(&g_px.unchanged) == 2);
+    A(17, atomic_load(&g_px.stripped) >= 12);
+
+    server_stop();
+    px_stop();
+    char p[300];
+    snprintf(p, sizeof p, "%s/todo.sqlite", g_dbdir);
+    unlink(p);
+    snprintf(p, sizeof p, "%s/todo.sqlite-wal", g_dbdir);
+    unlink(p);
+    snprintf(p, sizeof p, "%s/todo.sqlite-shm", g_dbdir);
+    unlink(p);
+    rmdir(g_dbdir);
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) {
         fprintf(stderr, "usage: smoke_mcp_todo <cbase>\n");
@@ -972,5 +1378,6 @@ int main(int argc, char **argv) {
     g_bin = argv[1];
     signal(SIGPIPE, SIG_IGN);
     T_RUN(the_whole_trip);
+    T_RUN(the_trip_behind_a_prefix);
     return T_DONE();
 }
