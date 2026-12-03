@@ -2196,3 +2196,75 @@ All in providers/local/src/store/store_sqlite.c; the test is providers/local/tes
 - config.c: `.` and `..` segments accepted in the issuer's path -> `issuer_url_rule` `!cb_config_issuer_url_ok(BAD[i])` ("/a/./b", "/a/..").
 - config.c: an empty segment accepted in the issuer's path -> `issuer_url_rule` `!cb_config_issuer_url_ok(BAD[i])` ("/x/", "/a//b") and `oauth_server_boot_needs_https` `cb_boot == CB_E_INVALID` ("https://mcp.example.com/x/").
 - config.c: `%` and a blank accepted in the issuer's path -> `issuer_url_rule` `!cb_config_issuer_url_ok(BAD[i])` ("/a%2Fb", "/a b") and `oauth_server_boot_needs_https` `cb_boot == CB_E_INVALID` ("https://mcp.example.com/a b").
+## The MCP module, core/src/mcp and its JSON in core_json.c (2026-12-03)
+
+Each mutant was applied by rewriting the file, the test rebuilt and run, and the file rewritten back and touched a second later.
+Tests are `core/test/unit_mcp.c` unless named; the fuzz mutants were run through the replay build of `core/fuzz/fz_mcp.c` (`build/asan/fuzz/mcp`).
+One mutant survived and is equivalent: `mcp_integral`'s scan for `.`, `e` and `E` dropped, since `num_parse_i64` refuses those bytes itself and the scan only saves the call.
+
+- core_json.c: a lone low surrogate escape taken -> `edge_refuses_what_is_not_strict_json` ping_with("\"\\udc00\"") == CB_JS_MCP_BAD_JSON.
+- core_json.c: a high surrogate's partner not checked to be low -> `edge_refuses_what_is_not_strict_json` ping_with("\"\\ud800\\u0041\"") == CB_JS_MCP_BAD_JSON.
+- core_json.c: a raw control byte taken in a string -> `edge_refuses_what_is_not_strict_json` ping_with("\"a\tb\"") == CB_JS_MCP_BAD_JSON.
+- core_json.c: overlong two-byte leads (0xC0, 0xC1) taken -> `edge_refuses_what_is_not_strict_json` ping_with("\"\xc0\xaf\"") == CB_JS_MCP_BAD_JSON.
+- core_json.c: a raw surrogate code point (0xED 0xA0..) taken -> `edge_refuses_what_is_not_strict_json` ping_with("\"\xed\xa0\x80\"") == CB_JS_MCP_BAD_JSON.
+- core_json.c: equal neighbours not refused (no duplicate-key check) -> `edge_refuses_what_is_not_strict_json` ping_with("{\"a\":1,\"a\":2}") == CB_JS_MCP_BAD_JSON.
+- core_json.c: an object's keys not sorted before the neighbours are compared -> `edge_refuses_what_is_not_strict_json` ping_with("{\"z\":1,\"y\":2,\"x\":3,\"w\":4,\"y\":5}") == CB_JS_MCP_BAD_JSON.
+- core_json.c: an array's depth limit off by one (>=) -> `edge_refuses_what_is_not_strict_json` nested(16) == CB_JS_MCP_REQUEST.
+- core_json.c: an array's depth not limited -> `edge_refuses_what_is_not_strict_json` nested(17) == CB_JS_MCP_BAD_JSON.
+- core_json.c: bytes after the value taken -> `edge_refuses_what_is_not_strict_json` KIND("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"} x") == CB_JS_MCP_BAD_JSON.
+- core_json.c: no number is ever integral -> `i64_is_exact` cb_mcp_arg_i64(d, "i", &v) == CB_OK.
+- core_json.c: cb_mcp_str's FULL off by one (cap instead of cap-1) -> `getters_say_absent_null_or_another_kind` cb_mcp_arg_str(d, "s", out, 6, NULL) == CB_E_FULL.
+- core_json.c: cb_mcp_str hands out a string holding a NUL -> `getters_say_absent_null_or_another_kind` cb_mcp_arg_str(d, "z", out, sizeof out, NULL) == CB_E_INVALID.
+- core_json.c: null answered as another kind (CB_E_INVALID) -> `getters_say_absent_null_or_another_kind` cb_mcp_arg_str(d, "n", out, sizeof out, &len) == CB_E_NULL.
+- core_json.c: f64 past the double range taken (infinity) -> `i64_is_exact` cb_mcp_arg_f64(d, "huge", &f) == CB_E_INVALID.
+- core_json.c: an id of null taken -> `edge_refuses_what_is_not_one_message` KIND("{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}") == CB_JS_MCP_BAD_RPC.
+- core_json.c: jsonrpc not checked -> `edge_refuses_what_is_not_one_message` KIND("{\"id\":1,\"method\":\"ping\"}") == CB_JS_MCP_BAD_RPC.
+- core_json.c: a message with no id read as a request -> `edge_refuses_what_is_not_one_message` KIND("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") == CB_JS_MCP_NOTIFICATION.
+- core_json.c: textf opens a new block every time -> `what_the_function_answers` body_is (the whole answer).
+- core_json.c: kf64 always 17 digits -> `structured_content` body_is (the whole answer).
+- core_json.c: kf64 writes NaN and infinity as numbers -> `structured_content` body_is (the whole answer).
+- core_json.c: the encoded answer's size not held to CB_MCP_RESULT_MAX -> `the_result_cap_counts_the_encoded_answer` cb_js_mcp_call_result(&b, (cb_span){ "1", 1 }, r) == CB_E_FULL.
+- core_json.c: an enum on a nullable string left without null -> `input_schema_byte_for_byte` the schema string.
+- core_json.c: additionalProperties false on every object -> `input_schema_byte_for_byte` the schema string.
+- core_json.c: a single kind written as an array -> `input_schema_byte_for_byte` cb_js_mcp_input_schema(&b, &t) == CB_OK.
+- core_json.c: idempotentHint from the read-only flag -> `tools_list_keeps_the_table` body_is (the whole answer).
+- core_json.c: a value after the top object closed not refused -> `structured_content` cb_js_mcp_call_result(&b, id, r) == CB_E_INVALID.
+- core_json.c: text that is not UTF-8 taken -> `structured_content` cb_js_mcp_call_result(&b, id, r) == CB_E_INVALID.
+- mcp.c: an integer no longer fits a NUMBER mask -> `validation_holds_the_table` accepted("{\"text\":\"t\",\"ratio\":2}").
+- mcp.c: a string's max_len off by one (>=) -> `validation_holds_the_table` accepted("{\"text\":\"0123456789\"}").
+- mcp.c: the enum not held -> `validation_holds_the_table` refusal_of("{\"text\":\"t\",\"colour\":\"blue\"}", m, sizeof m) == "argument colour: is not one of the allowed values".
+- mcp.c: a required member not required -> `validation_holds_the_table` refusal_of("{}", m, sizeof m) == "argument text: is required".
+- mcp.c: a strict object's unknown member tolerated -> `validation_holds_the_table` refusal_of("{\"text\":\"t\",\"opts\":{\"depth\":2,\"zz\":1}}", m, sizeof m) == "argument opts: has an unknown member \"zz\"".
+- mcp.c: the function runs after a gate that failed the call -> `before_runs_first_and_may_answer` g_trace == "before,".
+- mcp.c: the function runs after a gate that refused the arguments -> `before_runs_first_and_may_answer` g_trace == "before,".
+- mcp.c: mcp_before never called -> `before_runs_first_and_may_answer` g_trace == "before,fn,".
+- mcp.c: a function's failure code ignored (its result sent) -> `what_the_function_answers` body_is (the whole answer).
+- mcp.c: a refusal of the arguments answered 400, not 200 -> `validation_holds_the_table` refusal_of("{}", m, sizeof m) == "argument text: is required".
+- mcp.c: the Origin rule after the token -> `the_origin_rule_comes_first` send_rq((rq){ .origin = "https://evil.example", .body = INIT }) == 403.
+- mcp.c: initialize echoes an unsupported version -> `version_header_body_and_methods` body_is (the whole answer).
+- mcp.c: a parse error answered 200 -> `version_header_body_and_methods` post("{not json") == 400.
+- mcp.c: GET's Allow header dropped -> `the_origin_rule_comes_first` has_header("Allow", "POST").
+- mcp.c: GET's Origin rule dropped -> `the_origin_rule_comes_first` send_rq((rq){ .method = "GET", .origin = "https://evil.example" }) == 403.
+- mcp.c: a SLOW tool leaves the route on the request pool -> `the_route_follows_the_config` post_r != NULL && post_r->flags == CB_ROUTE_SLOW.
+- mcp.c: the app's mcp_max_body ignored -> `the_body_cap_is_the_routes` send_rq((rq){ .bearer = g_token, .body = body, .body_len = 101 }) == 413.
+- mcp.c: the resource path ignored (always /mcp) -> `the_route_follows_the_config` post_r != NULL && post_r->flags == CB_ROUTE_POOL && post_r->max_body == (1u << 20).
+- mcp.c: boot takes tools without the OAuth server -> `boot_refuses_a_malformed_table` cb_mcp_check(&g_app, g_err, sizeof g_err) == CB_E_INVALID.
+- mcp.c: boot takes a '.' in a tool's name -> `boot_refuses_a_malformed_table` check_tools(t, 2) == CB_E_INVALID.
+- mcp.c: boot takes a tool twice -> `boot_refuses_a_malformed_table` check_tools(t, 2) == CB_E_INVALID.
+- mcp.c: boot's nesting limit off by one (>=) -> `boot_refuses_a_malformed_table` check_tools(deep, 1) == CB_OK.
+- mcp.c: boot takes an ARRAY with no items -> `boot_refuses_a_malformed_table` check_param((cb_mcp_param){ .name = "p", .kinds = CB_MCP_ARRAY | CB_MCP_NULL }) == CB_E_INVALID.
+- mcp.c: boot does not look inside an items element -> `boot_refuses_a_malformed_table` check_param((cb_mcp_param){ .name = "p", .kinds = CB_MCP_ARRAY, .items = &BAD_ITEM }) == CB_E_INVALID.
+- mcp.c: an item's index left out of the path -> `validation_holds_the_table` refusal_of("{\"text\":\"t\",\"tags\":[\"a\",7]}", m, sizeof m) == "argument tags[1]: must be string".
+- mcp.c: an array's item count not held -> `validation_holds_the_table` refusal_of("{\"text\":\"t\",\"tags\":[\"a\",\"b\",\"c\",\"d\"]}", m, sizeof m) == "argument tags: has more than 3 items".
+- mcp.c: an array's items not validated -> `validation_holds_the_table` refusal_of("{\"text\":\"t\",\"tags\":[\"a\",7]}", m, sizeof m) == "argument tags[1]: must be string".
+- mcp.c: the version header not checked -> `version_header_body_and_methods` send_rq((rq){ .bearer = g_token, .version = "1999-01-01", .body = INIT }) == 400.
+- mcp.c: a notification dispatched as a request (its case moved beside REQUEST) -> `version_header_body_and_methods` post("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") == 202.
+- core_json.c: a high surrogate escape decoded without its low partner -> `fz_mcp` over its corpus and 3000 mutated inputs, FZ_CHECK utf8_ok(s, m) (the decoded string).
+- core_json.c: mcp_skip ignores a backslash inside a string -> `fz_mcp`, FZ_CHECK cb_js_mcp_strict(v.p, v.n) == CB_OK (a reached value cut short).
+- core_json.c: cb_mcp_len counts one more than the iteration -> `fz_mcp`, FZ_CHECK count == rl.
+- core_json.c: cb_mcp_kstr writes one byte short -> `fz_mcp`, FZ_CHECK memcmp(back, s, n) == 0 (the structured member read back).
+- boot.c: cb_boot never runs cb_mcp_check -> `boot_runs_the_check` strstr(err, "the app unit-mcp declares MCP tools (cb_app.mcp_tools)").
+- err.c: CB_E_NULL has no name -> `boot_runs_the_check` cb_strerror(CB_E_NULL) == "CB_E_NULL".
+- routes.c: the MCP route never registered -> `validation_holds_the_table` refusal_of("{}") == "argument text: is required" (and every route test).
+- unit_num_gate.c: core_json.c no longer a float home -> `the_scanner_sees_each_kind` planted(FLOAT_HOME_CORE, strtod) == 0.
+- example/mcp_todo/src/mcp_todo_app.c: add_todo's text max_len 5 instead of 500 -> `smoke_mcp_todo` (8) call_tool(add_todo, "buy milk") == 200 && out == "added".
