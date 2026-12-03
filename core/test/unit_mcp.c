@@ -1196,9 +1196,15 @@ static void boot_refuses_a_malformed_table(void) {
     // Parameters.
     T_EQ_INT(check_param((cb_mcp_param){ .name = "p", .kinds = CB_MCP_STRING }), CB_OK);
     T_EQ_INT(check_param((cb_mcp_param){ .kinds = CB_MCP_STRING }), CB_E_INVALID);
-    T_CHECK(err_has("a parameter's name is missing"));
+    T_CHECK(err_has("a parameter's name is 1 to 64 bytes of A-Z, a-z, 0-9, _ and -"));
     T_EQ_INT(check_param((cb_mcp_param){ .name = n65, .kinds = CB_MCP_STRING }), CB_E_INVALID);
     T_EQ_INT(check_param((cb_mcp_param){ .name = "p\n", .kinds = CB_MCP_STRING }), CB_E_INVALID);
+    // A refusal's path uses '.' and "[i]" as separators: a name holding them (or any byte outside the tool-name set) is ambiguous.
+    T_EQ_INT(check_param((cb_mcp_param){ .name = "a.b", .kinds = CB_MCP_STRING }), CB_E_INVALID);
+    T_EQ_INT(check_param((cb_mcp_param){ .name = "a[0]", .kinds = CB_MCP_STRING }), CB_E_INVALID);
+    T_EQ_INT(check_param((cb_mcp_param){ .name = "a b", .kinds = CB_MCP_STRING }), CB_E_INVALID);
+    T_EQ_INT(check_param((cb_mcp_param){ .name = "caf\xc3\xa9", .kinds = CB_MCP_STRING }), CB_E_INVALID);
+    T_EQ_INT(check_param((cb_mcp_param){ .name = "A-z_09", .kinds = CB_MCP_STRING }), CB_OK);
     T_EQ_INT(check_param((cb_mcp_param){ .name = "p" }), CB_E_INVALID);
     T_CHECK(err_has("parameter p has no kinds, or an unknown one"));
     T_EQ_INT(check_param((cb_mcp_param){ .name = "p", .kinds = 0x80 }), CB_E_INVALID);

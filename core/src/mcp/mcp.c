@@ -33,21 +33,15 @@ static bool version_supported(const char *v) {
 
 // ---- boot's check -------------------------------------------------------------------------------------
 
-static bool tool_name_ok(const char *s) {
+// A tool's name and a parameter's: 1..64 bytes of [A-Za-z0-9_-]. A refusal's path joins parameter names
+// with '.' and "[i]" ("filter.tags[2]"), so a name holding either would make a path ambiguous.
+static bool name_ok(const char *s) {
     size_t n = s ? strlen(s) : 0;
     if (n == 0 || n > MCP_NAME_MAX) return false;
     for (size_t i = 0; i < n; i++) {
         char c = s[i];
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
     }
-    return true;
-}
-
-static bool param_name_ok(const char *s) {
-    size_t n = s ? strlen(s) : 0;
-    if (n == 0 || n > MCP_NAME_MAX) return false;
-    for (size_t i = 0; i < n; i++)
-        if ((unsigned char)s[i] < 0x20 || (unsigned char)s[i] > 0x7e) return false;
     return true;
 }
 
@@ -60,8 +54,8 @@ static int check_param(const cb_mcp_param *p, bool item, int depth, const char *
         snprintf(err, cap, "%s: parameter %s nests deeper than %d", where, name, CB_MCP_PARAM_DEPTH_MAX);
         return CB_E_INVALID;
     }
-    if (!item && !param_name_ok(p->name)) {
-        snprintf(err, cap, "%s: a parameter's name is missing, longer than %d bytes or not printable ASCII", where, MCP_NAME_MAX);
+    if (!item && !name_ok(p->name)) {
+        snprintf(err, cap, "%s: a parameter's name is 1 to %d bytes of A-Z, a-z, 0-9, _ and -", where, MCP_NAME_MAX);
         return CB_E_INVALID;
     }
     const char *why = NULL;
@@ -123,7 +117,7 @@ int cb_mcp_check(const cb_app *app, char *err, size_t cap) {
     }
     for (int i = 0; i < app->n_mcp_tools; i++) {
         const cb_mcp_tool *t = &app->mcp_tools[i];
-        if (!tool_name_ok(t->name)) {
+        if (!name_ok(t->name)) {
             snprintf(err, cap, "the app %s's MCP tool %d is named \"%s\": a tool's name is 1 to %d bytes of A-Z, a-z, 0-9, _ and -", an, i,
                      t->name ? t->name : "", MCP_NAME_MAX);
             return CB_E_INVALID;

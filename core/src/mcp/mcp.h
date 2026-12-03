@@ -78,7 +78,7 @@ typedef struct cb_mcp_result cb_mcp_result;   // a tool's answer being written (
 // A PARAMETER: one member of the arguments object (or of an object parameter, or an array's element).
 // A value of an INTEGER kind also fits a NUMBER mask (an integer is a number), never the reverse.
 typedef struct cb_mcp_param {
-    const char *name;                       // the member's name, 1..64 printable ASCII bytes (an items element's is unused)
+    const char *name;                       // the member's name, 1..64 bytes of [A-Za-z0-9_-] like a tool's (an items element's is unused)
     unsigned    kinds;                      // CB_MCP_* mask, at least one
     const char *description;                // or NULL
     bool        required;                   // absent refused; null is governed by kinds
@@ -168,7 +168,7 @@ void cb_mcp_knull(cb_mcp_result *r, const char *key);
 // Boot's check of the app's MCP declaration: CB_OK, or CB_E_INVALID with a sentence in err. Refused:
 // tools without cb_app.oauth_server; a tool whose name is empty, longer than 64 bytes, has a byte
 // outside [A-Za-z0-9_-] or repeats, that has no function or an unknown flag; a parameter table that
-// is malformed (a name missing, too long or repeated, no kinds or an unknown one, enum_values beside
+// is malformed (a name missing, too long, outside that set or repeated, no kinds or an unknown one, enum_values beside
 // no STRING kind, beside a kind other than STRING and NULL, or with no value, max_len below 0 or beside neither STRING nor ARRAY, items beside
 // no ARRAY kind or missing where ARRAY is the one non-null kind, props or strict beside no OBJECT
 // kind, nesting deeper than CB_MCP_PARAM_DEPTH_MAX); mcp_max_body over CB_ROUTE_MAX_BODY.
