@@ -2469,3 +2469,105 @@ The test reaches the real caddy only through a wrapper that passes on `validate`
 - mac_app.sh: remove unloads whether loaded or not -> `a second remove calls no launchctl verb that acts`.
 - mac_app.sh: ensure_dir makes a directory that exists -> `a second install succeeds`, `install over an edited env file succeeds`, `the env file's mode is put back to 0600`, `the prefix /a/b-c_d.e~f is taken`, `install validates with the real caddy`.
 - mac_app.sh: install refuses an env file with no secret -> `install over an edited env file succeeds`.
+
+## The fake Claude connector (tools/fake_claude, tools/fake_claude/test)
+
+Every mutant below was run on Linux x86-64 (gcc 12) as one edit to the named file, `make build/fake_claude` and the test program rebuilt, the program run, and the file restored with the suite green again (a second's wait before the rebuild).
+The three programs are `make fake-claude-test`'s: `test_units`, `test_stub` and `test_trip`.
+A stub case is named by its mode, `[mode]`, and the assertion is the one on that case: either its step (`FAIL <step>` and exactly one `FAIL` line) or the text its output must hold.
+
+### The steps (tools/fake_claude/fake_claude.c, held by test_stub)
+
+- fake_claude.c: the `state` comparison of the `code` step dropped -> `test_stub` `[state_mismatch]` code (exit 0).
+- fake_claude.c: the `state` comparison of a denial dropped -> `test_stub` `[deny_other_state]` the output holds "the same state on the denial".
+- fake_claude.c: the form action's `inside` check dropped -> `test_stub` `[action_root]` and `[action_root_consent]` the output holds "a form action inside the issuer".
+- fake_claude.c: `inside` accepts a URL that merely begins with the issuer (the character after it unchecked) -> `test_stub` `[action_sibling]` the output holds "a form action inside the issuer ... /stubby/authorize".
+- fake_claude.c: `resolve` takes `//host/path` as a path of the origin -> `test_stub` `[action_other_host]` the output holds "a form action that resolves to an http URL".
+- fake_claude.c: `resolve` takes a relative action against the origin's root, not the page's directory -> every `[ok]` case, PASS (the stub answers 404 at `/authorize`) and `[action_relative]`.
+- fake_claude.c: the token request sends the challenge as the `code_verifier` -> every `[ok]` case, PASS (the stub checks the S256 proof and answers `invalid_grant`).
+- fake_claude.c: the authorization request leaves out `resource` -> every `[ok]` case, PASS (the stub answers 400 to the request).
+- fake_claude.c: `offline_access` not appended to the scope when advertised -> every `[ok]` case, PASS.
+- fake_claude.c: the challenge's `scope` not preferred over `scopes_supported` -> `test_stub` `[prm_has_more]` PASS.
+- fake_claude.c: the `Origin` header left off the form posts -> every `[ok]` case, PASS (the stub answers 403).
+- fake_claude.c: the cookies the page set are not sent back -> every `[ok]` case, PASS.
+- fake_claude.c: the five page entities are not decoded -> every `[ok]` case, PASS (the stub compares the `csrf` it gave).
+- fake_claude.c: single-quoted and bare attribute values not read -> every `[ok]` case, PASS (the stub's `state` input is written `name=state value="..."`).
+- fake_claude.c: comments not skipped by the page reader -> every `[ok]` case, PASS (the stub's commented-out form holds a hidden `evil` field it refuses).
+- fake_claude.c: a `<script>` in the login page tolerated -> `test_stub` `[page_script]` authorize.
+- fake_claude.c: the missing-form check passes -> `test_stub` `[page_noform]` the output holds "a page with a post form".
+- fake_claude.c: the consent-page check of the login dropped -> `test_stub` `[login_200]` login (exit 1) and the text "200 and the consent page / 200".
+- fake_claude.c: the consent status check dropped -> `test_stub` `[consent_200]` the output holds "302 or 303 to the redirect URI / 200".
+- fake_claude.c: the redirect's base compared with nothing -> `test_stub` `[consent_wrong_redirect]` consent (exit 0).
+- fake_claude.c: an `error` on an allowed consent tolerated -> `test_stub` `[allow_gives_error]` the output holds "a redirect with a code after Allow".
+- fake_claude.c: `iss` not compared -> `test_stub` `[bad_iss]` code (exit 0).
+- fake_claude.c: `iss` not required when the metadata advertises it -> `test_stub` `[no_iss]` code (exit 0).
+- fake_claude.c: the `resource_metadata` of the challenge not required -> `test_stub` `[no_rm]` challenge (exit 0).
+- fake_claude.c: the auth-param reader matches inside another name (`error_resource_metadata=`) -> `test_stub` `[rm_not_first]` PASS.
+- fake_claude.c: the `resource` equality dropped -> `test_stub` `[bad_resource]` resource.
+- fake_claude.c: the JSON content type not required -> `test_stub` `[prm_text_plain]` resource (exit 0).
+- fake_claude.c: the metadata `issuer` equality dropped -> `test_stub` `[as_issuer]` asmeta (exit 0).
+- fake_claude.c: the `S256` check dropped -> `test_stub` `[no_s256]` asmeta (exit 0).
+- fake_claude.c: the endpoints' inside-the-issuer check dropped -> `test_stub` `[ep_outside]` the output holds "token_endpoint inside the issuer".
+- fake_claude.c: the fallback metadata location never tried -> `test_stub` `[no_inserted]` PASS.
+- fake_claude.c: the fallback location tried first and the inserted one never -> `test_trip` (2) "the server metadata is read at the inserted location, not by the fallback" and `test_stub` `[ok]` the output holds "ok asmeta: ... /.well-known/oauth-authorization-server/stub,".
+- fake_claude.c: an empty `client_id` accepted -> `test_stub` `[register_empty_id]` the output holds "a client_id / an empty one".
+- fake_claude.c: the redirect URI echo of the registration not required -> `test_stub` `[register_no_redirect_echo]` register (exit 0).
+- fake_claude.c: the registered auth method not checked -> `test_stub` `[register_auth_basic]` register (exit 0).
+- fake_claude.c: `token_type` not checked -> `test_stub` `[token_type_mac]` token (exit 0).
+- fake_claude.c: `expires_in` not required -> `test_stub` `[no_expires]` token (exit 0) and `[expires_zero]`.
+- fake_claude.c: `expires_in` allowed to be zero -> `test_stub` `[expires_zero]` token (exit 0).
+- fake_claude.c: `refresh_token` not required -> `test_stub` `[no_refresh_token]` token (exit 1: the later refresh step fails instead) and the text "a refresh_token / none".
+- fake_claude.c: the JSON-RPC id of an answer not compared -> `test_stub` `[mcp_bad_id]` mcp (exit 0).
+- fake_claude.c: a JSON-RPC `error` tolerated -> `test_stub` `[mcp_error]` the output holds "a JSON-RPC error".
+- fake_claude.c: `result.tools` not required to be an array -> `test_stub` `[mcp_no_tools]` mcp (exit 0).
+- fake_claude.c: `isError` ignored -> `test_stub` `[mcp_is_error]` mcp (exit 0).
+- fake_claude.c: the `data:` line of an event stream not read -> `test_stub` `[mcp_sse]` PASS.
+- fake_claude.c: `MCP-Protocol-Version` not sent after `initialize` -> every `[ok]` case, PASS (the stub answers 400).
+- fake_claude.c: the rotated-refresh-token comparison dropped -> `test_stub` `[refresh_same]` refresh (exit 0).
+- fake_claude.c: the new access token not tried at the MCP endpoint -> `test_stub` `[new_access_dead]` refresh (exit 0).
+- fake_claude.c: the spent refresh token not presented again (the live one sent instead) -> every `[ok]` case, PASS, and `test_stub` `[ok]` the output holds "ok refresh: the spent refresh token is refused (invalid_grant)".
+- fake_claude.c: the status of the revoke call not checked -> `test_stub` `[revoke_500]` the output holds "200 from the revocation endpoint / 500".
+- fake_claude.c: the refresh after the revoke not required to be refused -> `test_stub` `[revoke_refresh_alive]` revoke (exit 0) and `[ok]` the output holds "ok revoke: 200, and a refresh with the revoked token is refused".
+- fake_claude.c: the access token after the revoke not required to be refused -> `test_stub` `[revoke_access_alive]` revoke (exit 0).
+- fake_claude.c: the fresh sign-in of the revoke step skipped after a spent refresh -> `test_stub` `[ok]` the output holds "ok revoke: the refresh step spent this session, signing in again for a live one" (the stub does not end a session on reuse, so the outcome alone cannot tell; the line is the record that the revoke ran on a live one).
+
+### Against the example server (test_trip)
+
+- fake_claude.c: the rotation check's wait for the grace skipped -> `test_trip` (1) "the whole trip on the root server passes" (the server treats the first reuse inside the grace as a retry and hands out a pair), (1) "the spent refresh token is refused", and (2) the same behind the prefix.
+- fake_claude.c: Deny reported as success (the step returns 0) -> `test_trip` (4) "a denial fails at consent".
+- fake_claude.c: the seed ignored (a constant used) -> `test_trip` (5) "another seed draws another state".
+- fake_claude.c: a range in `--steps` runs only its first step -> `test_trip` (3) and (5) (their `1-6` and `1-5` runs stop at the challenge, so no login or authorize line).
+- fake_claude.c: the loopback check of `main` dropped -> `test_trip` (7) "a host that is not loopback is refused" and "https is out of scope" (the run goes on to fail at the challenge, exit 1, not 2).
+- fake_claude.c: the `--call` arguments not validated as a JSON object -> `test_trip` (7) "call arguments that are not a JSON object are a usage error".
+- fake_claude.c: a usage error exits 1 -> `test_trip` (7) "an unknown step is a usage error" and the `--call` case.
+- fc_http.c: the header block of an answer keeps the blank line that ends it -> `test_trip` (2) "the whole trip behind the prefix passes" (the test's proxy relays that head and the body is read as headers), and the three assertions after it.
+
+### The reader and the client (tools/fake_claude/fc_json.c, fc_http.c, held by test_units)
+
+- fc_json.c: a duplicate key accepted -> `test_units` (1) "a duplicate key is refused".
+- fc_json.c: bytes after the value accepted -> `test_units` (1) "bytes after the value are refused".
+- fc_json.c: a control byte in a string accepted -> `test_units` (1) "a raw control byte in a string is refused".
+- fc_json.c: a lone low surrogate accepted -> `test_units` (1) "a lone or mismatched surrogate is refused".
+- fc_json.c: a high surrogate not required to have a low one -> `test_units` (1) "a lone or mismatched surrogate is refused".
+- fc_json.c: `\u0000` accepted -> `test_units` (1) "a NUL escape is refused".
+- fc_json.c: UTF-8 lead bytes `0xC0` and `0xC1` accepted -> `test_units` (1) "overlong, surrogate, out-of-range and cut UTF-8 are refused".
+- fc_json.c: the surrogate range of three-byte UTF-8 accepted -> `test_units` (1) "overlong, surrogate, out-of-range and cut UTF-8 are refused".
+- fc_json.c: code points above U+10FFFF accepted -> `test_units` (1) "overlong, surrogate, out-of-range and cut UTF-8 are refused".
+- fc_json.c: the depth limit doubled -> `test_units` (1) "40 levels of nesting are refused".
+- fc_json.c: a leading zero accepted in a number -> `test_units` (1) "numbers outside JSON's grammar are refused".
+- fc_json.c: a fraction with no digits accepted -> `test_units` (1) "numbers outside JSON's grammar are refused".
+- fc_http.c: the loopback host check dropped -> `test_units` (3) "another host is refused", "a host that begins like loopback is refused" and "userinfo is refused".
+- fc_http.c: the `http://` scheme check dropped -> `test_units` (3) "https is refused".
+- fc_http.c: port 0 accepted -> `test_units` (3) "a port out of range or not a number is refused".
+- fc_http.c: the target length check dropped -> `test_units` (3) "a target past its buffer is refused".
+- fc_http.c: junk after a chunk size accepted -> `test_units` (5) "a chunk size with trailing junk is an error".
+- fc_http.c: an empty chunk size accepted -> `test_units` (5) "an empty chunk size is an error".
+- fc_http.c: a form value's space left unencoded -> `test_units` (4) "a form is percent-encoded and joined with &".
+- fc_http.c: `+` not decoded as a blank -> `test_units` (4) "%XX and + decode".
+- fc_http.c: the percent decoder's output bound off by one -> `test_units` (4) "the output must hold the text and its NUL".
+- fc_http.c: header names compared case-sensitively -> `test_units` (5) "a header is found by name, case aside, the nth of repeats too".
+- fc_http.c: the nth header ignored -> `test_units` (5) the same assertion.
+- fc_http.c: a header that does not fit is cut to fit -> `test_units` (5) "a header that does not fit is not cut".
+- fc_http.c: a body with no framing not read -> `test_units` (5) "an answer framed by Content-Length" and "a body with no framing runs to the close".
+
+Two attempted mutants were equivalent and are not records: the fake taking the RFC 9728 URL from the MCP URL instead of the challenge (behind `/openloops` both are the same string), and the percent decoder's `i + 2 >= n` loosened (the next byte of a NUL-terminated input is the NUL, which is not a hex digit).
