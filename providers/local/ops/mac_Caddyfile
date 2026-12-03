@@ -35,7 +35,10 @@
 {$CBASE_MAC_DOMAIN} {
     import access_log
     import /etc/cbase-mac/sites/*.caddy
-    respond "{$CBASE_MAC_DOMAIN} is up" 200
+    # Only / says the server is up; any other path no app serves is a 404, so a health check that
+    # reaches here instead of an app is told so.
+    respond / "{$CBASE_MAC_DOMAIN} is up" 200
+    respond 404
 }
 
 # Plain HTTP. The public name moves to HTTPS (Caddy's own redirect would do it, but the catch-all below takes

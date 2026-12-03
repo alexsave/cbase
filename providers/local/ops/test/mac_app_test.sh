@@ -57,7 +57,8 @@ exit 0'
 # caddy: validate answers FAKE_CADDY_RC; anything else (a reload) fails, as nothing under --root may reach Caddy.
 stub caddy 'echo "caddy $*" >> "$FAKE_LOG"; [ "$1" = validate ] && exit "${FAKE_CADDY_RC:-0}"; exit 1'
 stub sleep ':'
-stub curl 'echo "curl $*" >> "$FAKE_LOG"; exit "${FAKE_CURL_RC:-0}"'
+# curl: answers FAKE_CURL_BODY (by default what cbase serve's /health says) and exits FAKE_CURL_RC.
+stub curl 'echo "curl $*" >> "$FAKE_LOG"; printf "%s" "${FAKE_CURL_BODY-ok cbase 0.0.0 mode=local uptime_s=3}"; exit "${FAKE_CURL_RC:-0}"'
 
 export MAC_APP_PATH="$tmp/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export MAC_APP_CADDY="$tmp/bin/caddy"
@@ -81,7 +82,7 @@ fresh() {
     sed -e "s|__USER__|$me|g" -e "s|__HOME__|$tmp/home|g" -e "s|__DOMAIN__|$host|g" "$here/mac_caddy.plist" \
         > "$root/Library/LaunchDaemons/com.cbase.mac-caddy.plist"
     touch "$FAKE_LOG"
-    unset FAKE_CURL_RC FAKE_CADDY_RC
+    unset FAKE_CURL_RC FAKE_CADDY_RC FAKE_CURL_BODY
 }
 run() { bash "$app" "$@" --root "$root" > "$tmp/out" 2>&1; echo $?; }
 calls() { grep -c -e "$1" "$FAKE_LOG"; }
@@ -182,6 +183,12 @@ check "upgrade leaves the plist alone" "$(stat -f '%i %Fm' "$root$PLIST")" "$pli
 export FAKE_CURL_RC=22
 check "upgrade fails when the health check does" "$(run upgrade openloops --binary "$tmp/cbase-v1")" "1"
 unset FAKE_CURL_RC
+# The public name's placeholder answers 200 to a path no app serves: a 200 that is not serve's /health is no health.
+export FAKE_CURL_BODY="$host is up"
+check "upgrade fails when a 200 is not cbase serve's health" \
+    "$(run upgrade openloops --binary "$tmp/cbase-v1") $(out_has 'is not cbase serve')" "1 yes"
+check "status reports a 200 that is not cbase serve's health" "$(run status openloops) $(out_has 'is not cbase serve')" "1 yes"
+unset FAKE_CURL_BODY
 check "upgrade of an app that is not installed is refused, saying so" \
     "$(run upgrade nosuch --binary "$tmp/cbase-v1") $(out_has 'nosuch is not installed')" "1 yes"
 
