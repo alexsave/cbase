@@ -212,5 +212,15 @@ if [ -n "$aout" ]; then
   fail "$(echo "$aout" | wc -l | tr -d ' ') line(s) outside docs/, README.md and the framework's adapter name cdom (above): only client/hosts/cdom reaches it"
 fi
 
+# docs/mutation_checks.md is closed (its first lines say so): a new record is a file of its own in
+# docs/mutation_checks/, so changes made side by side never append to the same place. Its hash is held here.
+MC_SHA256=5d21c4445da1e54e8f7d4dad12446afd7df820f3bebaa5b5db09a106cfa6a92c
+mc="$(shasum -a 256 "$ROOT/docs/mutation_checks.md" | cut -d' ' -f1)"
+[ "$mc" = "$MC_SHA256" ] || fail "docs/mutation_checks.md changed (sha256 $mc): it is closed, so put the records in a file of their own in docs/mutation_checks/ (its README.md)"
+for f in "$ROOT"/docs/mutation_checks/*.md; do
+  b="${f##*/}"
+  [ "$b" = README.md ] || [[ $b =~ ^20[0-9][0-9]-[01][0-9]-[0-3][0-9]-[a-z0-9-]+\.md$ ]] || fail "docs/mutation_checks/$b is not named YYYY-MM-DD-<branch>.md"
+done
+
 if [ "$fails" -ne 0 ]; then echo "repo_gate_test: $fails failed"; exit 1; fi
 echo "ok   repo_gate_test: $n files, none climbs above the root or names a product's tree; $tn under tools/ include nothing from core/ or providers/; $an name no UI framework"
