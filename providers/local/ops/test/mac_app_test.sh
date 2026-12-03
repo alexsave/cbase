@@ -91,7 +91,7 @@ out_has() { grep -qF -e "$1" "$tmp/out" && echo yes || echo no; }
 env_val() { sed -n "s/^$1=//p" "$root/etc/cbase-mac/apps/openloops.env"; }
 plist_val() { plutil -extract "$1" raw -o - "$root/Library/LaunchDaemons/com.cbase.app.openloops.plist" 2>/dev/null; }
 # Every file under the root with its inode, mode and mtime: equal before and after means nothing was written.
-snapshot() { find "$root" -exec stat -f '%i %Lp %m %N' {} + | sort; }
+snapshot() { find "$root" -exec stat -f '%i %Lp %Fm %N' {} + | sort; }
 temps() { find "$root" -name '.*.mac_app.*' | wc -l | tr -d ' '; }
 
 printf '#!/bin/sh\necho v1\n' > "$tmp/cbase-v1"
@@ -168,7 +168,7 @@ check "a port that differs from the env file's is refused" \
 
 # ---- upgrade -------------------------------------------------------------------
 inode_before="$(stat -f %i "$root$BIN")"
-plist_before="$(stat -f '%i %m' "$root$PLIST")"
+plist_before="$(stat -f '%i %Fm' "$root$PLIST")"
 : > "$FAKE_LOG"
 check "upgrade succeeds" "$(run upgrade openloops --binary "$tmp/cbase-v2")" "0"
 check "upgrade puts the new binary in" "$(cat "$root$BIN")" "$(cat "$tmp/cbase-v2")"
@@ -177,7 +177,7 @@ check "upgrade keeps the binary 0755" "$(mode $BIN)" "755"
 check "upgrade leaves no temp file" "$(temps)" "0"
 check "upgrade restarts the job with kickstart -k" "$(calls '^launchctl kickstart -k system/com.cbase.app.openloops$')" "1"
 check "upgrade checks the health" "$(calls "^curl .*https://$host/openloops/health\$")" "1"
-check "upgrade leaves the plist alone" "$(stat -f '%i %m' "$root$PLIST")" "$plist_before"
+check "upgrade leaves the plist alone" "$(stat -f '%i %Fm' "$root$PLIST")" "$plist_before"
 export FAKE_CURL_RC=22
 check "upgrade fails when the health check does" "$(run upgrade openloops --binary "$tmp/cbase-v1")" "1"
 unset FAKE_CURL_RC
@@ -192,13 +192,16 @@ check "status prints the log's last lines" "$(out_has 'serve: listening on 127.0
 check "status prints the health check" "$(out_has "https://$host/openloops/health: ok")" "yes"
 
 # ---- refusals ------------------------------------------------------------------
+n=0
 for p in /a/ a /a//b /a/./b /a/.. "/a b" /a%2Fb / /a:b; do
-    check "the prefix [$p] is refused" "$(run install other --binary "$tmp/cbase-v1" --port 8700 --prefix "$p" --user "$me")" "1"
+    n=$((n + 1))
+    check "the prefix [$p] is refused" "$(run install "bad$n" --binary "$tmp/cbase-v1" --port $((8710 + n)) --prefix "$p" --user "$me")" "1"
 done
-check "a refused prefix writes no env file" "$(exists /etc/cbase-mac/apps/other.env)" "no"
+check "a refused prefix writes no env file" "$(ls "$root/etc/cbase-mac/apps" | grep -c '^bad')" "0"
 check "the prefix /a/b-c_d.e~f is taken" "$(run install other --binary "$tmp/cbase-v1" --port 8700 --prefix /a/b-c_d.e~f --user "$me")" "0"
 run remove other > /dev/null
 check "a bad name is refused" "$(run install 'Bad/name' --binary "$tmp/cbase-v1" --port 8701 --user "$me")" "1"
+check "the refusal says what a name is" "$(out_has "is not a lowercase letter")" "yes"
 check "a port another app's env file holds is refused" "$(run install second --binary "$tmp/cbase-v1" --port 8642 --user "$me")" "1"
 check "the refusal names the app that holds the port" "$(out_has "openloops.env")" "yes"
 check "a refused port writes no env file" "$(exists /etc/cbase-mac/apps/second.env)" "no"
@@ -217,16 +220,21 @@ run remove fourth > /dev/null
 
 # ---- the real caddy ------------------------------------------------------------
 if [ -x "$real_caddy" ]; then
+    # mac_app.sh gets the real caddy through a wrapper that passes on validate alone, so even a broken script cannot
+    # reload, stop or start the live Caddy from here.
+    printf '#!/bin/bash\n[ "$1" = validate ] || { echo "caddy $1: refused by the test"; exit 1; }\nexec %q "$@"\n' "$real_caddy" \
+        > "$tmp/caddy-validate"
+    chmod +x "$tmp/caddy-validate"
     # The main Caddyfile with its import pointed at the scratch sites directory (a copy: the live one is never read).
     sed "s|import /etc/cbase-mac/sites/|import $root/etc/cbase-mac/sites/|" "$root/etc/cbase-mac/Caddyfile" > "$tmp/Caddyfile.check"
     check "caddy validates the main Caddyfile with the snippet" \
         "$(HOME="$tmp/home" CBASE_MAC_DOMAIN=$host "$real_caddy" validate --config "$tmp/Caddyfile.check" --adapter caddyfile 2>&1 | tail -1)" "Valid configuration"
     check "install validates with the real caddy" \
-        "$(MAC_APP_CADDY="$real_caddy" run install fifth --binary "$tmp/cbase-v1" --port 8704 --user "$me")" "0"
+        "$(MAC_APP_CADDY="$tmp/caddy-validate" run install fifth --binary "$tmp/cbase-v1" --port 8704 --user "$me")" "0"
     run remove fifth > /dev/null
     echo "not_a_directive /broken" > "$root/etc/cbase-mac/sites/broken.caddy"
     check "the real caddy refuses a broken site file, and install with it" \
-        "$(MAC_APP_CADDY="$real_caddy" run install sixth --binary "$tmp/cbase-v1" --port 8705 --user "$me")" "1"
+        "$(MAC_APP_CADDY="$tmp/caddy-validate" run install sixth --binary "$tmp/cbase-v1" --port 8705 --user "$me")" "1"
     rm -f "$root/etc/cbase-mac/sites/broken.caddy"
     run remove sixth > /dev/null
 else
@@ -243,7 +251,7 @@ check "remove deletes the binary" "$(exists $BIN)" "no"
 check "remove drops the capped-logs line" "$(grep -cxF $LOG "$root/etc/cbase-mac/capped-logs")" "0"
 check "remove keeps the data directory" "$(exists $DATA)" "yes"
 check "remove keeps the env file" "$(exists $ENVF)" "yes"
-check "remove says where the data and the env file are" "$(out_has "$DATA") $(out_has "$ENVF")" "yes yes"
+check "remove says where the data and the env file are" "$(out_has "Kept: the data in $DATA, the env file $ENVF")" "yes"
 : > "$FAKE_LOG"
 check "a second remove succeeds" "$(run remove openloops)" "0"
 check "a second remove calls no launchctl verb that acts" "$(calls '^launchctl \(bootstrap\|bootout\|kickstart\)')" "0"
