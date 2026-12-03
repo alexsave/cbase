@@ -1,0 +1,22 @@
+# A cbase app under a path prefix of the Mac server's public name (mac_app.sh, MAC_RUNBOOK.md "Running a cbase app").
+# mac_app.sh fills in __NAME__, __PREFIX__ and __PORT__ and installs it as /etc/cbase-mac/sites/__NAME__.caddy,
+# which the public name's block of /etc/cbase-mac/Caddyfile imports.
+#
+# The proxy strips the prefix for everything under it, and hands the app unchanged the two well-known paths that
+# RFC 9728 section 3.1 and RFC 8414 section 3.1 insert the prefix into (RUNBOOK.md "Under a path prefix",
+# docs/OAUTH.md section 4.1). Each request names the client's address for serve (CBASE_TRUSTED_PROXIES=127.0.0.1),
+# replacing any forwarding header the client sent.
+redir __PREFIX__ __PREFIX__/ 308
+handle_path __PREFIX__/* {
+    reverse_proxy 127.0.0.1:__PORT__ {
+        header_up -Forwarded
+        header_up X-Forwarded-For {remote_host}
+    }
+}
+@cbase_app___NAME___well_known path /.well-known/oauth-protected-resource__PREFIX__/* /.well-known/oauth-authorization-server__PREFIX__
+handle @cbase_app___NAME___well_known {
+    reverse_proxy 127.0.0.1:__PORT__ {
+        header_up -Forwarded
+        header_up X-Forwarded-For {remote_host}
+    }
+}
