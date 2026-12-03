@@ -303,13 +303,17 @@ static zstate state_at(const tz_hist *h, const tz_rule *r, int64_t t)
     return s;
 }
 
+// The most distinct offsets a window of +-M seconds may hold. tools/tz_gen.py proves no zone of the pinned
+// tzdata holds more, and refuses an update where one does; a window that did would be answered from a
+// partial list, so it is an error (TZ_ERR from hist_utc_ms) instead: add_off returns TZ_WINDOW_OFFS + 1 for it.
 #define TZ_WINDOW_OFFS 16
 
 static int add_off(int32_t *offs, int n, int32_t o)
 {
     for (int i = 0; i < n; i++)
         if (offs[i] == o) return n;
-    if (n < TZ_WINDOW_OFFS) offs[n++] = o;
+    if (n == TZ_WINDOW_OFFS) return n + 1;   // one too many: the caller's count says so
+    offs[n++] = o;
     return n;
 }
 
@@ -327,7 +331,10 @@ typedef struct {
     int64_t        gap_t;
 } window;
 
-static void note_off(window *w, int64_t at) { w->n = add_off(w->offs, w->n, state_at(w->h, w->r, at).off); }
+static void note_off(window *w, int64_t at)
+{
+    if (w->n <= TZ_WINDOW_OFFS) w->n = add_off(w->offs, w->n, state_at(w->h, w->r, at).off);
+}
 
 // A gap is a transition whose offset rises across L: the local times at + before .. at + after never
 // happen. The zone moves forward by the gap, so L is read in the offset in force before it.
@@ -380,6 +387,7 @@ static int hist_utc_ms(const tz_hist *h, const tz_rule *r, int32_t day, int minu
     window w = { h, r, L, { 0 }, 0, 0, 0 };
     w.n = add_off(w.offs, 0, state_at(h, r, lo).off);
     walk(&w, lo, hi, note_off);
+    if (w.n > TZ_WINDOW_OFFS) return TZ_ERR;
 
     int found = 0;
     int64_t t = 0;
