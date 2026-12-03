@@ -479,6 +479,10 @@ Every number is read with `lib/num_parse.h`.
 A value out of range, a hook that is not an executable by an absolute path, or a URL that is not `https://` refuses the start.
 The day is the UTC day, from `cb_civil_from_days` (`core/src/util/clock.h`) on the wall clock.
 The first successful backup of a day also puts the daily; the oldest dailies are deleted through the blob's `del` (a place without one keeps them, said once in the log).
+A daily is written only for a day after the last one: a clock stepped back rewrites no earlier daily, and the log says so once.
+The sweep is skipped, with a WARN naming both days, when the day is more than two days past the last daily, so a clock that jumped forward ages nothing out.
+The last daily's day survives a restart: `<db>.backup-daily` beside the database holds it as text (written atomically after each daily), and a directory place is asked for today's daily as well; a restart on a day that has its daily keeps no second one, runs no hook and sends no check-in.
+The check-in that told a failure hears from the next successful backup, even when the day's daily is already done.
 The hook runs on the backup job thread through the child supervisor (`core/src/spawn.h`: an argv, its own process group, SIGTERM then SIGKILL on timeout, every other descriptor closed) with serve's environment minus every name that starts with `CBASE_` and every name that ends with `_SECRET`, `_KEY`, `_TOKEN` or `_PASSWORD`.
 Its exit status and the last lines of its stderr are logged; a failing hook is a failed off-site step, not a failed backup.
 The status is `cb_backup_get_status`: the times of the last good backup, the last daily and the last failure with its reason, and the counts; each backup also logs it as one INFO line.
