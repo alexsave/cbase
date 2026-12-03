@@ -94,6 +94,15 @@ A product adds its rows through `cb_app.store`, a `cb_store_app` (`store.h`, "WH
 - its part of an account: `signup_txn` and `sql_signup` (its rows of a new account, in the account's own transaction), `delete_keys`, `delete_txn` and `sql_delete` (every row of its that hangs off the user, deleted with the account);
 - `seed`, the rows it writes into a store that has none.
 
+A product that wants a schema version of its own sets `sql_migrations`, a table of numbered steps (`cb_sql_migration`: version 1, 2, 3, ... contiguous from 1, each with exactly one of `sql` and `fn`), instead of keeping its changes in `sql_schema` and `sql_upgrade`.
+The product's version lives in the platform table `cb_app_schema`, so it borrows nothing from `CB_SCHEMA_VERSION`, and `PRAGMA user_version` stays the platform's.
+At every open, in the open's one transaction and after the platform's schema, each step newer than the stored version runs in order, then the new version is stored; an open at the same version writes nothing.
+A step that fails rolls the whole open back, and the open fails with "app migration N failed: ...".
+A database whose stored version is newer than the table is refused, and a table that is not contiguous from 1 (or an entry with both or neither of `sql` and `fn`) is refused before the database is touched.
+Before migrating an existing database (a stored version from 1 to n-1, not `:memory:`) the file is copied beside it as `<db>.pre-app<n>`, as the platform's own upgrade keeps `.pre-schema<N>`.
+`cb_store_app_version` answers the version applied (0 for a fresh database or a product with no migrations).
+The DynamoDB backend ignores `sql_migrations`.
+
 ### 2.3 Topics, subscriptions and authorization, as data
 
 A push names a target (`cb_rt_to`, `core/src/realtime/realtime.h`): one of the app's topic families with its `{user}` and `{doc}` filled in by `cb_rt_topic`, which refuses any id that could add a level or a wildcard.
