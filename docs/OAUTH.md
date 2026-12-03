@@ -348,20 +348,25 @@ The relying party:
 
 A passkey belongs to the host, as a cookie does, so two apps under path prefixes of one host share an RP ID.
 An RP ID must be a domain: a browser refuses an IP address, so a development issuer of `http://127.0.0.1:8642` has no working passkeys, and `http://localhost:8642` does.
+Boot logs a warning when `CBASE_OAUTH_PASSKEYS=1` is set with an IP address as the issuer's host, and when the app declares no `oauth_server` (there is no login page then).
 
 What a ceremony asks for and what the server holds it to (`core/src/auth/webauthn.h` says why, and `webauthn.c` names the step of WebAuthn Level 3 sections 7.1 and 7.2 at each check):
 
-- A discoverable credential (`residentKey: "required"`) and user verification every time (`userVerification: "required"`): the UP and UV flags must both be set. BE and BS are read and stored, never required; a credential's BE may not change after registration.
+- A discoverable credential (`residentKey: "required"`) and user verification every time (`userVerification: "required"`): the UP and UV flags must both be set.
+  BE and BS are read and stored, never required; a credential's BE may not change after registration.
 - ES256 (COSE -7) and EdDSA (COSE -8) only; `pubKeyCredParams` lists exactly those, and RS256 or any other key is refused.
 - `clientDataJSON` is read strictly (a member given twice is refused, by any spelling); its `type` is exactly `webauthn.create` or `webauthn.get`, its `origin` is exactly the origin above, `crossOrigin: true` is refused, and any `topOrigin` is refused (the pages are never framed).
 - Attestation `"none"` is requested; whatever format comes back is recorded and its statement is not verified (section 7).
 - The challenge is 32 bytes from the platform's CSPRNG, stored as its SHA-256, single use (taken in the write that reads it), valid 5 minutes, and bound to its ceremony (register or authenticate), to the authorization request it was shown for (the hash of client id, redirect URI, PKCE challenge, resource, scope and state that the form tokens use) and, to register, to the account.
-- The signature counter is stored; when the stored count and the new one are not both zero, the new one must be greater, or the sign-in is refused and logged as a warning (a cloned passkey). The counter moves by compare and set, so two sign-ins with one assertion cannot both pass.
+- The signature counter is stored.
+  When the stored count and the new one are not both zero, the new one must be greater, or the sign-in is refused and logged as a warning (a cloned passkey).
+  The counter moves by compare and set, so with a counting authenticator two sign-ins with one assertion cannot both pass.
+  A synced passkey keeps both counters at 0, and then neither the rule nor the compare and set stops a replay of an assertion: the single-use challenge does, because an assertion answers one challenge, taken once.
 - The `userHandle` of an assertion must be the credential's account (the 16 bytes of its id).
 
 The flow:
 
-1. The login page (`GET /authorize`, and every login page but a `429`) issues an authenticate challenge and shows a second form, "Sign in with a passkey", with `step=passkey`.
+1. The login page (`GET /authorize`, and every login page but a `429`, which takes the address's login bucket first) issues an authenticate challenge and shows a second form, "Sign in with a passkey", with `step=passkey`.
    The form carries the challenge and the RP ID as `data-` attributes and is `hidden` until the script shows it, so a browser without scripts or without WebAuthn shows the password form alone.
 2. The script calls `navigator.credentials.get`, writes the answer into the form's hidden fields as base64url, and submits the form to the authorize URL.
    No other request is made and no JSON is sent: the hidden fields are the whole wire.
@@ -371,6 +376,7 @@ The flow:
 5. Any refusal is the page's error line; the log line names the check that refused (`oauth passkey: client <id>: refused: <check>`), never a challenge, a credential id or a signature.
 
 Every passkey step is a `POST /authorize`, so it takes the address's login bucket (20 per 5 minutes) like a password attempt.
+With passkeys on, the login page's `GET /authorize` takes the same bucket, because it writes a challenge row: a page past the bucket is a `429` that writes none.
 A page that offers a passkey is sent with `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`, which allows the one script from this server and nothing else.
 A passkey field is at most 2048 characters of base64url (the form reader's value cap), so a client data or an attestation object is at most 1536 bytes.
 
@@ -442,8 +448,10 @@ Foolish's, amgi's and every first-party client's tokens are version 1 and are ve
 | Edge caching of a secret | Every answer of every OAuth route is `Cache-Control: no-store`; the edge's cache key is the path alone and caches only the paths an app lists in `cached_paths`, so none of these routes belongs there | `every_token_answer_is_no_store`, smoke (14) |
 | Spoofed forwarded headers | No forwarded header is read unless `CBASE_TRUSTED_PROXIES` lists the socket's peer, and then the right-most entry that is not itself a trusted proxy is the client | `viewer_key_behind_a_proxy`, `viewer_key_with_no_proxies` (`unit_trusted_proxy.c`), `fz_forwarded`, smoke (15) |
 | Passkey phishing and relay | A passkey's signature covers the client data, whose `origin` must be the issuer's origin byte for byte and whose RP ID hash must be the issuer's host; `crossOrigin` and `topOrigin` are refused | `client_data_refusals`, `assertion_refusals` (`unit_webauthn.c`), `sign_in_refusals` (`unit_oauth_passkey.c`) |
+| Apps under path prefixes of one host | Nothing separates them: every app under a path prefix of one host has the same RP ID and the same origin, so the passkey picker offers the credentials of all of them together, and a page of any app on that host can run `navigator.credentials.get` for them. A passkey proves the host, never the app, so one host is one trust domain; give an app its own host name where that matters | `relying_party_of_the_issuer` shows the shared RP ID and origin |
+| Passkey lifecycle | None yet: a password reset or an "end all sessions" leaves the account's passkeys in place, there is no way to list or remove one, and a phished password can add the attacker's passkey on the consent page of an account that has none (the offer is made to any account with none). A person who suspects either has the operator delete the account's passkeys or the account | not covered: section 9 |
 | Passkey challenge replay | A challenge is single use (taken atomically), lives 5 minutes, and is bound to its ceremony, its authorization request and (to register) its account; a used, expired, foreign or never-issued challenge is refused | `sign_in_refusals`, `add_refusals`, `challenges_are_taken_once_and_expire` (`unit_schema13.c`) |
-| A cloned authenticator | The signature counter must move forward when either count is in use; a refusal is a warning in the log; the counter moves by compare and set | `assertion_refusals`, `sign_in_refusals`, `passkeys_register_once_count_and_move_by_cas` |
+| A cloned authenticator | The signature counter must move forward when either count is in use; a refusal is a warning in the log; the counter moves by compare and set. With both counters 0 (a synced passkey) neither the rule nor the compare and set stops a replay of an assertion; the single-use challenge does | `assertion_refusals`, `sign_in_refusals`, `passkeys_register_once_count_and_move_by_cas` |
 | A passkey without a person | UP and UV are both required, every time | `registration_refusals`, `assertion_refusals`, `sign_in_refusals` |
 | Attestation | Attestation `"none"` is requested and no attestation statement is verified: the format is recorded, and nothing about the authenticator's make or model is trusted. A passkey proves possession of its key and user verification as the authenticator reports it, and that is all it is taken to prove | `registration_passes` (a `packed` format accepted and recorded) |
 | Malformed passkey bytes | A strict CBOR reader (definite lengths, shortest form, no tags or floats, no duplicate map keys, depth and size limits) and a strict authenticator data reader; RS256 and unknown algorithms refused | `lib/cbor/cbor_test.c`, `auth_data_reader`, `add_refusals`, `fz_cbor`, `fz_webauthn` |
@@ -509,7 +517,8 @@ Nothing in this section has been run against Claude's connector itself.
 - **Signup from the page** exists behind `CBASE_OAUTH_ALLOW_SIGNUP` (default off).
 - **Managing passkeys.**
   A person can add a passkey on the consent page and sign in with it; listing, naming and removing passkeys is for an account page the platform does not have yet.
-  An account's passkeys are removed with the account.
+  An account's passkeys are removed with the account, and by nothing else: a password reset and "end all sessions" leave them, so a phished password that adds a passkey on the consent page of an account with none keeps access after the reset.
+  The threat model names this; revoking them, and listing and removing one, wait for the same account page.
 - **Attestation verification.**
   Section 7 says why: nothing here would act on the authenticator's make, so no format is verified and no trust anchor is kept.
 
