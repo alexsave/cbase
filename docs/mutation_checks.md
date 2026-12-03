@@ -2165,3 +2165,22 @@ It swaps the store's code operations for ones that return a chosen failure, then
 - provider_aws.c: the distribution check dropped -> `edge_purge_called_directly` edge_purge(&cfg, paths, 2) == CB_OK.
 - provider_aws.c: the provider no longer declares `CB_PROV_EDGE_PURGE` -> `edge_purge_called_directly` flags & CB_PROV_EDGE_PURGE.
 - provider_aws.c: `aws_edge_purge` returns CB_OK whatever CloudFront answered -> `edge_purge_called_directly` edge_purge(&cfg, paths, 1) == CB_E_IO.
+
+## App-owned numbered SQL migrations (cb_store_app.sql_migrations)
+
+All in providers/local/src/store/store_sqlite.c; the test is providers/local/test/unit_app_migrations.c.
+
+- the `version <= stored` filter dropped (every migration runs at every open) -> `a_new_migration_runs_alone_after_a_copy` g_ran[1] == 0 (and the open fails on the table that exists).
+- the version upsert skipped -> `a_fresh_database_runs_all_and_a_reopen_none` version_of(s) == 2 and the `cb_app_schema` row == 2.
+- the write at an unchanged version kept (`stored == n` early return dropped) -> `a_fresh_database_runs_all_and_a_reopen_none` the trigger's `wlog` count == 0.
+- the newer-database check dropped -> `a_newer_database_is_refused` open_with(TWO, 2) == CB_E_STATE.
+- the newer-database check `>=` -> `a_fresh_database_runs_all_and_a_reopen_none` the reopen at the same version == CB_OK.
+- the `.pre-app<n>` copy dropped -> `a_new_migration_runs_alone_after_a_copy` exists(".pre-app3").
+- the copy also taken for a fresh database (`stored > 0` dropped) -> `a_fresh_database_runs_all_and_a_reopen_none` !exists(".pre-app2").
+- the contiguity check dropped -> `a_malformed_table_is_refused_before_the_database_is_touched` open_with(GAP) == CB_E_INVALID.
+- the both-sql-and-fn check narrowed to neither-only -> `a_malformed_table_is_refused_before_the_database_is_touched` open_with(BOTH) == CB_E_INVALID.
+- the neither-sql-nor-fn check dropped -> the neither case calls a NULL function (SIGSEGV at `open_with(NEITHER)`).
+- the failure's log line dropped (sql migration) -> `a_failed_migration_rolls_the_open_back` logged "app migration 2 failed".
+- the open committed after a failed migration -> `a_failed_migration_rolls_the_open_back` has_table("m1") == 0.
+- `cb_store_app_version` answers 0 whatever is stored -> `a_fresh_database_runs_all_and_a_reopen_none` version_of(s) == 2.
+

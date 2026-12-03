@@ -46,6 +46,13 @@ static long scalar_of(const char *path, const char *sql) {
     return v;
 }
 
+static void raw_exec(const char *sql) {
+    sqlite3 *raw = NULL;
+    T_EQ_INT(sqlite3_open(g_db, &raw), SQLITE_OK);
+    T_EQ_INT(sqlite3_exec(raw, sql, NULL, NULL, NULL), SQLITE_OK);
+    sqlite3_close(raw);
+}
+
 static long scalar(const char *sql) { return scalar_of(g_db, sql); }
 
 static long has_table_in(const char *path, const char *name) {
@@ -112,8 +119,11 @@ static void a_fresh_database_runs_all_and_a_reopen_none(void) {
     T_EQ_INT(scalar("SELECT version FROM cb_app_schema WHERE id = 1"), 2);
     T_EQ_INT(scalar("SELECT a FROM m2"), 7);   // the sql script ran
     T_CHECK(!exists(".pre-app2"));             // a fresh database has nothing to copy
+    // A trigger counts any write of the version row from here on: a reopen at the same version writes none.
+    raw_exec("CREATE TABLE wlog (x); CREATE TRIGGER wlog_up AFTER UPDATE ON cb_app_schema BEGIN INSERT INTO wlog VALUES (1); END;");
     T_EQ_INT(open_with(TWO, 2, &s), CB_OK);
     T_EQ_INT(g_ran[1], 1);                     // nothing ran again
+    T_EQ_INT(scalar("SELECT count(*) FROM wlog"), 0);
     T_EQ_INT(scalar("SELECT count(*) FROM m2"), 1);
     T_EQ_INT(version_of(s), 2);
     cb_store_close(s);
