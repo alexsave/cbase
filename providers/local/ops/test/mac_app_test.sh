@@ -198,7 +198,7 @@ for p in /a/ a /a//b /a/./b /a/.. "/a b" /a%2Fb / /a:b; do
     n=$((n + 1))
     check "the prefix [$p] is refused" "$(run install "bad$n" --binary "$tmp/cbase-v1" --port $((8710 + n)) --prefix "$p" --user "$me")" "1"
 done
-check "a refused prefix writes no env file" "$(ls "$root/etc/cbase-mac/apps" | grep -c '^bad')" "0"
+check "a refused prefix writes no env file" "$(find "$root/etc/cbase-mac/apps" -name 'bad*' | wc -l | tr -d ' ')" "0"
 check "the prefix /a/b-c_d.e~f is taken" "$(run install other --binary "$tmp/cbase-v1" --port 8700 --prefix /a/b-c_d.e~f --user "$me")" "0"
 run remove other > /dev/null
 check "a bad name is refused, saying what a name is" \

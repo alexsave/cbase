@@ -121,7 +121,10 @@ put_file() {
         return
     fi
     t="$(mktemp "$(dirname "$dest")/.$(basename "$dest").mac_app.XXXXXX")" || die "could not write beside $4"
-    cp "$1" "$t" && chmod "$2" "$t" || { rm -f "$t"; die "could not write $4"; }
+    if ! cp "$1" "$t" || ! chmod "$2" "$t"; then
+        rm -f "$t"
+        die "could not write $4"
+    fi
     [ -n "$ROOT" ] || chown "$3" "$t" || { rm -f "$t"; die "could not chown $4"; }
     mv -f "$t" "$dest" || { rm -f "$t"; die "could not rename into $4"; }
     set_owner "$3" "$4"
@@ -254,13 +257,16 @@ do_install() {
     [ -n "$BINARY" ] || die "--binary PATH is needed"
     [ -f "$BINARY" ] && [ -x "$BINARY" ] || die "$BINARY is not an executable file"
     APP_USER=${APP_USER:-${SUDO_USER:-$(id -un)}}
-    [[ $APP_USER =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] && id -u "$APP_USER" > /dev/null 2>&1 || die "no user '$APP_USER'"
+    if ! [[ $APP_USER =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || ! id -u "$APP_USER" > /dev/null 2>&1; then
+        die "no user '$APP_USER'"
+    fi
     [ "$APP_USER" != root ] || die "the app runs as a user, not root: pass --user"
     APP_GROUP="$(id -gn "$APP_USER")"
     settle_port_and_prefix
     [ -x "$CADDY" ] || die "$CADDY is missing: brew install caddy"
-    [ -f "$ROOT$CADDYFILE" ] && grep -qF "$SITES_IMPORT" "$ROOT$CADDYFILE" \
-        || die "$CADDYFILE does not $SITES_IMPORT: re-run mac_setup.sh to install the current mac_Caddyfile"
+    if ! grep -qF "$SITES_IMPORT" "$ROOT$CADDYFILE" 2>/dev/null; then
+        die "$CADDYFILE does not $SITES_IMPORT: re-run mac_setup.sh to install the current mac_Caddyfile"
+    fi
     local me="$APP_USER:$APP_GROUP" bin_changed plist_changed snip_changed
 
     step "$NAME: $BIN, its data in $DATA (user $APP_USER), port $PORT, https://$HOST$PREFIX"
