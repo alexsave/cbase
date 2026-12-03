@@ -31,6 +31,53 @@ bool cb_oauth_issuer(const cb_ctx *ctx, char *out, size_t cap) {
     return true;
 }
 
+// The length of "scheme://authority" at the front of `issuer` (all of it when no path follows, or when it names no scheme).
+static size_t origin_len(const char *issuer) {
+    const char *auth = strstr(issuer, "://");
+    auth = auth ? auth + 3 : issuer;
+    return (size_t)(auth - issuer) + strcspn(auth, "/");
+}
+
+bool cb_oauth_issuer_path(const cb_ctx *ctx, char *out, size_t cap) {
+    if (cap) out[0] = 0;
+    char issuer[600];
+    if (!cap || !cb_oauth_issuer(ctx, issuer, sizeof issuer)) return false;
+    const char *path = issuer + origin_len(issuer);
+    size_t n = strlen(path);
+    if (n >= cap) return false;
+    memcpy(out, path, n + 1);
+    return true;
+}
+
+bool cb_oauth_endpoint_url(const cb_ctx *ctx, cb_oauth_endpoint ep, char *out, size_t cap) {
+    static const char *const PATHS[] = {
+        [CB_OAUTH_EP_AUTHORIZE] = "/authorize", [CB_OAUTH_EP_TOKEN] = "/token",
+        [CB_OAUTH_EP_REGISTER] = "/register",   [CB_OAUTH_EP_REVOKE] = "/revoke",
+    };
+    if (cap) out[0] = 0;
+    char issuer[600];
+    if (!cap || (size_t)ep >= sizeof PATHS / sizeof PATHS[0] || !cb_oauth_issuer(ctx, issuer, sizeof issuer)) return false;
+    int n = snprintf(out, cap, "%s%s", issuer, PATHS[ep]);
+    if (n < 0 || (size_t)n >= cap) {
+        out[0] = 0;
+        return false;
+    }
+    return true;
+}
+
+bool cb_oauth_prm_url(const cb_ctx *ctx, char *out, size_t cap) {
+    if (cap) out[0] = 0;
+    char issuer[600];
+    if (!cap || !cb_oauth_issuer(ctx, issuer, sizeof issuer)) return false;
+    size_t o = origin_len(issuer);
+    int n = snprintf(out, cap, "%.*s%s%s%s", (int)o, issuer, CB_OAUTH_WELL_KNOWN_PRM, issuer + o, ctx->cfg->oauth_resource_path);
+    if (n < 0 || (size_t)n >= cap) {
+        out[0] = 0;
+        return false;
+    }
+    return true;
+}
+
 static char lc(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
 
 bool cb_oauth_canonical_resource(const char *url, char *out, size_t cap) {
