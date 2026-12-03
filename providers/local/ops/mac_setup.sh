@@ -292,8 +292,12 @@
     check "Claude Remote Control loaded (just restarted, it can show spawn scheduled for 30 s)" "launchctl print gui/\$(id -u $SUDO_USER)/com.cbase.mac-claude | grep -qE 'state = (running|spawn scheduled)'"
     if [ -n "$DOMAIN" ]; then
         check "Caddy running" "launchctl print system/com.cbase.mac-caddy | grep -q 'state = running'"
-        check "https://$DOMAIN answers (a minute or so after the A record exists)" "curl -fsS -m 20 https://$DOMAIN/"
-        check "web requests are logged (the one just above, at least)" "[ -s $USER_HOME/Library/Logs/cbase-mac-caddy-access.log ]"
+        # Two lines, so a failure says where: Caddy itself (its certificate, its site), asked on this Mac with
+        # the public name pinned to 127.0.0.1; then the way in from the internet, which only the public
+        # address tests (never pinned: a pinned check would pass with the router's forwards missing).
+        check "Caddy serves https://$DOMAIN locally (its certificate and site, asked on 127.0.0.1)" "curl -fsS -m 20 --resolve $DOMAIN:443:127.0.0.1 https://$DOMAIN/"
+        check "https://$DOMAIN is reachable through the router (needs its port forwards for 80 and 443, a minute or so after the A record exists; some routers cannot loop back to their own public IP, so a FAIL here alone can be that: check from outside)" "curl -fsS -m 20 https://$DOMAIN/"
+        check "web requests are logged (the ones just above, at least)" "[ -s $USER_HOME/Library/Logs/cbase-mac-caddy-access.log ]"
     fi
     check "check-in URL set" "[ -s $HC ]"
     check "automatic login is on (unlocks the login keychain: claude, gh)" "defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser"
