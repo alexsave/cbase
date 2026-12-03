@@ -68,6 +68,7 @@ static int check_param(const cb_mcp_param *p, bool item, int depth, const char *
     unsigned k = p->kinds;
     if (k == 0 || (k & ~(unsigned)MCP_KINDS_ALL)) why = "has no kinds, or an unknown one";
     else if (p->enum_values && !(k & CB_MCP_STRING)) why = "has enum_values and no STRING kind";
+    else if (p->enum_values && (k & ~(unsigned)(CB_MCP_STRING | CB_MCP_NULL))) why = "has enum_values beside a kind other than STRING and NULL";
     else if (p->enum_values && !p->enum_values[0]) why = "has enum_values with no value";
     else if (p->max_len < 0) why = "has a max_len below 0";
     else if (p->max_len > 0 && !(k & (CB_MCP_STRING | CB_MCP_ARRAY))) why = "has a max_len beside neither STRING nor ARRAY";

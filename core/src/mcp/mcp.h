@@ -164,7 +164,7 @@ void cb_mcp_knull(cb_mcp_result *r, const char *key);
 // tools without cb_app.oauth_server; a tool whose name is empty, longer than 64 bytes, has a byte
 // outside [A-Za-z0-9_-] or repeats, that has no function or an unknown flag; a parameter table that
 // is malformed (a name missing, too long or repeated, no kinds or an unknown one, enum_values beside
-// no STRING kind or with no value, max_len below 0 or beside neither STRING nor ARRAY, items beside
+// no STRING kind, beside a kind other than STRING and NULL, or with no value, max_len below 0 or beside neither STRING nor ARRAY, items beside
 // no ARRAY kind or missing where ARRAY is the one non-null kind, props or strict beside no OBJECT
 // kind, nesting deeper than CB_MCP_DEPTH_MAX); mcp_max_body over CB_ROUTE_MAX_BODY.
 int cb_mcp_check(const cb_app *app, char *err, size_t cap);

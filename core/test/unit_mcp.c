@@ -1118,6 +1118,10 @@ static void boot_refuses_a_malformed_table(void) {
     T_EQ_INT(check_param((cb_mcp_param){ .name = "p", .kinds = 0x80 }), CB_E_INVALID);
     T_EQ_INT(check_param((cb_mcp_param){ .name = "p", .kinds = CB_MCP_INTEGER, .enum_values = COLOURS }), CB_E_INVALID);
     T_CHECK(err_has("enum_values and no STRING kind"));
+    // JSON Schema's enum binds every type but validation holds strings alone: a mask that has others would advertise a schema the server does not enforce.
+    T_EQ_INT(check_param((cb_mcp_param){ .name = "p", .kinds = CB_MCP_STRING | CB_MCP_INTEGER, .enum_values = COLOURS }), CB_E_INVALID);
+    T_CHECK(err_has("enum_values beside a kind other than STRING and NULL"));
+    T_EQ_INT(check_param((cb_mcp_param){ .name = "p", .kinds = CB_MCP_STRING | CB_MCP_NULL, .enum_values = COLOURS }), CB_OK);
     static const char *const NONE[] = { NULL };
     T_EQ_INT(check_param((cb_mcp_param){ .name = "p", .kinds = CB_MCP_STRING, .enum_values = NONE }), CB_E_INVALID);
     T_CHECK(err_has("enum_values with no value"));
