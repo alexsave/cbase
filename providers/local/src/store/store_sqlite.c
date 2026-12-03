@@ -50,7 +50,7 @@ extern const char cbase_schema_sql[];
 
 enum {
     ST_USER_GET, ST_USER_BY_EMAIL, ST_USER_INSERT, ST_USER_IMPORT, ST_USER_PASSWORD, ST_USER_END, ST_USER_TOUCH,
-    ST_USER_DELETE, ST_USER_DEL_REFRESH, ST_USER_DEL_SESSIONS, ST_USERS_ALL,
+    ST_USER_DELETE, ST_USER_DEL_REFRESH, ST_USER_DEL_SESSIONS, ST_USERS_ALL, ST_USER_ANY,
     ST_SESSION_PUT, ST_SESSION_SWEEP, ST_SESSION_GET, ST_SESSION_REVOKE,
     ST_REFRESH_PUT, ST_REFRESH_SWEEP, ST_REFRESH_GET, ST_REFRESH_TAKE, ST_REFRESH_UNSPEND,
     ST_FAILS_GET, ST_FAILS_PUT, ST_FAILS_CLEAR,
@@ -118,6 +118,7 @@ static const char *const SQL[ST__COUNT] = {
     [ST_USER_DEL_REFRESH] = "DELETE FROM refresh_tokens WHERE user_id = ?1",
     [ST_USER_DEL_SESSIONS] = "DELETE FROM sessions WHERE user_id = ?1",
     [ST_USERS_ALL] = "SELECT " USER_COLS " FROM users ORDER BY created_at DESC, id DESC",
+    [ST_USER_ANY] = "SELECT 1 FROM users LIMIT 1",
     [ST_SESSION_PUT] = "INSERT OR REPLACE INTO sessions (id, user_id, created_at, expires_at, gen, revoked) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     [ST_SESSION_SWEEP] = "DELETE FROM sessions WHERE user_id = ?1 AND expires_at <= ?2",
     [ST_SESSION_GET] = "SELECT id, user_id, created_at, expires_at, gen, revoked FROM sessions WHERE id = ?1",
@@ -1140,8 +1141,25 @@ typedef struct {
     bool               import;
 } user_put;
 
+// THE ONE-ACCOUNT RULE (store.h user_create): a sign-up into a store that serves one person and holds
+// an account already is CB_E_CLOSED. Read in the insert's own write transaction (BEGIN IMMEDIATE, the
+// group's savepoint), which holds the database's write lock from before this read to after the COMMIT,
+// so no other creation, of this process or another, can come between the read and the insert.
+static int one_account_open(sq *q) {
+    sqlite3_stmt *s = stmt(q, ST_USER_ANY);
+    if (!s) return CB_E_DB;
+    int st = sqlite3_step(s);
+    int rc = st == SQLITE_ROW ? CB_E_CLOSED : st == SQLITE_DONE ? CB_OK : fail(q, "user any", st);
+    done(s);
+    return rc;
+}
+
 static int user_put_step(sq *q, void *ud) {
     user_put *p = ud;
+    if (!p->import && p->s->one_account) {
+        int rc = one_account_open(q);
+        if (rc != CB_OK) return rc;
+    }
     sqlite3_stmt *s = stmt(q, p->import ? ST_USER_IMPORT : ST_USER_INSERT);
     if (!s) return CB_E_DB;
     user_bind(s, p->u);
@@ -1150,7 +1168,8 @@ static int user_put_step(sq *q, void *ud) {
     return rc;
 }
 
-// CB_E_CONFLICT when the email (or the id) is taken; the product's signup rows go in the same transaction.
+// CB_E_CONFLICT when the email (or the id) is taken, CB_E_CLOSED when the store serves one person and
+// has them (one_account_open); the product's signup rows go in the same transaction.
 static int sq_user_create(cb_store *st, const cb_user_row *u) {
     unsigned char b[CB_UUID_BYTES];
     if (!cb_uuid_pack(u->id, b)) return CB_E_INVALID;
