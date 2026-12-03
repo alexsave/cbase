@@ -458,6 +458,7 @@ Boot refuses a table with a message that names the entry when:
 
 No setting overrides an app's numbers: they are the product's own.
 `core/test/unit_app_limits.c` holds the tests: the buckets on a test clock, the boot refusals, and an in-process route answering 429.
+
 ### 2.15 Local backups
 
 The local provider keeps its SQLite database in one backup place (`providers/local/src/store/backup.h`): restored at start when the database file is missing, copied every `CBASE_BACKUP_INTERVAL_S` seconds when it changed.
