@@ -2273,6 +2273,12 @@ One mutant survived and is equivalent: `mcp_integral`'s scan for `.`, `e` and `E
 - mcp.c: boot refuses `enum_values` beside STRING | NULL (the mask allows STRING alone) -> `boot_refuses_a_malformed_table` check_param(STRING | NULL with enum_values) == CB_OK.
 - mcp.c: boot's parameter nesting limit back to CB_MCP_DEPTH_MAX (16) -> `boot_refuses_a_malformed_table` check_tools(deep, 1) == CB_E_INVALID (one level past CB_MCP_PARAM_DEPTH_MAX) and err_has("nests deeper than 13").
 - mcp.h: CB_MCP_PARAM_DEPTH_MAX as CB_MCP_DEPTH_MAX - 2 (a table one level too deep taken) -> `the_deepest_table_can_be_called` g_a.status == 200 (a call with every level filled is -32700 from the edge) and `boot_refuses_a_malformed_table` CB_MCP_PARAM_DEPTH_MAX == 13.
+- core_json.c: `mcp_utf8_seq` takes the overlong three-byte form (the 0xE0 rule dropped) -> `edge_refuses_what_is_not_strict_json` ping_with("\"\xe0\x80\x80\"") == CB_JS_MCP_BAD_JSON and ping_with("\"\xe0\x9f\xbf\"") == CB_JS_MCP_BAD_JSON.
+- core_json.c: `mcp_utf8_seq` takes the overlong four-byte form (the 0xF0 rule dropped) -> `edge_refuses_what_is_not_strict_json` ping_with("\"\xf0\x8f\xbf\xbf\"") == CB_JS_MCP_BAD_JSON.
+- core_json.c: `mcp_utf8_seq` takes a lead past 0xF4 (0xF5..0xF7) -> `edge_refuses_what_is_not_strict_json` ping_with("\"\xf5\x80\x80\x80\"") == CB_JS_MCP_BAD_JSON.
+- core_json.c: `mcp_utf8_seq` takes 0xF8 as a four-byte lead -> `edge_refuses_what_is_not_strict_json` ping_with("\"\xf8\x88\x80\x80\"") == CB_JS_MCP_BAD_JSON.
+- core_json.c: a surrogate pair decoded without the + 0x10000 -> `getters_say_absent_null_or_another_kind` cb_mcp_str("\"\\ud83d\\ude00\"") == "\xf0\x9f\x98\x80" (and U+10FFFF).
+- core_json.c: `cb_js_mcp_first_unknown`'s cut loop removed (the 64 bytes taken as they are) -> `an_unknown_member_is_cut_on_a_character` the refusal text and `cb_js_mcp_strict(g_a.body, g_a.len) == CB_OK` (a 2, 3 or 4 byte character straddling byte 64).
 
 ## Floating-point parsing (2026-12-03: num_parse_f64 and num_format_f64, lib/num_parse.h)
 
