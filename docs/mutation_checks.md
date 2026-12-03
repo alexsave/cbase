@@ -2476,3 +2476,11 @@ providers/local/ops/mac_app.sh health(); the test is providers/local/ops/test/ma
 - The repro first: with health() taking any 200 (the code before this change), the stub answering the public name's placeholder ("<host> is up") -> red at `upgrade fails when a 200 is not cbase serve's health` and `status reports a 200 that is not cbase serve's health` (got `0 no`).
 - The `"ok cbase "*` case widened to `*` -> the same two red.
 - The "is not cbase serve's /health" message dropped (the no-answer line for both) -> the same two red on their `out_has` half.
+
+## MCP strict top-level arguments
+
+Each was run on core/test/unit_mcp.c, restored by editing back, and the file touched a second later, because make compares whole seconds.
+
+- core/src/mcp/mcp.c: the CB_MCP_STRICT flag ignored (valid_object's strict argument `false`) -> `a_strict_tool_refuses_an_unknown_argument` red (the -32602 code, the message `arguments: has an unknown member "extra"`, and the function not called).
+- core/src/core_json.c: cb_js_mcp_input_schema not emitting `additionalProperties:false` for a strict tool -> `a_strict_tool_refuses_an_unknown_argument` red (the tools/list schema of the strict tool).
+- core/src/mcp/mcp.c: CB_MCP_STRICT left out of MCP_FLAGS_ALL -> `boot_refuses_a_malformed_table` red (a table with the flag refused) and `a_strict_tool_refuses_an_unknown_argument` red (boot refused).
