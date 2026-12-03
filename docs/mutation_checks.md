@@ -2369,3 +2369,7 @@ Each was run on the test named, restored by editing back, and the file touched a
 - Item 4, APP_TZ_HISTORY (tools/tz_zones_test.sh, on a minimal product it writes into its temp directory). cbase.mk: the APP_TZ_ZONES refusal made unreachable (`ifneq (x,x)`) -> `APP_TZ_HISTORY with APP_TZ_ZONES is not refused` red.
 - cbase.mk: the value check made always false (`$(strip $(APP_TZ_HISTORY)),$(strip $(APP_TZ_HISTORY))`) -> `APP_TZ_HISTORY=yes is not refused` red.
 - cbase.mk: `lib/tz/tzhist.c` left out of the link under APP_TZ_HISTORY -> `a product with APP_TZ_HISTORY := 1 does not link` red.
+- Item 5, the supported range (tz.h TZ_DAY_LIMIT, TZ_MS_LIMIT; tz_test's `extremes: a day or an instant outside the supported range is an error, one inside it is answered`, run in tz_test and under UBSan in asan_tz_test). lib/tz/tz.c: the day bound of tz_utc_ms removed -> red in both (day 2000000001 and, in the sanitized build, INT32_MAX's overflow in tz_civil_from_days).
+- lib/tz/tz.c: the instant bound removed from tz_local, from tz_offset_s, from tz_isdst (one each) -> red each (instant TZ_MS_LIMIT + 1 answered).
+- lib/tz/tz.c: the day bound off by one (`>=` for `>`) -> red (day 2000000000, an in-range day, refused).
+- lib/tz/tz.c: the instant bound off by one (`<` for `<=`) -> red (the instant TZ_MS_LIMIT itself refused).

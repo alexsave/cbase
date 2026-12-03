@@ -97,6 +97,15 @@ typedef struct {
     tz_date start, end;   // the DST period begins at start and ends at end
 } tz_rule;
 
+// THE SUPPORTED RANGE. Days (since 1970-01-01) within +-TZ_DAY_LIMIT, about +-5.47 million years: the
+// calendar works in 32 bits, and every intermediate of a lookup (a day, a year, a rule's transition, an
+// offset either side) fits there with room to spare. tz_utc_ms takes a day in the range, and tz_local,
+// tz_offset_s and tz_isdst a UTC instant (ms) within +-TZ_MS_LIMIT, three days more than the range in ms so
+// that every answer of tz_utc_ms (a day, a minute and an offset away from its day) is itself in range;
+// outside it each returns its error value and writes nothing.
+#define TZ_DAY_LIMIT 2000000000
+#define TZ_MS_LIMIT  ((int64_t)(TZ_DAY_LIMIT + 3) * 86400000)
+
 // tz_utc_ms answers.
 enum { TZ_OK = 0, TZ_GAP = 1, TZ_OVERLAP = 2, TZ_ERR = -1 };
 
@@ -112,15 +121,17 @@ const char *tz_zone_rule(int zone);
 
 // A local day and minute in a zone to a UTC instant in ms. TZ_OK for a time that happens once,
 // TZ_GAP when it fell in a spring-forward gap and was moved forward, TZ_OVERLAP when it happens
-// twice and the first was taken; TZ_ERR (nothing written) for a bad zone or a minute outside 0..1439.
+// twice and the first was taken; TZ_ERR (nothing written) for a bad zone, a minute outside 0..1439 or a day
+// outside +-TZ_DAY_LIMIT.
 int tz_utc_ms(int zone, int32_t day, int minute, int64_t *utc_ms);
 // A UTC instant (ms) in a zone to its local day, local minute, abbreviation (TZ_ABBR_MAX bytes,
-// NUL-terminated) and offset east of UTC in whole minutes. Any output may be NULL. 0, or -1 for a bad zone.
+// NUL-terminated) and offset east of UTC in whole minutes. Any output may be NULL. 0, or -1 for a bad zone
+// or an instant outside +-TZ_MS_LIMIT.
 // (The design gave abbr as const char **: a rule is parsed per call and has no string to point into.)
 int tz_local(int zone, int64_t utc_ms, int32_t *day, int *minute, char *abbr, int *offset_min);
-// The exact offset east of UTC in seconds at a UTC instant (ms): 0, or -1 (nothing written) for a bad zone.
+// The exact offset east of UTC in seconds at a UTC instant (ms): 0, or -1 (nothing written) for a bad zone or an instant outside +-TZ_MS_LIMIT.
 int tz_offset_s(int zone, int64_t utc_ms, int *offset_s);
-// Whether a UTC instant (ms) is in DST in a zone: 1 or 0, or -1 for a bad zone.
+// Whether a UTC instant (ms) is in DST in a zone: 1 or 0, or -1 for a bad zone or an instant outside +-TZ_MS_LIMIT.
 int tz_isdst(int zone, int64_t utc_ms);
 
 // The same two over a parsed rule, and the rule's parts, for the tests and for a caller with a rule in hand.

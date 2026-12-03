@@ -413,6 +413,9 @@ int tz_find(const char *name)
 }
 
 
+// Whether an instant is within the supported range (tz.h): its day fits every 32-bit step of the calendar.
+static int in_range(int64_t utc_ms) { return utc_ms >= -TZ_MS_LIMIT && utc_ms <= TZ_MS_LIMIT; }
+
 static const tz_zone *zone_at(int zone) { return zone >= 0 && zone < tz_zone_count ? &tz_zones[zone] : 0; }
 const char *tz_zone_name(int zone) { return zone_at(zone) ? tz_zones[zone].name : 0; }
 const char *tz_zone_rule(int zone) { return zone_at(zone) ? tz_zones[zone].rule : 0; }
@@ -421,7 +424,7 @@ int tz_utc_ms(int zone, int32_t day, int minute, int64_t *utc_ms)
 {
     tz_rule r;
     const tz_zone *z = zone_at(zone);
-    if (!z || !utc_ms || minute < 0 || minute > 1439 || tz_rule_parse(z->rule, &r)) return TZ_ERR;
+    if (!z || !utc_ms || minute < 0 || minute > 1439 || day > TZ_DAY_LIMIT || day < -TZ_DAY_LIMIT || tz_rule_parse(z->rule, &r)) return TZ_ERR;
     if (!has_hist(z->hist)) return tz_rule_utc_ms(&r, day, minute, utc_ms);
     return hist_utc_ms(z->hist, &r, day, minute, utc_ms);
 }
@@ -430,7 +433,7 @@ int tz_local(int zone, int64_t utc_ms, int32_t *day, int *minute, char *abbr, in
 {
     tz_rule r;
     const tz_zone *z = zone_at(zone);
-    if (!z || tz_rule_parse(z->rule, &r)) return -1;
+    if (!z || !in_range(utc_ms) || tz_rule_parse(z->rule, &r)) return -1;
     int64_t t = fdiv(utc_ms, 1000);
     zstate s = state_at(z->hist, &r, t);
     local_parts(t, s.off, s.abbr, day, minute, abbr, offset_min);
@@ -441,7 +444,7 @@ int tz_offset_s(int zone, int64_t utc_ms, int *offset_s)
 {
     tz_rule r;
     const tz_zone *z = zone_at(zone);
-    if (!z || !offset_s || tz_rule_parse(z->rule, &r)) return -1;
+    if (!z || !offset_s || !in_range(utc_ms) || tz_rule_parse(z->rule, &r)) return -1;
     *offset_s = state_at(z->hist, &r, fdiv(utc_ms, 1000)).off;
     return 0;
 }
@@ -450,6 +453,6 @@ int tz_isdst(int zone, int64_t utc_ms)
 {
     tz_rule r;
     const tz_zone *z = zone_at(zone);
-    if (!z || tz_rule_parse(z->rule, &r)) return -1;
+    if (!z || !in_range(utc_ms) || tz_rule_parse(z->rule, &r)) return -1;
     return state_at(z->hist, &r, fdiv(utc_ms, 1000)).dst;
 }
