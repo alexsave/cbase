@@ -104,6 +104,8 @@ if [ "$rc" != 0 ]; then fail "a stale entry of another platform is an error (sta
 # New York's local mean time out of the compiled-in history.
 prod="$t/prod"
 mkdir -p "$prod/src"
+# $(CBASE) below is the Makefile's, not the shell's.
+# shellcheck disable=SC2016
 printf 'CBASE := %s\nCBASE_PROVIDERS := local\nAPP_SRC_ROOTS := src\nAPP_TEST_ROOTS :=\nAPP_TZ_HISTORY := 1\nAPP_PROGS := tzprobe=src/tzprobe.c\ninclude $(CBASE)/cbase.mk\n' "$root" > "$prod/Makefile"
 cat > "$prod/src/app.c" <<'APP'
 #include "cbase/app.h"
