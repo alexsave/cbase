@@ -5,6 +5,9 @@
  *                     and a second after, and a fixed 169-hour step from 1900 through 2100 against the
  *                     state the oracle carries forward: offset in seconds, DST and abbreviation. A zone
  *                     whose file is another's bytes (a link) shares that zone's history and rule.
+ *   local oracle      local times at each transition of each distinct zone file and of its footer rule
+ *                     (the start, middle and last second of a gap or overlap, and a second either side),
+ *                     converted by tz_utc_ms and compared with zoneinfo's fold=0 answer: the code and UTC.
  *   rule vs history   for every zone, from the year after its last transition through 2100, the zone
  *                     (history path) answers as its rule alone (the zero-transition path): tz_local at
  *                     each rule transition and a second either side and on a 169-hour step, and
@@ -185,6 +188,45 @@ static void history_oracle(void)
           "the oracle was read: %d zones, %d links, %ld changes, %d of %d table zones, %ld samples", zones, aliases, changes, covered, tz_zone_count, g_samples);
 }
 
+/* ---- local time to UTC, from zoneinfo ---------------------------------------------------------- */
+
+/* Every U zone / L local code offset case of the oracle: tz_utc_ms answers the code and UTC = local - offset
+ * (zoneinfo's fold=0 answer, RFC 5545's rule: a gap moves forward, a time that happens twice is the first). */
+static void local_oracle(void)
+{
+    FILE *f = open_data("lib/tz/test/transitions.tsv");
+    CHECK(f != NULL, "the oracle is there");
+    if (!f) return;
+    char line[512];
+    int z = -1;
+    long cases = 0, gaps = 0, overlaps = 0, zones = 0;
+    TEST("local oracle: each local time at a transition converts as zoneinfo's fold=0 says, code and UTC second");
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\n")] = 0;
+        char *cur = line, *kind = next_field(&cur);
+        if (kind[0] == 'U' && !kind[1]) {
+            char *n = next_field(&cur);
+            z = n ? tz_find(n) : -1;
+            snprintf(g_zone, sizeof g_zone, "%s", n ? n : "");
+            CHECK(z >= 0, "%s is in the table", g_zone);
+            zones++;
+        } else if (kind[0] == 'L' && !kind[1]) {
+            int64_t L, code, off;
+            int ok = num(next_field(&cur), -(1LL << 40), 1LL << 40, &L) && num(next_field(&cur), 0, 2, &code) && num(next_field(&cur), -86400, 86400, &off);
+            CHECK(ok && z >= 0 && L % 60 == 0, "an L line of %s", g_zone);
+            if (!ok || z < 0) continue;
+            int64_t days = L >= 0 ? L / 86400 : -((-L + 86399) / 86400), u = 0;
+            int got = tz_utc_ms(z, (int32_t)days, (int)((L - days * 86400) / 60), &u);
+            cases++;
+            gaps += code == TZ_GAP;
+            overlaps += code == TZ_OVERLAP;
+            CHECK(got == code && u == (L - off) * 1000, "%s: local %lld: rc %d, %lld s (zoneinfo: rc %d, %lld s)", g_zone, (long long)L, got, (long long)(u / 1000), (int)code, (long long)(L - off));
+        }
+    }
+    fclose(f);
+    CHECK(zones >= 300 && cases >= 40000 && gaps >= 10000 && overlaps >= 10000, "the local oracle was read: %ld zones, %ld cases (%ld gaps, %ld overlaps)", zones, cases, gaps, overlaps);
+}
+
 /* ---- the rule vs the history ------------------------------------------------------------------- */
 
 static void rule_vs_history(void)
@@ -356,6 +398,7 @@ static void fixed_cases(void)
 int main(void)
 {
     history_oracle();
+    local_oracle();
     rule_vs_history();
     fixed_cases();
     return report("tz_hist");
