@@ -468,15 +468,15 @@ RUNBOOK.md's backup section is the operator's view of these settings.
 | --- | --- | --- | --- |
 | `CBASE_BACKUP_BUCKET`, `CBASE_BACKUP_REGION` | region `us-east-1` | | the bucket place |
 | `CBASE_BACKUP_DIR` | | an existing directory owned by the serving user, not group or world writable, not the database's directory | the directory place |
-| `CBASE_BACKUP_KEY` | `cbase/latest.sqlite` | a relative key without `.` or `..` segments | the object (a path under the directory) |
+| `CBASE_BACKUP_KEY` | `cbase/latest.sqlite` | a relative key of at most 255 characters, no empty, `.` or `..` segment, and (directory place) not the database file | the object (a path under the directory) |
 | `CBASE_BACKUP_INTERVAL_S` | 60 | 1 to 86400 | the tick |
 | `CBASE_BACKUP_KEEP_DAYS` | 14 | 1 to 3650 | UTC days of dailies kept under `<key>.daily/<YYYY-MM-DD>` |
 | `CBASE_BACKUP_HOOK` | | an absolute path to an executable | run after each daily copy with its path (directory) or key (bucket) |
 | `CBASE_BACKUP_HOOK_TIMEOUT_S` | 600 | 1 to 86400 | the hook is killed after this |
-| `CBASE_BACKUP_PING_URL` | | an `https://` URL | POSTed after a daily copy (and its hook) succeeded, `<url>/fail` after a failure |
+| `CBASE_BACKUP_PING_URL` | | an `https://` URL, no blank, control character or `#` | POSTed after a daily copy (and its hook) succeeded, `<url>/fail` after a failure |
 
 Every number is read with `lib/num_parse.h`.
-A value out of range, a hook that is not an executable by an absolute path, or a URL that is not `https://` refuses the start.
+A value out of range (the interval included), a key that is not a key or names the database file, a hook that is not an executable by an absolute path, or a URL that is not `https://` or holds a blank, a control character or `#` refuses the start.
 The day is the UTC day, from `cb_civil_from_days` (`core/src/util/clock.h`) on the wall clock.
 The first successful backup of a day also puts the daily; the oldest dailies are deleted through the blob's `del` (a place without one keeps them, said once in the log).
 A daily is written only for a day after the last one: a clock stepped back rewrites no earlier daily, and the log says so once.
