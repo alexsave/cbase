@@ -45,11 +45,12 @@ LIB_TEST_SRC_hist_test         := stats/hist.c stats/hist_test.c
 LIB_TEST_SRC_proc_test         := proc.c proc_test.c
 LIB_TEST_SRC_stream_frame_test := stream_frame_test.c
 LIB_TEST_SRC_tz_test           := tz/tz.c tz/tz_test.c
+LIB_TEST_SRC_tz_hist_test      := tz/tz.c tz/tzhist.c tz/tz_hist_test.c
 LIB_TEST_SRC_ics_test          := tz/tz.c ics/ics.c ics/gcal.c ics/ics_test.c
 LIB_TEST_SRC_num_parse_test    := num_parse_test.c
 
 LIB_TEST_NAMES := le_bytes_test rng_test fnv_test siphash_test clock_test percentile_test sha256_test sha256_openssl_test \
-                  b64_test hex_test hist_test proc_test stream_frame_test tz_test ics_test num_parse_test
+                  b64_test hex_test hist_test proc_test stream_frame_test tz_test tz_hist_test ics_test num_parse_test
 LIB_TESTS ?= $(LIB_TEST_NAMES)
 
 # THE DRIFT GATE: every test file under LIB_DIR is some registered test's source.
