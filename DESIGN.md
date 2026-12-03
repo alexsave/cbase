@@ -28,7 +28,7 @@ Where a decision was measured on that product's traffic, the number is kept as t
    Clients speak a binary wire (`client/include/cbase/auth_wire.h` for the platform's part, the product's own header for the rest), and JSON exists only where a foreign format demands it ("Where JSON is tolerated, and why").
 7. **Admin console:** one static HTML file at `/admin`, its JSON API at `/admin/api/*`, behind a Bearer token.
 8. **Ops:** a CloudFormation template and its scripts per provider (`providers/aws/ops/cbase.yaml`, `providers/local/ops/vm.yaml`).
-9. **Tests in C**, every one mutation-checked ([docs/mutation_checks.md](docs/mutation_checks.md)), and gates that hold the rules (the README's "Rules the code keeps").
+9. **Tests in C**, every one mutation-checked ([docs/mutation_checks/](docs/mutation_checks/README.md), one file per change, and the closed [docs/mutation_checks.md](docs/mutation_checks.md) before it), and gates that hold the rules (the README's "Rules the code keeps").
 10. **Conventions:** no em dashes; no JSON outside `core/src/core_json.c` and `providers/aws/src/aws_json.c`; one random source per kind; one integer parser ("Numbers from text"); every time from the host's clock, passed in.
 
 ## Why C, and not Rust
