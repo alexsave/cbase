@@ -307,7 +307,7 @@ typedef struct cb_store_ops {
     // answers false to stop; it may call the store.
     int (*item_keys)(cb_store *s, cb_ikey_fn fn, void *ud);
     // The product's schema version applied to the store (cb_store_app_version): 0 for none.
-    // SQLite only; NULL elsewhere (CB_E_NOTIMPL).
+    // The SQL store only; NULL elsewhere (CB_E_NOTIMPL).
     int (*app_version)(cb_store *s, int64_t *out);
 } cb_store_ops;
 
@@ -392,7 +392,7 @@ typedef struct cb_store_app {
     // than n is refused. Before migrating a database that has a version stored (1 to n-1; not
     // ":memory:") its copy is kept beside it as "<db>.pre-app<n>", as the platform's upgrade keeps
     // ".pre-schema<N>". NULL or 0: none, and nothing is written. The version applied:
-    // cb_store_app_version. The DynamoDB backend ignores these fields.
+    // cb_store_app_version. The item-layout backend ignores these fields.
     const cb_sql_migration *sql_migrations;
     int                     n_sql_migrations;
 
@@ -465,7 +465,7 @@ void cb_store_init(cb_store *s, const cb_store_ops *ops, void *impl);
 int cb_store_open_sqlite(const char *path, cb_store **out);
 // The same with `app` as the product's cb_store_app in place of the linked one (a test of a product's
 // own tables and migrations, which cannot change the app its program links).
-int cb_store_open_sqlite_app(const char *path, const cb_store_app *app, cb_store **out);
+int cb_store_open_sql_app(const char *path, const cb_store_app *app, cb_store **out);
 // Gives back what the calling thread's local store keeps between requests (write-scratch items) and
 // what the process-wide block pools hold. Nothing is needed for correctness; a leak-counting test
 // calls it after a request, and a process may at exit.

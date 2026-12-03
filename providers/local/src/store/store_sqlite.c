@@ -950,9 +950,9 @@ static int prepare_all(sq *q) {
     return CB_OK;
 }
 
-int cb_store_open_sqlite(const char *path, cb_store **out) { return cb_store_open_sqlite_app(path, NULL, out); }
+int cb_store_open_sqlite(const char *path, cb_store **out) { return cb_store_open_sql_app(path, NULL, out); }
 
-int cb_store_open_sqlite_app(const char *path, const cb_store_app *app, cb_store **out) {
+int cb_store_open_sql_app(const char *path, const cb_store_app *app, cb_store **out) {
     *out = NULL;
     pthread_once(&g_sqlite_cfg_once, sqlite_configure);
     cb_store *s = calloc(1, sizeof *s);

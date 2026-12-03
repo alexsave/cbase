@@ -99,7 +99,7 @@ static int open_with(const cb_sql_migration *m, int n, cb_store **s) {
     memset(&a, 0, sizeof a);
     a.sql_migrations = m;
     a.n_sql_migrations = n;
-    return cb_store_open_sqlite_app(g_db, &a, s);
+    return cb_store_open_sql_app(g_db, &a, s);
 }
 
 static int64_t version_of(cb_store *s) {
@@ -227,13 +227,13 @@ static void the_version_and_no_migrations(void) {
     use_db("appmig-none");
     cb_store *s = NULL;
     static const cb_store_app none_app = { 0 };
-    T_EQ_INT(cb_store_open_sqlite_app(g_db, &none_app, &s), CB_OK);
+    T_EQ_INT(cb_store_open_sql_app(g_db, &none_app, &s), CB_OK);
     T_EQ_INT(version_of(s), 0);
     cb_store_close(s);
     T_EQ_INT(scalar("SELECT count(*) FROM cb_app_schema"), 0);   // the table is the platform's; no row is written
     T_EQ_INT(scalar("PRAGMA user_version"), CB_SCHEMA_VERSION);
     static const cb_store_app empty = { .sql_migrations = TWO, .n_sql_migrations = 0 };
-    T_EQ_INT(cb_store_open_sqlite_app(g_db, &empty, &s), CB_OK);
+    T_EQ_INT(cb_store_open_sql_app(g_db, &empty, &s), CB_OK);
     cb_store_close(s);
     T_EQ_INT(scalar("SELECT count(*) FROM cb_app_schema"), 0);
     // Then a product with migrations: the version appears.
