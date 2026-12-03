@@ -59,7 +59,7 @@ python3 "$root/tools/tz_gen.py" --self-test > "$t/self" || fail "tz_gen.py --sel
 zi=/usr/share/zoneinfo
 [ -f "$zi/America/New_York" ] || fail "$zi has no America/New_York: install tzdata"
 oracle() {
-  printf '#include "tz/tz.h"\nconst tz_zone tz_zones[] = {\n%s\n};\nconst int tz_zone_count = %s;\n' "$1" "$2" > "$t/table.c"
+  printf '#include "tz/tz.h"\n%s\nconst tz_zone tz_zones[] = {\n%s\n};\nconst int tz_zone_count = %s;\n' "${3:-}" "$1" "$2" > "$t/table.c"
   $cc -std=gnu11 -Wall -Wextra -Werror -I"$root/lib" -o "$t/oracle" "$root/tools/tz_libc_oracle.c" "$root/lib/tz/tz.c" "$t/table.c"
   rc=0
   "$t/oracle" "$zi" > "$t/oracle.out" 2>&1 || rc=$?
@@ -71,6 +71,14 @@ oracle '    { "Etc/UTC", "UTC0", 0 }, { "America/New_York", "EST5EDT,M3.2.0,M11.
 [ "$rc" = 1 ] || fail "New York without its history: status $rc, not 1"
 grep -q '^tz_libc_oracle: America/New_York at -*[0-9]* ([0-9-]*T[0-9:]*Z): lib/tz ' "$t/oracle.out" || fail "the refusal does not name the zone and an instant: $(head -3 "$t/oracle.out")"
 grep -q 'disagreements in 1 zones$' "$t/oracle.out" || fail "one zone disagrees: $(tail -1 "$t/oracle.out")"
+oracle '    { "Etc/UTC", "GMT0", 0 },' 1
+[ "$rc" = 1 ] && grep -q '^tz_libc_oracle: Etc/UTC at .*: lib/tz 0 0 GMT, libc 0 0 UTC$' "$t/oracle.out" || fail "an abbreviation alone that differs is not refused (status $rc)"
+# a history whose one type is UTC with the DST flag set, until 2101
+oracle '    { "Etc/UTC", "UTC0", &h },' 1 'static const int64_t at[] = { 4133980800LL };
+static const uint8_t ix[] = { 0 };
+static const tz_type ty[] = { { 0, 1, "UTC" } };
+static const tz_hist h = { 1, 1, at, ix, ty };' 
+[ "$rc" = 1 ] && grep -q '^tz_libc_oracle: Etc/UTC at .*: lib/tz 0 1 UTC, libc 0 0 UTC$' "$t/oracle.out" || fail "a DST flag alone that differs is not refused (status $rc)"
 oracle '    { "Nowhere/Atlantis", "UTC0", 0 },' 1
 [ "$rc" = 1 ] && grep -q 'Nowhere/Atlantis: cannot open' "$t/oracle.out" || fail "a zone with no file is not refused (status $rc)"
 echo "tz_zones_test: ok"
