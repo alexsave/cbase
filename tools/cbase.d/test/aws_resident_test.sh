@@ -90,25 +90,32 @@ nonzero "an option error"
 # ending by the signal proves little (a client that forwards nothing dies of TERM too): the child's end
 # is the check (the server has no child left).
 children() { pgrep -P "$RESIDENT_PID" 2> /dev/null | wc -l | tr -d ' '; }
+# held_signal SIG NUM [gap]: with gap, the call's child is held 2 s before it sets its handlers
+# (aws_resident.py child(), CBASE_TEST_RESIDENT_SIGNAL_GAP_S), so the signal lands in the gap after the
+# fork, where the child still has the dispositions the server had (a background job's INT ignored).
 held_signal() {
-  local sig="$1" num="$2" held st=0 n=0
+  local sig="$1" num="$2" gap="${3:-}" held st=0 n=0 what
+  what="$sig${gap:+ in the gap before the child sets its handlers}"
   curl -fsS -X POST "$AWS_ENDPOINT_URL/_fake/gather?n=2" > /dev/null
   # perl: a background job of this script has INT ignored, and an ignored signal stays ignored
-  perl -e '$SIG{INT} = "DEFAULT"; $SIG{TERM} = "DEFAULT"; exec @ARGV' "$RES_AWS" s3api get-object --bucket "$BUCKET" --key dir/one.txt "$t/sig.body" < /dev/null > "$t/sig.out" 2> "$t/sig.err" &
+  # shellcheck disable=SC2086,SC2016 # empty without gap: no variable at all; the $SIG are perl's
+  env ${gap:+CBASE_TEST_RESIDENT_SIGNAL_GAP_S=2} perl -e '$SIG{INT} = "DEFAULT"; $SIG{TERM} = "DEFAULT"; exec @ARGV' "$RES_AWS" s3api get-object --bucket "$BUCKET" --key dir/one.txt "$t/sig.body" < /dev/null > "$t/sig.out" 2> "$t/sig.err" &
   held=$!
   until [ "$(children)" = 1 ] || [ $n -ge 50 ]; do sleep 0.1; n=$((n + 1)); done
-  [ "$(children)" = 1 ] || fail "$sig: the held call has no child in the server (the test would prove nothing)"
+  [ "$(children)" = 1 ] || fail "$what: the held call has no child in the server (the test would prove nothing)"
   kill "-$sig" "$held"
   wait "$held" 2> /dev/null || st=$?
-  [ "$st" = $((128 + num)) ] || fail "$sig: the client ended with status $st, not $((128 + num))"
+  [ "$st" = $((128 + num)) ] || fail "$what: the client ended with status $st, not $((128 + num))"
   n=0
   until [ "$(children)" = 0 ] || [ $n -ge 30 ]; do sleep 0.1; n=$((n + 1)); done
-  [ "$(children)" = 0 ] || fail "$sig: the CLI's child is still running 3 s after its client got the signal (not forwarded)"
+  [ "$(children)" = 0 ] || fail "$what: the CLI's child is still running 3 s after its client got the signal (not forwarded)"
   "$REAL_AWS" s3api get-object --bucket "$BUCKET" --key dir/two.txt "$t/release.body" > /dev/null   # lets the fake go
   ok
 }
 held_signal TERM 15
 held_signal INT 2
+held_signal INT 2 gap
+held_signal TERM 15 gap
 
 # ---- calls are served at once ------------------------------------------------------------------
 # The race sections hold N clients at the fake's gather knob: each GetObject waits until N have been asked
