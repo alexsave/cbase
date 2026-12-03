@@ -56,8 +56,8 @@ static int check_params(const cb_mcp_param *ps, int n, int depth, const char *wh
 // One parameter (an items element when `item`), at `depth` (a tool's own are 1).
 static int check_param(const cb_mcp_param *p, bool item, int depth, const char *where, char *err, size_t cap) {
     const char *name = item ? "(items)" : p->name;
-    if (depth > CB_MCP_DEPTH_MAX) {
-        snprintf(err, cap, "%s: parameter %s nests deeper than %d", where, name, CB_MCP_DEPTH_MAX);
+    if (depth > CB_MCP_PARAM_DEPTH_MAX) {
+        snprintf(err, cap, "%s: parameter %s nests deeper than %d", where, name, CB_MCP_PARAM_DEPTH_MAX);
         return CB_E_INVALID;
     }
     if (!item && !param_name_ok(p->name)) {

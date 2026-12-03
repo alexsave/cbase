@@ -2271,6 +2271,8 @@ One mutant survived and is equivalent: `mcp_integral`'s scan for `.`, `e` and `E
 - core_json.c: `cb_mcp_bad_args` keeps a message that is not UTF-8 (the check dropped) -> `what_the_function_answers` body_is (-32603 "internal error" for the message "bad \xff byte") and the logged "its result could not be written".
 - mcp.c: boot takes `enum_values` beside STRING | INTEGER (the check dropped) -> `boot_refuses_a_malformed_table` check_param(STRING | INTEGER with enum_values) == CB_E_INVALID.
 - mcp.c: boot refuses `enum_values` beside STRING | NULL (the mask allows STRING alone) -> `boot_refuses_a_malformed_table` check_param(STRING | NULL with enum_values) == CB_OK.
+- mcp.c: boot's parameter nesting limit back to CB_MCP_DEPTH_MAX (16) -> `boot_refuses_a_malformed_table` check_tools(deep, 1) == CB_E_INVALID (one level past CB_MCP_PARAM_DEPTH_MAX) and err_has("nests deeper than 13").
+- mcp.h: CB_MCP_PARAM_DEPTH_MAX as CB_MCP_DEPTH_MAX - 2 (a table one level too deep taken) -> `the_deepest_table_can_be_called` g_a.status == 200 (a call with every level filled is -32700 from the edge) and `boot_refuses_a_malformed_table` CB_MCP_PARAM_DEPTH_MAX == 13.
 
 ## Floating-point parsing (2026-12-03: num_parse_f64 and num_format_f64, lib/num_parse.h)
 

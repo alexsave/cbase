@@ -1054,6 +1054,36 @@ static bool err_has(const char *s) {
     return ok;
 }
 
+// n object parameters named "c", each the one member of the one before; the last holds nothing.
+static void chain_of(cb_mcp_param *chain, int n) {
+    for (int i = 0; i < n; i++)
+        chain[i] = (cb_mcp_param){ .name = "c", .kinds = CB_MCP_OBJECT, .props = i < n - 1 ? &chain[i + 1] : NULL, .n_props = i < n - 1 ? 1 : 0 };
+}
+
+// A parameter at depth d sits at body depth d + 3 (the top object, params, arguments), so the deepest
+// table boot takes has to be callable with every level filled: not a -32700 from the edge's own limit.
+static void the_deepest_table_can_be_called(void) {
+    static cb_mcp_param chain[CB_MCP_PARAM_DEPTH_MAX];
+    chain_of(chain, CB_MCP_PARAM_DEPTH_MAX);
+    static cb_mcp_tool deep[1];
+    deep[0] = (cb_mcp_tool){ .name = "deep", .params = chain, .n_params = 1, .fn = t_other };
+    app_init();
+    g_app.mcp_tools = deep;
+    g_app.n_mcp_tools = 1;
+    boot("/mcp", "https://good.example");
+    sign_in();
+    char args[256] = "";
+    for (int i = 0; i < CB_MCP_PARAM_DEPTH_MAX; i++) strcat(args, "{\"c\":");
+    strcat(args, "{}");
+    for (int i = 0; i < CB_MCP_PARAM_DEPTH_MAX; i++) strcat(args, "}");
+    g_trace[0] = 0;
+    call("deep", args);
+    T_EQ_INT(g_a.status, 200);
+    T_CHECK(strstr(g_trace, "other,") != NULL);
+    T_CHECK(body_is("{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"other\"}],\"isError\":false}}"));
+    teardown();
+}
+
 static void boot_refuses_a_malformed_table(void) {
     T_EQ_INT(check_tools(g_tools, 2), CB_OK);
     T_EQ_INT(check_tools(NULL, 0), CB_OK);
@@ -1148,16 +1178,16 @@ static void boot_refuses_a_malformed_table(void) {
     static const cb_mcp_param TWICE[] = { { .name = "x", .kinds = CB_MCP_STRING }, { .name = "x", .kinds = CB_MCP_STRING } };
     T_EQ_INT(check_param((cb_mcp_param){ .name = "p", .kinds = CB_MCP_OBJECT, .props = TWICE, .n_props = 2 }), CB_E_INVALID);
     T_CHECK(err_has("tool t.p: parameter x is declared twice"));
-    // Nesting: 16 levels are taken, 17 are not.
-    static cb_mcp_param chain[17];
-    for (int i = 0; i < 17; i++) chain[i] = (cb_mcp_param){ .name = "c", .kinds = CB_MCP_OBJECT, .props = i < 16 ? &chain[i + 1] : NULL,
-                                                             .n_props = i < 16 ? 1 : 0 };
+    // Nesting: CB_MCP_PARAM_DEPTH_MAX (13) levels are taken, one more is not.
+    T_EQ_INT(CB_MCP_PARAM_DEPTH_MAX, 13);
+    static cb_mcp_param chain[CB_MCP_PARAM_DEPTH_MAX + 1];
+    chain_of(chain, CB_MCP_PARAM_DEPTH_MAX + 1);
     static cb_mcp_tool deep[1];
-    deep[0] = (cb_mcp_tool){ .name = "deep", .params = &chain[1], .n_params = 1, .fn = t_other };   // 16 levels
+    deep[0] = (cb_mcp_tool){ .name = "deep", .params = &chain[1], .n_params = 1, .fn = t_other };   // the deepest allowed
     T_EQ_INT(check_tools(deep, 1), CB_OK);
-    deep[0].params = &chain[0];   // 17
+    deep[0].params = &chain[0];   // one more
     T_EQ_INT(check_tools(deep, 1), CB_E_INVALID);
-    T_CHECK(err_has("nests deeper than 16"));
+    T_CHECK(err_has("nests deeper than 13"));
 }
 
 // cb_boot runs the check, before anything is opened; and CB_E_NULL has its name.
@@ -1205,6 +1235,7 @@ int main(void) {
     T_RUN(version_header_body_and_methods);
     T_RUN(the_body_cap_is_the_routes);
     T_RUN(the_route_follows_the_config);
+    T_RUN(the_deepest_table_can_be_called);
     T_RUN(boot_refuses_a_malformed_table);
     T_RUN(boot_runs_the_check);
     free(g_a.body);
