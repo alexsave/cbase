@@ -12,7 +12,9 @@
       WorkingDirectory=               WorkingDirectory (the data directory, the user's own, mode 0700)
       Restart=always                  KeepAlive true, ThrottleInterval 10 (seconds between starts)
       TimeoutStopSec=30               ExitTimeOut 30 (SIGTERM drains open games, then SIGKILL)
-      LimitNOFILE=                    NumberOfFiles 10240 (launchd's default soft limit is 256 descriptors)
+      LimitNOFILE=65536               HardResourceLimits NumberOfFiles 65536, the ceiling only: serve raises its own
+                                      soft limit to CBASE_MAX_CONNS+64 (ingress_process.c), so the setting decides
+                                      the fds it takes, and mac_app_test.sh holds the two numbers equal
       SSL_CERT_FILE=                  /etc/ssl/cert.pem, macOS's own bundle
     The filesystem and syscall hardening (ProtectSystem, PrivateTmp and the rest) has no launchd key: the user's own
     permissions are the wall, which is why the binary and this plist are root-owned and the data directory is 0700.
@@ -55,15 +57,10 @@
     <integer>30</integer>
     <key>ProcessType</key>
     <string>Interactive</string>
-    <key>SoftResourceLimits</key>
-    <dict>
-        <key>NumberOfFiles</key>
-        <integer>10240</integer>
-    </dict>
     <key>HardResourceLimits</key>
     <dict>
         <key>NumberOfFiles</key>
-        <integer>10240</integer>
+        <integer>65536</integer>
     </dict>
     <key>StandardOutPath</key>
     <string>/var/log/cbase-mac/__NAME__.log</string>

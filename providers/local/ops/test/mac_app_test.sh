@@ -136,6 +136,13 @@ check "the plist names the env file" "$(plist_val EnvironmentVariables.CBASE_ENV
 check "the plist works in the data directory" "$(plist_val WorkingDirectory)" "$DATA"
 check "the plist's umask is 077" "$(plist_val Umask)" "63"
 check "the plist starts at boot and restarts" "$(plist_val RunAtLoad) $(plist_val KeepAlive) $(plist_val ThrottleInterval)" "true true 10"
+# The fd ceiling is cbase.service's LimitNOFILE, room for serve's default CBASE_MAX_CONNS+64, and the soft limit is
+# serve's own to raise (ingress_process.c): a plist soft limit would only be a second number to keep in step.
+nofile="$(sed -n 's/^LimitNOFILE=//p' "$here/cbase.service")"
+conns="$(sed -n 's/.*num("CBASE_MAX_CONNS", \([0-9]*\),.*/\1/p' "$here/../../../core/src/config.c")"
+check "the plist's fd ceiling is cbase.service's LimitNOFILE" "$(plist_val HardResourceLimits.NumberOfFiles)" "$nofile"
+check "the fd ceiling leaves room for the default CBASE_MAX_CONNS+64" "$([ -n "$conns" ] && [ "$nofile" -ge $((conns + 64)) ] && echo yes)" "yes"
+check "the plist leaves the soft fd limit to serve" "$(plist_val SoftResourceLimits.NumberOfFiles || echo none)" "none"
 check "the plist logs to the app's log" "$(plist_val StandardOutPath) $(plist_val StandardErrorPath)" "$LOG $LOG"
 check "the log exists, 0600, the serving user's" "$(mode $LOG) $(owner $LOG)" "600 $me:$grp"
 check "the watchdog caps the log" "$(grep -cxF $LOG "$root/etc/cbase-mac/capped-logs")" "1"

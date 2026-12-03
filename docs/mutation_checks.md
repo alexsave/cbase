@@ -2483,3 +2483,11 @@ core/test/unit_https.c times_out_on_a_pooled_connection: the /short answer now c
 - core/src/net/https.c exchange(): the read loop's `bound(c, deadline)` removed (the read after a partial answer keeps the request's whole timeout, about 2300 ms) -> red at unit_https.c:402 `took >= 1250 && took < 2000`.
 - Both `bound` calls in exchange() removed (the pooled connection keeps its 5000 ms timeout) -> red at unit_https.c:393 and :402.
 - The `bound` before the write alone removed -> green: the read loop's call sets the same timeout before the first read (an equivalent mutant).
+
+## The Mac app's fd ceiling is cbase.service's, the soft limit serve's own (2026-12-03: mac-app-fd-limit)
+
+providers/local/ops/mac_app.plist HardResourceLimits; the tests are in providers/local/ops/test/mac_app_test.sh.
+- The repro first: `cbase serve` under soft=hard=10240 (the old plist) logs `fd limit 10240 is below CBASE_MAX_CONNS+64`; under soft 256 and hard 65536 (the new plist) it logs nothing, because serve raises its own soft limit.
+- The plist hard limit back at 10240 -> red at `the plist's fd ceiling is cbase.service's LimitNOFILE`.
+- SoftResourceLimits 10240 put back -> red at `the plist leaves the soft fd limit to serve`.
+- cbase.service LimitNOFILE=10240 -> red at `the fd ceiling leaves room for the default CBASE_MAX_CONNS+64` (and the equality check).
