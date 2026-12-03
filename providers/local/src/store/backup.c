@@ -13,6 +13,7 @@
 #include "num_parse.h"
 
 #include <fcntl.h>
+#include <limits.h>
 #include <sqlite3.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -440,6 +441,10 @@ static bool run_hook(cb_backup *b, int64_t now, const char *dkey) {
 static bool ping_parse(const char *url, char *host, size_t hcap, int *port, char *path, size_t pcap, char *query, size_t qcap) {
     static const char HTTPS[] = "https://";
     if (strncmp(url, HTTPS, sizeof HTTPS - 1) != 0) return false;
+    // The URL is written into a request line: a blank or a control byte (CR, LF) would split or forge it, and a
+    // '#' starts a fragment no server is sent.
+    for (const unsigned char *c = (const unsigned char *)url; *c; c++)
+        if (*c <= ' ' || *c == 0x7f || *c == '#') return false;
     const char *h = url + sizeof HTTPS - 1;
     const char *end = h + strcspn(h, "/?");
     const char *colon = memchr(h, ':', (size_t)(end - h));
@@ -691,6 +696,26 @@ static int env_int(const char *name, int dflt, int lo, int hi, int *out) {
     return CB_OK;
 }
 
+// Whether `key` under `dir` is the database file: the same directory after symlinks and the same name, or the
+// same file (a hard link) when both exist.
+static bool key_is_database(const char *dir, const char *key, const char *db_path) {
+    char kp[1300];
+    if (!db_path || !*db_path || cb_blob_dir_key_path(dir, key, kp, sizeof kp) != CB_OK) return false;
+    struct stat a, c;
+    if (stat(kp, &a) == 0 && stat(db_path, &c) == 0 && a.st_dev == c.st_dev && a.st_ino == c.st_ino) return true;
+    char kd[1300], dd[1300], kr[PATH_MAX], dr[PATH_MAX];
+    snprintf(kd, sizeof kd, "%s", kp);
+    snprintf(dd, sizeof dd, "%s", db_path);
+    char *ks = strrchr(kd, '/'), *ds = strrchr(dd, '/');
+    const char *kbase = ks ? ks + 1 : kd, *dbase = ds ? ds + 1 : dd;
+    if (ks) *ks = 0;
+    else snprintf(kd, sizeof kd, ".");
+    if (ds) *ds = 0;
+    else snprintf(dd, sizeof dd, ".");
+    if (!realpath(kd, kr) || !realpath(dd, dr)) return false;
+    return strcmp(kr, dr) == 0 && strcmp(kbase, dbase) == 0;
+}
+
 // CB_OK with *pl filled, CB_E_NOT_FOUND when no place is configured, CB_E_INVALID (logged) for a setting
 // that is refused, or the open's CB_E_*. The blob is the caller's to close.
 static int env_place(place *pl, const db_where *db) {
@@ -701,13 +726,19 @@ static int env_place(place *pl, const db_where *db) {
         return CB_E_INVALID;
     }
     if (!bucket && !dir) return CB_E_NOT_FOUND;
+    // A key is relative and every segment of it names something (the directory place's rule, for a bucket too:
+    // an object named "../x" or "a//b" is never what was meant). It must also fit, with what is added to it.
     const char *k = env_str("CBASE_BACKUP_KEY");
+    char shape[sizeof pl->key + 16];
+    if (k && (strlen(k) >= sizeof pl->key || cb_blob_dir_key_path("", k, shape, sizeof shape) != CB_OK)) {
+        CB_ERROR(MOD, "CBASE_BACKUP_KEY=%s is not a relative key of at most %zu characters without empty, . or .. segments", k,
+                 sizeof pl->key - 1);
+        return CB_E_INVALID;
+    }
     snprintf(pl->key, sizeof pl->key, "%s", k ? k : "cbase/latest.sqlite");
-    int64_t secs = 60;
-    const char *iv = env_str("CBASE_BACKUP_INTERVAL_S");
-    if (iv && !num_parse_i64(iv, strlen(iv), 1, 86400, &secs)) secs = 60;
-    pl->interval_ms = secs * 1000;
-    int keep, hook_s;
+    int secs, keep, hook_s;
+    if (env_int("CBASE_BACKUP_INTERVAL_S", 60, 1, 86400, &secs) != CB_OK) return CB_E_INVALID;
+    pl->interval_ms = (int64_t)secs * 1000;
     if (env_int("CBASE_BACKUP_KEEP_DAYS", 14, 1, 3650, &keep) != CB_OK) return CB_E_INVALID;
     if (env_int("CBASE_BACKUP_HOOK_TIMEOUT_S", 600, 1, 86400, &hook_s) != CB_OK) return CB_E_INVALID;
     const char *hook = env_str("CBASE_BACKUP_HOOK"), *ping = env_str("CBASE_BACKUP_PING_URL");
@@ -735,6 +766,10 @@ static int env_place(place *pl, const db_where *db) {
             return CB_E_INVALID;
         }
         snprintf(pl->dir, sizeof pl->dir, "%s", dir);
+        if (key_is_database(dir, pl->key, db->path)) {
+            CB_ERROR(MOD, "CBASE_BACKUP_KEY=%s under %s is the database file itself: a backup would be written over it; name another key", pl->key, dir);
+            return CB_E_INVALID;
+        }
         return cb_blob_dir_open(dir, db->path, &pl->blob);
     }
     const char *region = env_str("CBASE_BACKUP_REGION");
