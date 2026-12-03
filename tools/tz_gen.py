@@ -10,7 +10,8 @@ Writes three files and stops, naming the zone, on anything lib/tz cannot represe
                              trailing transitions the rule reproduces trimmed and identical histories shared.
   lib/tz/test/transitions.tsv  the test oracle, from Python's zoneinfo (not from the C): for each distinct
                              rule, one zone using it and every transition from 2026 to 2050; and for each
-                             distinct zone file, every change of offset, DST or abbreviation from 1800 to 2100.
+                             distinct zone file, every change of offset, DST or abbreviation from 1800 to 2100,
+                             and local-time cases at its transitions (local_cases: zoneinfo's fold=0 answer).
 
 Nothing is written until every check has passed: the outputs go to build/tz_gen/ first and are moved
 into place last. The checks, beyond the two refusals below: each zone's rule in tzhist.c equals its
@@ -403,6 +404,60 @@ def zi_history(name, file_times):
     return first, out
 
 
+LOCAL_STRIDE = 3   # the local-time oracle keeps one ordinary transition in this many (see local_cases)
+
+
+def zi_offset(zi, t):
+    return int(datetime.fromtimestamp(t, zi).utcoffset().total_seconds())
+
+
+def zi_local(zi, L):
+    """(code, utc_s) of the local second L (a whole minute) by zoneinfo's fold=0 answer, which is RFC 5545's rule:
+    a time in a gap is read in the offset before it (so it moves forward by the gap), a time that happens
+    twice is the first instant. code: 0 happens once, 1 gap, 2 twice."""
+    naive = datetime(1970, 1, 1) + timedelta(seconds=L)
+    off0 = int(naive.replace(tzinfo=zi, fold=0).utcoffset().total_seconds())
+    off1 = int(naive.replace(tzinfo=zi, fold=1).utcoffset().total_seconds())
+    utc = L - off0
+    if zi_offset(zi, utc) + utc != L:
+        return 1, utc
+    return (2 if off1 != off0 else 0), utc
+
+
+def local_cases(name, file_times, rule, stride):
+    """The local-time cases of one zone file: [(L, code, utc_s)], L a whole minute (tz_utc_ms takes minutes).
+
+    At each transition in [HIST_FROM, HIST_TO) (the file's, and the footer rule's after the file's last), t with
+    the offset b before and a after: the local second before it (t - 1 + b) and the one after it (t + a + 1), and
+    in a gap (a > b, local t + b .. t + a) or an overlap (a < b, local t + a .. t + b) its start, middle and last
+    second. Each is floored to its minute. The sample keeps the file under about 2 MB, and is deterministic:
+    every `stride`-th transition of a zone, counting from its first, and every transition whose change of
+    offset is not nothing or exactly one hour in either direction (the odd ones: half hours, local mean time,
+    double summer time). With stride 1 all are kept. A case is (L, code, offset): the UTC second is L - offset."""
+    zi = zoneinfo.ZoneInfo(name)
+    lo = int(datetime(HIST_FROM, 1, 1, tzinfo=timezone.utc).timestamp())
+    hi = int(datetime(HIST_TO, 1, 1, tzinfo=timezone.utc).timestamp())
+    trs = {t for t in file_times if lo < t < hi}
+    if rule.dst:
+        last = file_times[-1] if file_times else lo
+        for y in range(max(year_of(last), HIST_FROM), HIST_TO):
+            trs |= {x for x in rule.transitions(y) if last < x < hi}
+    out = []
+    for i, t in enumerate(sorted(trs)):
+        b, a = zi_offset(zi, t - 1), zi_offset(zi, t)
+        if i % stride and a - b in (0, 3600, -3600):
+            continue
+        ls = {t - 1 + b, t + a + 1}
+        if a != b:
+            lo_l, hi_l = (t + b, t + a) if a > b else (t + a, t + b)
+            ls |= {lo_l, (lo_l + hi_l) // 2, hi_l - 1}
+        for L in sorted(ls):
+            L -= L % 60
+            code, utc = zi_local(zi, L)
+            out.append((L, code, L - utc))
+    return sorted(set(out))
+
+
 # ---- main -----------------------------------------------------------------------------------------
 
 def version(d):
@@ -563,6 +618,14 @@ def main():
                 prev = t
         for n, zone in sorted(aliases):
             f.write("A\t%s\t%s\n" % (n, zone))
+        f.write("# tzdata %s, zoneinfo's local times of every distinct zone file (RFC 5545's rule, fold=0): U zone; L local_s code offset_s, "
+                "a local time (a whole minute, seconds since 1970-01-01 00:00 local) at a transition of %d..%d, its code (0 once, "
+                "1 gap, 2 twice) and the offset its answer is read in: UTC = local - offset (tools/tz_gen.py local_cases, every %d-th ordinary transition)\n"
+                % (ver, HIST_FROM, HIST_TO - 1, LOCAL_STRIDE))
+        for g in groups:
+            f.write("U\t%s\n" % g[0])
+            for L, code, off in local_cases(g[0], every[g[0]][2], Rule(every[g[0]][0]), LOCAL_STRIDE):
+                f.write("L\t%d\t%d\t%d\n" % (L, code, off))
 
     for src, dst in ((w_tzdb, a.tzdb), (w_hist, a.hist), (w_oracle, a.oracle)):
         os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
