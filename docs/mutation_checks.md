@@ -2469,3 +2469,64 @@ The test reaches the real caddy only through a wrapper that passes on `validate`
 - mac_app.sh: remove unloads whether loaded or not -> `a second remove calls no launchctl verb that acts`.
 - mac_app.sh: ensure_dir makes a directory that exists -> `a second install succeeds`, `install over an edited env file succeeds`, `the env file's mode is put back to 0600`, `the prefix /a/b-c_d.e~f is taken`, `install validates with the real caddy`.
 - mac_app.sh: install refuses an env file with no secret -> `install over an edited env file succeeds`.
+
+## Passkeys on the OAuth login page (2026-12-03: oauth-passkeys)
+
+Each mutant was applied alone, the covering test rebuilt and run, the named assertion seen red, the source restored and the test seen green again.
+The CBOR reader's test is lib/cbor/cbor_test.c (its test name "cbor: refusals, one of each kind"); the verifier's core/test/unit_webauthn.c; the endpoint's core/test/unit_oauth_passkey.c; the SQL store's providers/local/test/unit_schema13.c.
+
+- lib/cbor/cbor.c: the shortest-form check dropped -> `cbor: refusals, one of each kind` rc_ == (CBOR_E_NOT_SHORTEST) (got 0).
+- lib/cbor/cbor.c: the duplicate map key check dropped -> `cbor: refusals, one of each kind` rc_ == (CBOR_E_DUPLICATE) (got 0).
+- lib/cbor/cbor.c: tags read as containers (the major type 6 refusal dropped) -> `cbor: refusals, one of each kind` rc_ == (CBOR_E_TAG) (got 0).
+- lib/cbor/cbor.c: the float refusal dropped -> `cbor: refusals, one of each kind` rc_ == (CBOR_E_FLOAT) (got CBOR_E_SIMPLE).
+- lib/cbor/cbor.c: the indefinite-length refusal dropped -> `cbor: refusals, one of each kind` rc_ == (CBOR_E_INDEFINITE) (got CBOR_E_RESERVED).
+- lib/cbor/cbor.c: the depth limit `>=` made `>` -> `cbor: refusals, one of each kind` parse_all(deep, CBOR_DEPTH_MAX + 2) == CBOR_E_DEPTH.
+- lib/cbor/cbor.c: text's UTF-8 check dropped -> `cbor: refusals, one of each kind` rc_ == (CBOR_E_UTF8) (got 0).
+- lib/cbor/cbor.c: a byte string's length allowed one byte past the end -> `cbor: refusals, one of each kind` rc_ == (CBOR_E_TRUNCATED) for "3 bytes promised, 2 there".
+- lib/cbor/cbor.c: the element limit off by one -> `cbor: refusals, one of each kind` parse_all(wide, sizeof wide) == CBOR_E_LIMIT.
+- lib/cbor/cbor.c: the item limit doubled -> `cbor: refusals, one of each kind` parse_all(many, at) == CBOR_E_LIMIT.
+- lib/cbor/cbor.c: the duplicate map key check dropped -> fz_cbor's invariant `!(k2.len == a.len && memcmp(k2.head, a.head, a.len) == 0)` aborts on core/fuzz/corpus/cbor/seed-duplicate-key (build/asan/fuzz/cbor).
+- core/src/auth/webauthn.c: the origin check dropped -> `client_data_refusals` client_check("webauthn.get", cdj) == CB_WA_E_ORIGIN.
+- core/src/auth/webauthn.c: the type check dropped -> `client_data_refusals` client_check("webauthn.create", cdj) == CB_WA_E_TYPE.
+- core/src/auth/webauthn.c: crossOrigin true taken -> `client_data_refusals` client_check("webauthn.get", cdj) == CB_WA_E_CROSS_ORIGIN.
+- core/src/auth/webauthn.c: a topOrigin taken -> `client_data_refusals` client_check("webauthn.get", cdj) == CB_WA_E_TOP_ORIGIN.
+- core/src/auth/webauthn.c: the challenge's canonical re-encoding compare dropped -> `client_data_refusals` client_check("webauthn.get", cdj) == CB_WA_E_CHALLENGE (the padded challenge).
+- core/src/auth/webauthn.c: the RP ID hash check dropped -> `registration_refusals` reg(&r, &row) == CB_WA_E_RP_ID.
+- core/src/auth/webauthn.c: the UP check dropped -> `registration_refusals` reg(&r, &row) == CB_WA_E_UP.
+- core/src/auth/webauthn.c: the UV check dropped -> `registration_refusals` reg(&r, &row) == CB_WA_E_UV.
+- core/src/auth/webauthn.c: BS without BE taken -> `registration_refusals` reg(&r, &row) == CB_WA_E_BACKUP.
+- core/src/auth/webauthn.c: BE no longer held to the credential's -> `assertion_refusals` check(&x, &n) == CB_WA_E_BACKUP.
+- core/src/auth/webauthn.c: every COSE algorithm taken (the ES256/EdDSA test dropped) -> `registration_refusals` reg(&rs, &row) == CB_WA_E_ALG (the RS256 key).
+- core/src/auth/webauthn.c: a key whose import failed answered as a key -> `registration_refusals` reg(&rs, &row) == CB_WA_E_KEY (y changed: no point of P-256).
+- core/src/auth/webauthn.c: the signature verify answered true -> `assertion_refusals` check(&x, &n) == CB_WA_E_SIGNATURE.
+- core/src/auth/webauthn.c: the record's algorithm not held to its key's (the key's own used) -> `assertion_refusals` check(&x, &n) == CB_WA_E_SIGNATURE (an ES256 key recorded as -8).
+- core/src/auth/webauthn.c: the counter's `<=` made `<` -> `assertion_refusals` check(&x, &n) == CB_WA_E_SIGN_COUNT (an equal counter).
+- core/src/auth/webauthn.c: the both-zero exemption dropped -> `assertion_passes` check(&x, &n) == CB_WA_OK (a counter not in use).
+- core/src/auth/webauthn.c: bytes after the flags' parts taken -> `auth_data_reader` cb_wa_auth_data_parse(more, n + 1, &d) == CB_WA_E_AUTH_DATA, and fz_webauthn's invariant `at == n` aborts on core/fuzz/corpus/webauthn/seed-trailing-byte.
+- core/src/auth/webauthn.c: a credential id of 0 bytes taken -> `auth_data_reader` cb_wa_auth_data_parse(ad, n, &d) == CB_WA_E_CRED_ID.
+- core/src/auth/webauthn.c: an attestation object of other than three members taken -> `registration_refusals` reg(&rs, &row) == CB_WA_E_ATT_OBJ (a fourth member).
+- core/src/auth/webauthn.c: no attested credential data answered as a key refusal -> `registration_refusals` reg(&r, &row) == CB_WA_E_NO_CREDENTIAL.
+- core/src/core_json.c: the client data's duplicate member check dropped -> `client_data_refusals` client_check("webauthn.get", cdj) == CB_WA_E_CLIENT_DATA (origin twice).
+- core/src/core_json.c: a crossOrigin that is not a boolean taken -> `client_data_refusals` client_check("webauthn.get", cdj) == CB_WA_E_CLIENT_DATA ("crossOrigin":"no").
+- oauth_authorize.c: the challenge's binding to the authorization request not checked -> `sign_in_refusals` sign_in(&fl, &c, handle, &cross) == 401.
+- oauth_authorize.c: the challenge's kind not checked -> `add_refusals` sign_in(&fl, &c, bob_handle, &kind) == 401 (a register challenge used to sign in).
+- oauth_authorize.c: a register challenge not held to its account -> `add_refusals` add_passkey(&fl, &c, &stolen) == 400.
+- oauth_authorize.c: the userHandle not compared with the credential's account -> `sign_in_refusals` sign_in(&fl, &c, handle, &other) == 401.
+- oauth_authorize.c: the counter not stored after a sign-in (passkey_use skipped) -> `add_then_sign_in_with_the_passkey` (int)row.sign_count == (int)c.count.
+- oauth_authorize.c: step=passkey taken while passkeys are off -> `off_has_no_script_and_no_steps` post("/authorize", f_str(&f)) == 400.
+- oauth_authorize.c: the login page offers a passkey while they are off -> `off_endpoint_pages_are_as_before` b.len == g_a.len && memcmp(b.p, g_a.body, b.len) == 0.
+- oauth_authorize.c: a 429 login page issues a ceremony -> `passkey_attempts_are_limited` body_has("Too many attempts") && !body_has("data-passkey").
+- oauth_authorize.c: the consent page offers a passkey to an account that has one -> `add_then_sign_in_with_the_passkey` body_has("<h1>Allow access?</h1>") && !body_has("data-passkey") && !body_has("<script").
+- oauth_authorize.c: step=passkey's login form token not checked -> `sign_in_refusals` sign_in(&fl, &c, handle, &wrong_csrf) == 403.
+- oauth_http.c: the start refusal on a store without passkeys dropped -> `a_store_without_passkeys_refuses_to_start` cb_oauth_routes(&g_ctx) == CB_E_STATE.
+- oauth_http.c: GET /oauth/passkey.js registered while passkeys are off -> `off_has_no_script_and_no_steps` send_rq(GET /oauth/passkey.js) == 404.
+- oauth_pages.c: the passkey form written without `hidden` -> `on_the_pages_offer_a_passkey` body_has(" hidden>\n").
+- oauth_pages.c: a page with the script sent with the CSP that allows none -> `on_the_pages_offer_a_passkey` has_header("Content-Security-Policy", CSP_PASSKEY).
+- oauth.c: the RP ID keeps the issuer's port -> `relying_party_of_the_issuer` rp == CASES[i].rp_id.
+- oauth.c: the origin taken as the issuer spells it (not canonical) -> `relying_party_of_the_issuer` origin == CASES[i].origin.
+- config.c: CBASE_OAUTH_PASSKEYS never read as 1 -> `oauth_passkeys_setting` c.oauth_passkeys.
+- store_sqlite.c: passkey_use without its compare (any counter matches) -> `passkeys_register_once_count_and_move_by_cas` passkey_use(..., 3, 10, ...) == CB_E_CONFLICT.
+- store_sqlite.c: user_delete leaves the account's passkeys -> `passkeys_register_once_count_and_move_by_cas` passkey_get(p.cred_id, ...) == CB_E_NOT_FOUND.
+- store_sqlite.c: the challenge sweep removes nothing -> `challenges_are_taken_once_and_expire` scalar("SELECT count(*) FROM passkey_challenges") == 2.
+- store_sqlite.c: a taken challenge not removed -> `challenges_are_taken_once_and_expire` passkey_challenge_take(...) == CB_E_NOT_FOUND (the second take).
+- store_sqlite.c: a challenge past its time answered -> `challenges_are_taken_once_and_expire` passkey_challenge_take(c.challenge_hash, 5000, &out) == CB_E_NOT_FOUND.
