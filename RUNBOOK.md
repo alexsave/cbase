@@ -53,10 +53,12 @@ Exactly one place is named; both settings together refuse the start.
 | --- | --- | --- | --- |
 | `CBASE_BACKUP_BUCKET` | | a bucket name | The place is an S3 bucket (`CBASE_BACKUP_REGION`, default `us-east-1`). |
 | `CBASE_BACKUP_DIR` | | an absolute or relative path | The place is this directory. It exists, is owned by the user serve runs as, is not writable by group or others, and is not the database's own directory; otherwise the start is refused and the log says what to run (`mkdir -m 700 DIR`, `chown`, `chmod go-w DIR`). |
+| `CBASE_BACKUP_KEY` | `cbase/latest.sqlite` | a relative key of at most 255 characters, every segment a name (not empty, `.` or `..`) | The object the database is kept under. In a directory place it is not the database file itself (the start is refused: a backup would be written over it). |
+| `CBASE_BACKUP_INTERVAL_S` | 60 | 1 to 86400 | Seconds between backups. |
 | `CBASE_BACKUP_KEEP_DAYS` | 14 | 1 to 3650 | How many UTC days of daily copies are kept. |
 | `CBASE_BACKUP_HOOK` | | the absolute path of an executable | Run after each daily copy (below). |
 | `CBASE_BACKUP_HOOK_TIMEOUT_S` | 600 | 1 to 86400 | How long the hook may run before it is killed. |
-| `CBASE_BACKUP_PING_URL` | | an `https://host[:port]/path` URL | The dead-man check-in (below). |
+| `CBASE_BACKUP_PING_URL` | | an `https://host[:port]/path` URL with no blank, control character or `#` in it | The dead-man check-in (below). |
 
 A bad value in any of these refuses the start with a sentence naming the setting.
 

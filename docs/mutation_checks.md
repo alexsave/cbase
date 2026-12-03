@@ -2508,3 +2508,18 @@ The test rig runs a loop and a spawner on their own thread, as serve does.
 - backup.c: the day of a failed hook not kept -> `a_failing_hook_pings_fail_and_not_success` `g_nreq == 2`.
 - blob_dir.c: errno read after the log line instead of saved before it -> `a_directory_that_is_not_safe_is_refused` `rc_closed == CB_E_NOT_FOUND` (stderr closed, so the log's write leaves EBADF).
 - Not mutated, because no assertion can see it: the fsync of each parent directory after a mkdir in make_parents (blob_dir.c), like the other fsyncs of the section.
+- backup.c: an interval out of range falls back to 60 -> `the_interval_and_the_key_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: interval lower bound 0 -> `the_interval_and_the_key_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: interval upper bound 86401 -> `the_interval_and_the_key_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: a key as long as the buffer allowed -> `the_interval_and_the_key_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID` (256 characters).
+- backup.c: the key's shape not checked (a bucket place with "../x") -> `the_interval_and_the_key_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: the key that is the database not refused -> `the_interval_and_the_key_are_refused_when_they_do_not_hold` `prepare(dbp) == CB_E_INVALID`.
+- backup.c: the same file (hard link) not compared -> `the_interval_and_the_key_are_refused_when_they_do_not_hold` `prepare(dbcopy) == CB_E_INVALID`.
+- backup.c: only the file name compared, not the directory -> `the_interval_and_the_key_are_refused_when_they_do_not_hold` `prepare(elsewhere) == CB_OK`.
+- backup.c: only the directory compared, not the file name -> `the_interval_and_the_key_are_refused_when_they_do_not_hold` `prepare(dbsym) == CB_OK`.
+- backup.c: the directories not resolved (symlinks) -> `the_interval_and_the_key_are_refused_when_they_do_not_hold` `prepare(dbsym) == CB_E_INVALID`.
+- backup.c: a blank allowed in the check-in URL -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: DEL (0x7f) allowed in the check-in URL -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: '#' allowed in the check-in URL -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: control bytes below 0x1f allowed in the check-in URL -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
+- backup.c: only CR, LF, blank, DEL and '#' refused -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID` (tab, 0x01, 0x1f).
