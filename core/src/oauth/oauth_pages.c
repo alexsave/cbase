@@ -75,6 +75,13 @@ static void hidden(cb_buf *b, const char *name, const char *value) {
     cb_buf_puts(b, "\">\n");
 }
 
+// <form method="post" action="<the authorization endpoint's URL>">: one place for both pages.
+static void form_open(cb_buf *b, const cb_page_view *v) {
+    cb_buf_puts(b, "<form method=\"post\" action=\"");
+    cb_page_escape(b, v->authorize_url);
+    cb_buf_puts(b, "\">\n");
+}
+
 // The authorization request's fields, as the form carries them back (response_type and the method are the only
 // values this server takes, written here so the endpoint reads a POST with the code it reads a GET with).
 static void request_fields(cb_buf *b, const cb_page_view *v) {
@@ -106,7 +113,7 @@ void cb_page_login(cb_buf *out, const cb_page_view *v) {
         cb_page_escape(out, v->error);
         cb_buf_puts(out, "</p>\n");
     }
-    cb_buf_puts(out, "<form method=\"post\" action=\"/authorize\">\n");
+    form_open(out, v);
     request_fields(out, v);
     cb_buf_puts(out,
                 "<label for=\"username\">Username</label>\n"
@@ -173,7 +180,7 @@ void cb_page_consent(cb_buf *out, const cb_page_view *v) {
                          "Continue only if you started it yourself.</p>\n");
     cb_buf_puts(out, "<p class=\"muted\">It will be able to:</p>\n");
     permission_list(out, v->scope);
-    cb_buf_puts(out, "<form method=\"post\" action=\"/authorize\">\n");
+    form_open(out, v);
     request_fields(out, v);
     hidden(out, "step", "consent");
     hidden(out, "user", v->user_id);

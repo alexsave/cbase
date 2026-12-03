@@ -49,6 +49,7 @@ typedef struct {
     char                scope[256];      // the scope asked with the defaults applied: what the forms carry
     char                resource[256];   // the resource, canonical
     char                issuer[600];
+    char                authorize_url[640];   // the forms' action (oauth.h cb_oauth_endpoint_url)
     bool                echo_state;      // state was sent and is printable ASCII: it goes back in a redirect
 } azq;
 
@@ -127,8 +128,9 @@ static az_result validate(cb_ctx *ctx, azq *a, az_fail *f) {
     memset(f, 0, sizeof *f);
     const cb_oauth_params *p = &a->p;
     if (!ctx->store || !ctx->cfg || !ctx->auth) { f->rc = CB_E_STATE; return AZ_SERVER; }
-    if (!cb_oauth_issuer(ctx, a->issuer, sizeof a->issuer)) {
-        CB_ERROR("oauth", "authorize: CBASE_PUBLIC_URL is empty");
+    if (!cb_oauth_issuer(ctx, a->issuer, sizeof a->issuer) ||
+        !cb_oauth_endpoint_url(ctx, CB_OAUTH_EP_AUTHORIZE, a->authorize_url, sizeof a->authorize_url)) {
+        CB_ERROR("oauth", "authorize: CBASE_PUBLIC_URL is empty or too long");
         f->rc = CB_E_STATE;
         return AZ_SERVER;
     }
@@ -260,6 +262,7 @@ static void fill_view(const azq *a, const char *csrf, cb_page_view *v) {
     v->resource = a->resource;
     v->scope = a->scope;
     v->state = a->p.state;
+    v->authorize_url = a->authorize_url;
     v->csrf = csrf;
     v->client_name = a->client.name;
 }
