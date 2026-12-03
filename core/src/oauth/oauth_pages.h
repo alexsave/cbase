@@ -6,7 +6,8 @@
 // fixed text in oauth_pages.c. A page holds no script, no external resource and no image: one inline <style>,
 // which the Content-Security-Policy below allows and nothing else.
 //
-// The forms post to /authorize. The login page's two buttons carry the step (name=step, "login" first so the
+// The forms post to the authorization endpoint's absolute URL (cb_page_view authorize_url, the issuer and /authorize,
+// oauth.h cb_oauth_endpoint_url), so they stay inside the issuer's path when the app is served behind a prefix. The login page's two buttons carry the step (name=step, "login" first so the
 // Enter key signs in; "signup" second, only when offered); the consent page carries step=consent as a hidden
 // field and its two buttons carry the decision. Every hidden field is untrusted when it comes back (the
 // endpoint validates all of it again), and the csrf field is a signed token (oauth.h cb_oauth_form_token).
@@ -28,6 +29,7 @@ void cb_page_escape(cb_buf *b, const char *s);
 typedef struct {
     // The authorization request as validated, each a hidden field of the forms.
     const char *client_id, *redirect_uri, *code_challenge, *resource, *scope, *state;
+    const char *authorize_url;   // the forms' action: the authorization endpoint's absolute URL
     const char *csrf;            // the signed token of the page's kind
     const char *client_name;     // "" or NULL: the page says "An application"
     const char *redirect_host;   // the consent page's: where the browser is sent back to

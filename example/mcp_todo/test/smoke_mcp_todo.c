@@ -1356,7 +1356,7 @@ static void the_trip_behind_a_prefix(void) {
     for (int i = 0; i < 4 && i < atomic_load(&g_px.refused); i++) fprintf(stderr, "(17) refused by the proxy: %s\n", g_px.refused_path[i]);
     A(17, atomic_load(&g_px.refused) == 0);
     A(17, atomic_load(&g_px.unchanged) == 2);
-    A(17, atomic_load(&g_px.stripped) >= 12);
+    A(17, atomic_load(&g_px.stripped) == 11);
 
     server_stop();
     px_stop();
