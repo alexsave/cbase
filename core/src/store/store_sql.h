@@ -40,7 +40,9 @@ int cb_sql_write(cb_store *s, cb_sql_fn fn, void *ud);
 // first use, reset and unbound. NULL after logging why.
 struct sqlite3_stmt *cb_sql_stmt(cb_sql *x, int id);
 // Steps st to its end and resets it: CB_OK, or the store's code for SQLite's
-// answer (a unique or primary key: CB_E_CONFLICT; else logged, CB_E_DB).
+// answer (a unique or primary key: CB_E_CONFLICT; a foreign key, which the store always enforces,
+// a write naming a missing parent or removing a parent a child still needs: CB_E_CONFLICT too,
+// with a log line that names foreign keys; else logged, CB_E_DB).
 // NULL st (a failed prepare) is CB_E_DB.
 int cb_sql_run(cb_sql *x, struct sqlite3_stmt *st, const char *what);
 // SQLite's answer `rc` to `what` as a store code (as cb_sql_run maps it).

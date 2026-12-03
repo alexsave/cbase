@@ -359,7 +359,10 @@ typedef struct cb_store_app {
     // ON THE SQL STORE (store_sql.h): the product's rows table there (what
     // cb_rows_of answers for a SQLite store), its tables (applied after the
     // platform's, in the same transaction, at every open), and its prepared
-    // statements by index (cb_sql_stmt).
+    // statements by index (cb_sql_stmt). The REFERENCES of sql_schema are enforced (ON DELETE
+    // CASCADE and SET NULL work; a write that breaks one answers CB_E_CONFLICT), a migration may
+    // rebuild a referenced table, and an open finds a database whose rows break a reference and
+    // refuses it, naming the first of them.
     const void         *sql_rows;
     const char         *sql_schema;
     const char *const  *sql_stmts;
