@@ -223,28 +223,31 @@ unload() {
 
 # Through Caddy on this Mac (--resolve), so it checks the proxy, the certificate and the app, whatever DNS says.
 health() {
-    # A 200 alone proves nothing: the public name's block answers every path no app serves. Only cbase
-    # serve's /health starts its body with "ok cbase " (core/src/routes.c h_health).
-    local url="https://$HOST$PREFIX/health" n=0 body other=""
+    # The app's answer through Caddy must be the answer the app gives itself on 127.0.0.1: a 200 alone
+    # proves nothing (a Caddyfile from before its 404 answered every path no app serves), and the body is
+    # the app's own (cbase serve's "ok cbase ..." or the app's /health, openloops' "openloops ok"). Asked
+    # once a second up to $1 times: the snippet's reload and the app's start take a moment.
+    local url="https://$HOST$PREFIX/health" direct="http://127.0.0.1:$PORT/health" n=0 pc dc pb db
     while [ $n -lt "$1" ]; do
-        if body="$(curl -fsS -m 5 --resolve "$HOST:443:127.0.0.1" "$url" 2>/dev/null)"; then
-            case "$body" in
-                "ok cbase "*)
-                    echo "$url: $body"
-                    return 0
-                    ;;
-                *) other="${body:0:80}" ;;
-            esac
+        dc="$(curl -sS -m 5 -o "$STAGE/direct" -w '%{http_code}' "$direct" 2>/dev/null)" || dc=000
+        pc="$(curl -sS -m 5 -o "$STAGE/public" -w '%{http_code}' --resolve "$HOST:443:127.0.0.1" "$url" 2>/dev/null)" || pc=000
+        db="$(head -c 200 "$STAGE/direct" 2>/dev/null)"
+        pb="$(head -c 200 "$STAGE/public" 2>/dev/null)"
+        if [ "$dc" = 200 ] && [ "$pc" = 200 ] && [ -n "$db" ] && [ "$db" = "$pb" ]; then
+            echo "$url: ok, $pb"
+            return 0
         fi
         n=$((n + 1))
         if [ $n -lt "$1" ]; then
             sleep 1
         fi
     done
-    if [ -n "$other" ]; then
-        echo "$url: answered, but is not cbase serve's /health (\"$other\"): is the Caddy snippet loaded? the log is $LOG"
+    if [ "$dc" != 200 ]; then
+        echo "$url: the app itself answers $dc on $direct after $1 tries (\"${db:0:80}\"); the log is $LOG"
+    elif [ "$pc" = 200 ]; then
+        echo "$url: public 200 \"${pb:0:80}\" is not the app's own answer \"${db:0:80}\": is the Caddy snippet loaded?"
     else
-        echo "$url: no answer after $1 tries; the log is $LOG"
+        echo "$url: public $pc \"${pb:0:80}\" after $1 tries, while the app answers 200 on $direct: is the Caddy snippet loaded?"
     fi
     return 1
 }
@@ -369,6 +372,7 @@ do_upgrade() {
         die "$BINARY is not an executable file"
     fi
     PREFIX="$(env_prefix "$ROOT$ENVF")"
+    PORT="$(env_port "$ROOT$ENVF")"
 
     step "$NAME: the binary $BIN"
     put_file "$BINARY" 755 root:wheel "$BIN"
@@ -409,6 +413,7 @@ do_status() {
     read_caddy_plist
     [ -f "$ROOT$PLIST" ] || die "$NAME is not installed ($PLIST is missing)"
     PREFIX="$(env_prefix "$ROOT$ENVF")"
+    PORT="$(env_port "$ROOT$ENVF")"
     step "system/$LABEL"
     launchctl print "system/$LABEL" 2>/dev/null | grep -E '^[[:space:]]*(state|pid|last exit code|runs) = ' \
         || echo "not loaded"

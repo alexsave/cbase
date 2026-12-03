@@ -2483,3 +2483,10 @@ core/test/unit_https.c times_out_on_a_pooled_connection: the /short answer now c
 - core/src/net/https.c exchange(): the read loop's `bound(c, deadline)` removed (the read after a partial answer keeps the request's whole timeout, about 2300 ms) -> red at unit_https.c:402 `took >= 1250 && took < 2000`.
 - Both `bound` calls in exchange() removed (the pooled connection keeps its 5000 ms timeout) -> red at unit_https.c:393 and :402.
 - The `bound` before the write alone removed -> green: the read loop's call sets the same timeout before the first read (an equivalent mutant).
+
+## The Mac app health check compares with the app's own answer (2026-12-03: mac-app-health-app-body)
+
+providers/local/ops/mac_app.sh health(); the test is providers/local/ops/test/mac_app_test.sh, whose stub curl answers the app on 127.0.0.1 and the public name apart.
+- The repro first: on us-east-3 openloops serves its own /health ("openloops ok"), and the check that wanted "ok cbase " failed a good install. With the stub answering like openloops, the old health() -> red at `install succeeds`, `upgrade succeeds`, `an app with its own /health body is healthy` and 11 more (96 assertions, 14 failed).
+- The body comparison dropped (any two 200s pass) -> red at `upgrade fails when the public 200 is not the app's own answer` and `status reports a public 200 that is not the app's own answer`.
+- The retry dropped (one try) -> red at `upgrade waits out a public 502 at the start` (got `1 1`, want `0 3`).
