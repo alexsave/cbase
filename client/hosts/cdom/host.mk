@@ -27,7 +27,7 @@
 # and adapter.mk take from it) and whose I/O contract (src/cdom.h, its rule at the top) holds
 # cd_page_origin, cd_random_bytes and CD_WS_REFUSED.
 CDOM_REPO := https://github.com/alexsave/cdom.git
-CDOM_PIN  := 8ba2f734e769423bffd285d8375f204ec65dad63
+CDOM_PIN  := 1aa81b483d7f732d735b86c2c8037fdd07ccaa51
 CDOM      ?= build/cdom
 CDOM_GOT  := $(if $(filter build/cdom,$(CDOM)),build/cdom/.pin-$(CDOM_PIN))
 build/cdom/.pin-$(CDOM_PIN):
