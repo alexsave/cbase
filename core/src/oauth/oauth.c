@@ -10,6 +10,7 @@
 #include "util/str.h"
 #include "util/uuid.h"
 
+#include <arpa/inet.h>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
@@ -64,6 +65,13 @@ bool cb_oauth_endpoint_url(const cb_ctx *ctx, cb_oauth_endpoint ep, char *out, s
         return false;
     }
     return true;
+}
+
+bool cb_oauth_rp_id_is_address(const char *rp_id) {
+    if (!rp_id || !rp_id[0]) return false;
+    if (rp_id[0] == '[') return true;   // an IPv6 literal, as the issuer's authority writes it
+    struct in_addr v4;
+    return inet_pton(AF_INET, rp_id, &v4) == 1;
 }
 
 bool cb_oauth_passkey_rp(const cb_ctx *ctx, char *rp_id, size_t rp_cap, char *origin, size_t origin_cap) {
