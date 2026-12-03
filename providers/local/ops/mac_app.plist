@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+    A cbase app on the Mac server (mac_app.sh, MAC_RUNBOOK.md "Running a cbase app"), a LaunchDaemon: up at boot,
+    before anyone logs in, and restarted when it exits. It runs as the serving user, reads its settings and secrets
+    from its env file, and keeps its database in its data directory. mac_app.sh fills in __NAME__, __USER__ and
+    __GROUP__ and installs it as /Library/LaunchDaemons/com.cbase.app.__NAME__.plist.
+
+    What it takes from cbase.service (the Linux unit), where launchd has the same thing:
+      User=, Group=                   UserName, GroupName
+      UMask=0077                      Umask 63 (077 written in decimal, as launchd reads it)
+      WorkingDirectory=               WorkingDirectory (the data directory, the user's own, mode 0700)
+      Restart=always                  KeepAlive true, ThrottleInterval 10 (seconds between starts)
+      TimeoutStopSec=30               ExitTimeOut 30 (SIGTERM drains open games, then SIGKILL)
+      LimitNOFILE=                    NumberOfFiles 10240 (launchd's default soft limit is 256 descriptors)
+      SSL_CERT_FILE=                  /etc/ssl/cert.pem, macOS's own bundle
+    The filesystem and syscall hardening (ProtectSystem, PrivateTmp and the rest) has no launchd key: the user's own
+    permissions are the wall, which is why the binary and this plist are root-owned and the data directory is 0700.
+
+    ProcessType Interactive: every request this process serves has a person waiting on it, and Interactive is the
+    class launchd runs with no resource limits, as it runs apps; Standard and Background jobs can be throttled to
+    keep a logged-in user's apps responsive, and this server has no such user to protect.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.cbase.app.__NAME__</string>
+    <key>UserName</key>
+    <string>__USER__</string>
+    <key>GroupName</key>
+    <string>__GROUP__</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/cbase/__NAME__/bin/cbase</string>
+        <string>serve</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>CBASE_ENV_FILE</key>
+        <string>/etc/cbase-mac/apps/__NAME__.env</string>
+        <key>SSL_CERT_FILE</key>
+        <string>/etc/ssl/cert.pem</string>
+    </dict>
+    <key>WorkingDirectory</key>
+    <string>/usr/local/cbase/__NAME__/data</string>
+    <key>Umask</key>
+    <integer>63</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>ExitTimeOut</key>
+    <integer>30</integer>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>SoftResourceLimits</key>
+    <dict>
+        <key>NumberOfFiles</key>
+        <integer>10240</integer>
+    </dict>
+    <key>HardResourceLimits</key>
+    <dict>
+        <key>NumberOfFiles</key>
+        <integer>10240</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>/var/log/cbase-mac/__NAME__.log</string>
+    <key>StandardErrorPath</key>
+    <string>/var/log/cbase-mac/__NAME__.log</string>
+</dict>
+</plist>
