@@ -41,6 +41,7 @@ void cb_store_init(cb_store *s, const cb_store_ops *ops, void *impl) {
     s->ops = ops;
     s->impl = impl;
     s->app = cb_main_app ? cb_main_app->store : NULL;
+    s->one_account = cb_main_app && cb_main_app->one_account;
 }
 
 int cb_store_settle(cb_store *s) { return s && s->app_settle ? s->app_settle(s) : CB_OK; }

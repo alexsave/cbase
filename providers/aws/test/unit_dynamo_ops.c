@@ -206,6 +206,96 @@ static void users_delete(void) {
     cb_store_close(s);
 }
 
+// THE ONE-ACCOUNT RULE (store.h user_create, rows_auth.c): with the store's one_account set, each creation first
+// looks on GSI2 USERS for an account a consistent read still finds (an account made before the rule, which gets the
+// item written for it), then sends the one-account item ACCOUNT#ONE, absent, in the account's own transaction;
+// that item refused is CB_E_CLOSED. The delete takes the item in its last transaction.
+#define CANCEL_AT_2 \
+    "{\"__type\":\"com.amazonaws.dynamodb.v20120810#TransactionCanceledException\"," \
+    "\"CancellationReasons\":[{\"Code\":\"None\"},{\"Code\":\"None\"},{\"Code\":\"ConditionalCheckFailed\"}]}"
+#define CANCEL_AT_3 \
+    "{\"__type\":\"com.amazonaws.dynamodb.v20120810#TransactionCanceledException\"," \
+    "\"CancellationReasons\":[{\"Code\":\"None\"},{\"Code\":\"None\"},{\"Code\":\"None\"},{\"Code\":\"ConditionalCheckFailed\"}]}"
+static const char NO_USERS[] = "{\"Items\":[],\"Count\":0}";
+
+static void one_account_items(void) {
+    static const step steps[] = {
+        // an empty store: the account and the item, one transaction
+        { "Query", "\"USERS\"", 200, NO_USERS },
+        { "TransactWriteItems", "ACCOUNT#ONE", 200, "{}" },
+        // a creation that lost the race: the item refused
+        { "Query", "\"USERS\"", 200, NO_USERS },
+        { "TransactWriteItems", "ACCOUNT#ONE", 400, CANCEL_AT_2 },
+        // a store that held its account before the rule: the item written for it, then refused
+        { "Query", "\"USERS\"", 200, "{\"Items\":[" USER_ITEM(U1, "ann@x.io") "],\"Count\":1}" },
+        { "GetItem", "\"USER#" U1 "\"", 200, "{\"Item\":" USER_ITEM(U1, "ann@x.io") "}" },
+        { "PutItem", "ACCOUNT#ONE", 200, "{}" },
+        // ... and again, the item there already
+        { "Query", "\"USERS\"", 200, "{\"Items\":[" USER_ITEM(U1, "ann@x.io") "],\"Count\":1}" },
+        { "GetItem", "\"USER#" U1 "\"", 200, "{\"Item\":" USER_ITEM(U1, "ann@x.io") "}" },
+        { "PutItem", "ACCOUNT#ONE", 400, COND_NO_ITEM },
+        // the index still lists an account its delete took: none, so the creation goes on
+        { "Query", "\"USERS\"", 200, "{\"Items\":[" USER_ITEM(U2, "bob@x.io") "],\"Count\":1}" },
+        { "GetItem", "\"USER#" U2 "\"", 200, NOITEM },
+        { "TransactWriteItems", "ACCOUNT#ONE", 200, "{}" },
+        // the reads failing: the store's failure, nothing written
+        { "Query", "\"USERS\"", 400, VALIDATION },
+        { "Query", "\"USERS\"", 200, "{\"Items\":[" USER_ITEM(U1, "ann@x.io") "],\"Count\":1}" },
+        { "GetItem", "\"USER#" U1 "\"", 400, VALIDATION },
+        // an account made by an identity that lost the race: its item is the fourth write
+        { "Query", "\"USERS\"", 200, NO_USERS },
+        { "TransactWriteItems", "ACCOUNT#ONE", 400, CANCEL_AT_3 },
+        // the delete: the account's two items and the one-account item
+        { "GetItem", "\"USER#" U1 "\"", 200, "{\"Item\":" USER_ITEM(U1, "ann@x.io") "}" },
+        { "Query", "USERREFRESH#" U1, 200, NO_USERS },
+        { "Query", "USERIDENT#" U1, 200, NO_USERS },
+        { "TransactWriteItems", "ACCOUNT#ONE", 200, "{}" },
+    };
+    RUN(steps, s);
+    s->one_account = true;
+    cb_user_row u = { .id = U2, .email = "d@x.io", .username = "D", .password_hash = "$2b$10$x", .created_at = 1 };
+    T_EQ_INT(CB_STORE_CALL(s, user_create, &u), CB_OK);
+    int conds = 0;   // each of the three writes must be absent: the email, the profile, the one-account item
+    for (const char *p = sc_.bodies[1]; (p = strstr(p, "attribute_not_exists")) != NULL; p++) conds++;
+    T_EQ_INT(conds, 3);
+    T_CHECK(strstr(sc_.bodies[1], "\"user_id\":{\"S\":\"" U2 "\"}") != NULL);   // the item names the account
+    T_CHECK(strstr(sc_.bodies[0], "\"IndexName\":\"gsi2\"") != NULL);
+    T_EQ_INT(CB_STORE_CALL(s, user_create, &u), CB_E_CLOSED);
+    T_EQ_INT(CB_STORE_CALL(s, user_create, &u), CB_E_CLOSED);
+    T_CHECK(strstr(sc_.bodies[6], "attribute_not_exists") != NULL);
+    T_CHECK(strstr(sc_.bodies[6], "\"user_id\":{\"S\":\"" U1 "\"}") != NULL);   // the item for the account found
+    T_EQ_INT(CB_STORE_CALL(s, user_create, &u), CB_E_CLOSED);
+    T_EQ_INT(CB_STORE_CALL(s, user_create, &u), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(s, user_create, &u), CB_E_DB);
+    T_EQ_INT(CB_STORE_CALL(s, user_create, &u), CB_E_DB);
+    cb_identity_row i4 = { .idp = 1, .subject = "s4", .user_id = U2 };
+    T_EQ_INT(CB_STORE_CALL(s, user_create_identity, &u, &i4), CB_E_CLOSED);
+    T_EQ_INT(CB_STORE_CALL(s, user_delete, U1), CB_OK);
+    T_CHECK(strstr(sc_.bodies[21], "EMAIL#ann@x.io") != NULL);
+    T_EQ_INT(sc_.at, sc_.n);
+    cb_store_close(s);
+}
+
+// Without the rule a creation sends the account's two items alone, reads nothing first, and a delete takes no item.
+static void one_account_unset_reads_nothing(void) {
+    static const step steps[] = {
+        { "TransactWriteItems", "EMAIL#d@x.io", 200, "{}" },
+        { "GetItem", "\"USER#" U1 "\"", 200, "{\"Item\":" USER_ITEM(U1, "ann@x.io") "}" },
+        { "Query", "USERREFRESH#" U1, 200, NO_USERS },
+        { "Query", "USERIDENT#" U1, 200, NO_USERS },
+        { "TransactWriteItems", "EMAIL#ann@x.io", 200, "{}" },
+    };
+    RUN(steps, s);
+    T_CHECK(!s->one_account);
+    cb_user_row u = { .id = U2, .email = "d@x.io", .username = "D", .password_hash = "$2b$10$x", .created_at = 1 };
+    T_EQ_INT(CB_STORE_CALL(s, user_create, &u), CB_OK);
+    T_CHECK(strstr(sc_.bodies[0], "ACCOUNT#ONE") == NULL);
+    T_EQ_INT(CB_STORE_CALL(s, user_delete, U1), CB_OK);
+    T_CHECK(strstr(sc_.bodies[4], "ACCOUNT#ONE") == NULL);
+    T_EQ_INT(sc_.at, sc_.n);
+    cb_store_close(s);
+}
+
 typedef struct { int n; char ids[8][40]; int stop_after; } users_seen;
 static bool see_user(const cb_user_row *u, void *ud) {
     users_seen *w = ud;
@@ -639,6 +729,8 @@ int main(void) {
     T_RUN(users_end_sessions);
     T_RUN(users_import);
     T_RUN(users_delete);
+    T_RUN(one_account_items);
+    T_RUN(one_account_unset_reads_nothing);
     T_RUN(refresh_put_and_revoke_session);
     T_RUN(refresh_take_once);
     T_RUN(refresh_unspend_once);

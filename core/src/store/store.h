@@ -235,6 +235,10 @@ typedef struct cb_store_ops {
     int (*user_by_email)(cb_store *s, const char *email, cb_user_row *out);
     // CB_E_CONFLICT when the email is taken. The product's signup items go
     // in the same transaction (cb_store_app signup_txn).
+    // THE ONE-ACCOUNT RULE's one owner (cb_store one_account): CB_E_CLOSED, with nothing written, when
+    // the store holds an account already, decided in the insert's own transaction, so of creations
+    // racing on an empty store exactly one makes its account. It holds for user_create_identity alike;
+    // user_import, an operator's restore, is not a sign-up and is not refused.
     int (*user_create)(cb_store *s, const cb_user_row *u);
     // The new hash, and in the same write session_gen one up (every session
     // so far over) but keep_session (store.h cb_user_row).
@@ -305,7 +309,7 @@ typedef struct cb_store_ops {
     // already there (CB_E_CONFLICT), else replaces it. of: a user's, in no set order.
     // user_create_identity: user_create and the identity's fresh put in ONE transaction, so an
     // account made by a sign-in never stands without its identity, nor an identity without its
-    // account; CB_E_CONFLICT when the email (the name) or the identity is taken.
+    // account; CB_E_CONFLICT when the email (the name) or the identity is taken, CB_E_CLOSED as user_create.
     int (*identity_get)(cb_store *s, int idp, const char *subject, cb_identity_row *out);
     int (*identity_put)(cb_store *s, const cb_identity_row *r, bool fresh);
     int (*identities_of)(cb_store *s, const char *user_id, cb_identity_fn fn, void *ud);
@@ -404,7 +408,8 @@ typedef struct cb_store_app {
     // The product's operations table, opaque here: the product's own call
     // macro reads it.
     const void *rows;
-    // Signup: acct[0..n) are the account's writes (EMAIL, PROFILE); the hook
+    // Signup: acct[0..n) are the account's writes (EMAIL, PROFILE, then the identity's and the
+    // one-account item's when there are those); the hook
     // sends them in ONE transaction with the product's own after them, as
     // item_txn does (*failed the refused write's index). NULL: the account's
     // alone.
@@ -413,7 +418,7 @@ typedef struct cb_store_app {
     // each handed to key(it, ud) (it carries pk and sk), for the batch delete
     // the account's refresh tokens go in.
     int (*delete_keys)(cb_store *s, const char *user_id, cb_item_fn key, void *ud);
-    // Delete, last: acct[0..n) are the account's deletes (PROFILE, EMAIL);
+    // Delete, last: acct[0..n) are the account's deletes (PROFILE, EMAIL, and the one-account item);
     // the hook sends them in ONE transaction with the product's own. NULL:
     // the account's alone.
     int (*delete_txn)(cb_store *s, const cb_user_row *u, const cb_iwrite *acct, int n);
@@ -496,6 +501,10 @@ struct cb_store {
     const cb_store_ops *ops;
     void *impl;
     const cb_store_app *app;   // the product's (cb_store_init), NULL for none
+    // The product serves one person (cb_app one_account, set at cb_store_init from the linked app, as
+    // `app` is): the account creations refuse a second account (cb_store_ops user_create). The store
+    // holds it because the store decides it; a test sets it on the store it opened.
+    bool one_account;
     // A product layer that holds acknowledged writes in front of the store (a product's
     // move journal under `cbase serve`): its state, and how to make every write it
     // acknowledged readable from the store's own file (cb_store_settle). NULL: none.

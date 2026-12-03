@@ -103,19 +103,84 @@ int cb_rows_user_by_email(cb_store *s, const char *email, cb_user_row *out) {
     return rc == CB_OK ? cb_rows_user_get(s, id, out) : rc;
 }
 
-// One transaction: the account's two items, and the product's after them.
+// ---- THE ONE-ACCOUNT RULE (store.h user_create) ---------------------------------------------
+//
+// A store that serves one person (cb_store one_account) holds one item more, ACCOUNT#ONE ONE (user_id:
+// the account's), written by the account's creation in the creation's own transaction under the
+// condition that it is absent. Of two creations racing on an empty store, the transaction that commits
+// second finds the item there and is refused whole: the second account is never made, and no read
+// that could go stale is between the decision and the write. The account's delete takes the item in
+// its own last transaction, as the SQL store's rule ("an account exists") reopens when the account goes.
+//
+// A store that held accounts before its product set one_account holds no item: the first creation
+// after it finds them (one_account_existing) and writes the item for the account it found before
+// refusing, so from then on the condition alone decides. That read is not the rule (a creation that
+// races it is still refused by the item); it only carries the rule over to a store made without it.
+#define ONE_PK "ACCOUNT#ONE"
+#define ONE_SK "ONE"
+
+typedef struct {
+    cb_store *s;
+    cb_uuid   id;   // an account the store holds, "" for none
+    int       rc;
+} one_seen;
+
+// An account on GSI2 USERS whose profile a consistent read still finds (the index lags a delete).
+static bool one_seen_step(const cb_item *it, void *ud) {
+    one_seen *o = ud;
+    cb_uuid id;
+    if (!cb_item_s(it, "id", id, sizeof id)) return true;
+    cb_user_row u;
+    int rc = cb_rows_user_get(o->s, id, &u);
+    if (rc == CB_E_NOT_FOUND) return true;
+    if (rc != CB_OK) { o->rc = rc; return false; }
+    memcpy(o->id, id, sizeof o->id);
+    return false;
+}
+
+// CB_OK when the store holds no account; CB_E_CLOSED (and the item written for the one it holds) when it
+// does; or the store's failure.
+static int one_account_existing(cb_store *s) {
+    one_seen o = { s, "", CB_OK };
+    cb_iquery q = { .index = 2, .pk = "USERS" };
+    int rc = s->ops->item_query(s, &q, one_seen_step, &o);
+    if (rc == CB_OK) rc = o.rc;
+    if (rc != CB_OK || !o.id[0]) return rc;
+    const cb_av a[] = { CB_AVS("user_id", o.id) };
+    rc = put(s, (cb_ikey){ ONE_PK, ONE_SK }, a, 1, 0, true);
+    return rc == CB_OK || rc == CB_E_CONFLICT ? CB_E_CLOSED : rc;
+}
+
+// The item's write at w (absent: the condition that decides), when the store serves one person; the
+// number of writes it added (0 or 1).
+static int one_account_write(cb_store *s, cb_iwrite *w, cb_av *attr, const cb_user_row *u) {
+    if (!s->one_account) return 0;
+    *attr = CB_AVS("user_id", u->id);
+    *w = (cb_iwrite){ .op = CB_IW_PUT, .key = { ONE_PK, ONE_SK }, .attrs = attr, .n_attrs = 1 };
+    w->cond[w->n_cond++] = CB_IF_ABSENT;
+    return 1;
+}
+
+// One transaction: the account's two items, the one-account item (one_account_write), and the product's after them.
 int cb_rows_user_create(cb_store *s, const cb_user_row *u) {
-    cb_iwrite w[2];
+    if (s->one_account) {
+        int rc = one_account_existing(s);
+        if (rc != CB_OK) return rc;
+    }
+    cb_iwrite w[3];
+    cb_av one;
     acct_items *a = calloc(1, sizeof *a);
     if (!a) return CB_E_NOMEM;
     acct_writes(w, a, u, true);
+    int n = 2 + one_account_write(s, &w[2], &one, u);
     int failed = -1;
-    int rc = s->app && s->app->signup_txn ? s->app->signup_txn(s, u, w, 2, &failed)
-                                          : s->ops->item_txn(s, w, 2, &failed, NULL);
+    int rc = s->app && s->app->signup_txn ? s->app->signup_txn(s, u, w, n, &failed)
+                                          : s->ops->item_txn(s, w, n, &failed, NULL);
     free(a);
-    // A refused account item is the email taken (or the id, a UUID: never);
-    // a refused product item is the store's inconsistency.
-    return rc == CB_E_CONFLICT ? (failed == 0 || failed == 1 ? CB_E_CONFLICT : CB_E_DB) : rc;
+    // A refused account item is the email taken (or the id, a UUID: never); a refused one-account item
+    // is the account the store already has; a refused product item is the store's inconsistency.
+    if (rc != CB_E_CONFLICT) return rc;
+    return failed == 0 || failed == 1 ? CB_E_CONFLICT : failed == 2 && n == 3 ? CB_E_CLOSED : CB_E_DB;
 }
 
 // The profile is replaced whole, so an existing user's session_gen and
@@ -246,11 +311,13 @@ int cb_rows_user_delete(cb_store *s, const char *id) {
     free(keys.text);
     if (rc != CB_OK) return rc;
     char pk[KEY_MAX], epk[KEY_MAX];
-    const cb_iwrite w[2] = {
+    const cb_iwrite w[3] = {
         { .op = CB_IW_DELETE, .key = { key(pk, sizeof pk, "USER#", u.id), "PROFILE" } },
         { .op = CB_IW_DELETE, .key = { key(epk, sizeof epk, "EMAIL#", u.email), "USER" } },
+        { .op = CB_IW_DELETE, .key = { ONE_PK, ONE_SK } },   // the one-account item, when the store serves one person
     };
-    rc = s->app && s->app->delete_txn ? s->app->delete_txn(s, &u, w, 2) : s->ops->item_txn(s, w, 2, NULL, NULL);
+    int n = s->one_account ? 3 : 2;
+    rc = s->app && s->app->delete_txn ? s->app->delete_txn(s, &u, w, n) : s->ops->item_txn(s, w, n, NULL, NULL);
     return rc == CB_E_CONFLICT ? CB_E_DB : rc;
 }
 
@@ -503,10 +570,16 @@ int cb_rows_identity_put(cb_store *s, const cb_identity_row *r, bool fresh) {
     return rc;
 }
 
-// One transaction: the account's two items, the identity (absent), and the product's after them.
+// One transaction: the account's two items, the identity (absent), the one-account item (cb_rows_user_create),
+// and the product's after them.
 int cb_rows_user_create_identity(cb_store *s, const cb_user_row *u, const cb_identity_row *r) {
     if (!r || !r->subject[0] || strcmp(r->user_id, u->id) != 0) return CB_E_INVALID;
-    cb_iwrite w[3];
+    if (s->one_account) {
+        int rc = one_account_existing(s);
+        if (rc != CB_OK) return rc;
+    }
+    cb_iwrite w[4];
+    cb_av one;
     acct_items *a = calloc(1, sizeof *a);
     ident_item *x = calloc(1, sizeof *x);
     if (!a || !x) { free(a); free(x); return CB_E_NOMEM; }
@@ -514,11 +587,13 @@ int cb_rows_user_create_identity(cb_store *s, const cb_user_row *u, const cb_ide
     ident_attrs(x, r);
     w[2] = (cb_iwrite){ .op = CB_IW_PUT, .key = { x->pk, "IDENT" }, .attrs = x->a, .n_attrs = x->n };
     w[2].cond[w[2].n_cond++] = CB_IF_ABSENT;
+    int n = 3 + one_account_write(s, &w[3], &one, u);
     int failed = -1;
-    int rc = s->app && s->app->signup_txn ? s->app->signup_txn(s, u, w, 3, &failed) : s->ops->item_txn(s, w, 3, &failed, NULL);
+    int rc = s->app && s->app->signup_txn ? s->app->signup_txn(s, u, w, n, &failed) : s->ops->item_txn(s, w, n, &failed, NULL);
     free(a);
     free(x);
-    return rc == CB_E_CONFLICT ? (failed >= 0 && failed <= 2 ? CB_E_CONFLICT : CB_E_DB) : rc;
+    if (rc != CB_E_CONFLICT) return rc;
+    return failed >= 0 && failed <= 2 ? CB_E_CONFLICT : failed == 3 && n == 4 ? CB_E_CLOSED : CB_E_DB;
 }
 
 typedef struct {
