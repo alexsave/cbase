@@ -9,6 +9,7 @@
 #include "cbase/app.h"
 #include "cbase/provider.h"
 #include "handler.h"
+#include "mcp/mcp.h"
 #include "net/router.h"
 #include "realtime/realtime.h"
 #include "store/store.h"
@@ -115,6 +116,7 @@ int cb_boot(cb_ctx *ctx, char *err, size_t cap) {
     }
     if ((rc = cb_router_cors_check(ctx->app, cfg, err, cap)) != CB_OK) return rc;
     if ((rc = cb_router_host_check(ctx->app, err, cap)) != CB_OK) return rc;
+    if ((rc = cb_mcp_check(ctx->app, err, cap)) != CB_OK) return rc;
     if ((rc = cb_media_configure(cfg, err, cap)) != CB_OK) return rc;   // before anything is opened: a refusal leaves nothing to close
     if (ctx->app && (rc = cb_rt_families_check(ctx->app->topics, ctx->app->n_topics, err, cap)) != CB_OK) return rc;
     if (ctx->app && ctx->app->n_metrics > 0 && (rc = cb_metrics_new(ctx->app->metrics, ctx->app->n_metrics, &ctx->metrics)) != CB_OK) {

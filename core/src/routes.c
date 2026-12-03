@@ -1,5 +1,6 @@
 // routes.c - the platform's own routes (handler.h cb_routes_register): /health, /ready, the
-// account routes, the console, /metrics and the provider's, then the app's. Apart from handler.c,
+// account routes, the OAuth server, the MCP route of the app's tools, the console, /metrics and the
+// provider's, then the app's. Apart from handler.c,
 // so a program that serves through cb_handle with routes of its own (tools/fake_stripe) links the
 // dispatch without the store, the accounts and the console these name.
 #include "handler.h"
@@ -9,6 +10,7 @@
 
 #include "admin/admin.h"
 #include "auth/auth_http.h"
+#include "mcp/mcp.h"
 #include "net/router.h"
 #include "net/server.h"
 #include "oauth/oauth_http.h"
@@ -82,6 +84,7 @@ int cb_routes_register(cb_ctx *ctx) {
     if (rc == CB_OK && app && app->ready_route) rc = cb_router_add(ctx->router, "GET", "/ready", CB_ROUTE_POOL, h_ready);
     if (rc == CB_OK && app && app->auth_routes) rc = reg("auth", cb_auth_routes(ctx));
     if (rc == CB_OK && app && app->oauth_server) rc = reg("oauth", cb_oauth_routes(ctx));
+    if (rc == CB_OK && app && app->n_mcp_tools > 0) rc = reg("mcp", cb_mcp_routes(ctx));
     if (rc == CB_OK && app && app->admin_routes) rc = reg("admin", cb_admin_routes(ctx));
     else if (rc == CB_OK && ctx->cfg && ctx->cfg->admin_token[0])
         CB_WARN("boot", "CBASE_ADMIN_TOKEN is set, but the app declares no admin routes: no console is served");

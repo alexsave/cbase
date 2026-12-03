@@ -10,9 +10,11 @@
 //   * atoi, atol, atoll: the same with no way to see an error at all,
 //   * any scanf (sscanf, fscanf, ...): %d and friends have strtol's rules.
 //
-// The floating-point parsers (strtod, strtof, strtold) are allowed in one
-// file, providers/aws/src/aws_json.c, which reads the one fractional number cbase
-// takes (DynamoDB's CapacityUnits); anywhere else they are a violation too.
+// The floating-point parsers (strtod, strtof, strtold) are allowed in two
+// files: providers/aws/src/aws_json.c, which reads DynamoDB's CapacityUnits, and
+// core/src/core_json.c, which reads an MCP tool's number arguments (mcp.h
+// cb_mcp_f64) and reads back the shortest text of a double it writes
+// (cb_mcp_kf64); anywhere else they are a violation too.
 //
 // Comments, string literals and character literals are skipped (the scanner is
 // lib_cscan.h's), so a comment may name strtol. It runs from any directory (lib_tree.h).
@@ -30,6 +32,7 @@ static const char *const INTEGER[] = { "strtol", "strtoll", "strtoul", "strtoull
                                        "vsscanf", "vfscanf", "vscanf" };
 static const char *const FLOATING[] = { "strtod", "strtof", "strtold" };
 static const char FLOAT_HOME[] = "providers/aws/src/aws_json.c";
+static const char FLOAT_HOME_CORE[] = "core/src/core_json.c";
 
 static int  g_files, g_violations;
 static bool g_quiet;   // planted text: counted, not printed
@@ -50,7 +53,7 @@ static void on_tok(const cscan_tok *t, void *ctx) {
     const char *path = ctx;
     if (t->kind != CSCAN_IDENT) return;
     if (in(INTEGER, sizeof INTEGER / sizeof INTEGER[0], t->s, t->n) ||
-        (strcmp(path, FLOAT_HOME) != 0 && in(FLOATING, sizeof FLOATING / sizeof FLOATING[0], t->s, t->n)))
+        (strcmp(path, FLOAT_HOME) != 0 && strcmp(path, FLOAT_HOME_CORE) != 0 && in(FLOATING, sizeof FLOATING / sizeof FLOATING[0], t->s, t->n)))
         violation(path, t->line, t->s, t->n);
 }
 
@@ -82,6 +85,7 @@ static void only_num_parse_i64_reads_numbers(void) {
     struct stat st;
     char p[TT_PATH_MAX];
     T_CHECK(stat(tt_path(p, sizeof p, "core/src/config.c"), &st) == 0);   // CBASE_ROOT is cbase, or nothing is scanned
+    T_CHECK(stat(tt_path(p, sizeof p, FLOAT_HOME_CORE), &st) == 0);
     // The float exemption names a real file wherever its provider is in the tree (a product that
     // vendors core and providers/local alone has no providers/aws, and nothing there to scan).
     if (stat(tt_path(p, sizeof p, "providers/aws"), &st) == 0) T_CHECK(stat(tt_path(p, sizeof p, FLOAT_HOME), &st) == 0);
@@ -116,6 +120,9 @@ static void the_scanner_sees_each_kind(void) {
     T_EQ_INT(planted("(planted)", "double d = strtod(t, NULL);\n"), 1);
     T_EQ_INT(planted(FLOAT_HOME, "double d = strtod(t, NULL);\n"), 0);
     T_EQ_INT(planted(FLOAT_HOME, "long x = strtol(t, NULL, 10);\n"), 1);
+    T_EQ_INT(planted(FLOAT_HOME_CORE, "double d = strtod(t, NULL);\n"), 0);
+    T_EQ_INT(planted(FLOAT_HOME_CORE, "long x = strtol(t, NULL, 10);\n"), 1);
+    T_EQ_INT(planted("core/src/mcp/mcp.c", "double d = strtod(t, NULL);\n"), 1);
     // Not a parser: comments, literals, longer names, a number's suffix.
     T_EQ_INT(planted("(planted)", "// strtol(v) described in a comment\n/* atoi */\n"), 0);
     T_EQ_INT(planted("(planted)", "const char *m = \"strtol and atoi\"; char q = '\"'; int k = sscanf_count;\n"), 0);

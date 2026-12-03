@@ -17,6 +17,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct cb_user;         // auth/auth.h
+struct cb_mcp_tool;     // mcp/mcp.h
+struct cb_mcp_result;
+
 // One module's routes: a table of n of them (router.h cb_route), registered
 // in order. Every route the app declares is added to the one router; one that
 // shadows a platform route (the same method and pattern) is CB_E_CONFLICT.
@@ -230,6 +234,23 @@ struct cb_app {
     // the edge's). Boot checks the list (cb_router_host_check).
     const char *const   *host_allow;
     int                  n_host_allow;
+
+    // ---- an MCP server of tools (mcp/mcp.h, docs/PLATFORM.md 2.13) ----
+    // The tools a Model Context Protocol client may call, at the OAuth resource path
+    // (CBASE_OAUTH_RESOURCE_PATH, /mcp by default): POST serves them, GET is 405. Behind the
+    // platform's OAuth server, so boot refuses tools without oauth_server, and a malformed table
+    // (mcp.h cb_mcp_check), with a sentence. tools/list keeps the table's order. NULL / 0: no tools,
+    // and no route.
+    const struct cb_mcp_tool *mcp_tools;
+    int                  n_mcp_tools;
+    const char          *mcp_name;           // initialize's serverInfo.name (NULL: cb_app.name)
+    const char          *mcp_instructions;   // initialize's instructions, or NULL (left out)
+    size_t               mcp_max_body;       // a request body's cap, 413 past it (0: 1 MiB), at most CB_ROUTE_MAX_BODY
+    // Called before every tool's function, with the same result: a gate the app keeps once (a
+    // per-person limit, an account's state, a preamble). One that marks the result failed
+    // (cb_mcp_fail) or its arguments bad (cb_mcp_bad_args) answers so and the tool's function is
+    // not called; one that only writes text has it run after, its text first. NULL: none.
+    void (*mcp_before)(cb_ctx *ctx, const struct cb_user *who, const struct cb_mcp_tool *tool, struct cb_mcp_result *out);
 };
 
 // The app this binary serves: the product defines it, one per link.
