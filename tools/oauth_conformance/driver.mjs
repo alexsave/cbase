@@ -41,8 +41,16 @@ function hiddenFields(html) {
     return fields;
 }
 
-async function post(base, fields) {
-    return fetch(new URL('/authorize', base), {
+// Where a page's form posts: its action, as the page wrote it, resolved against the page's own URL. The driver assumes
+// no path of its own, so a server behind a path prefix is followed as a browser follows it.
+function formAction(html, pageUrl) {
+    const m = html.match(/<form method="post" action="([^"]*)"/);
+    if (!m) fail('the page has no form');
+    return new URL(unescapeHtml(m[1]), pageUrl);
+}
+
+async function post(url, fields) {
+    return fetch(url, {
         method: 'POST',
         redirect: 'manual',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -61,13 +69,13 @@ async function signInAndConsent(authorizationUrl) {
     login.set('step', 'login');
     login.set('username', user);
     login.set('password', password);
-    const consentPage = await post(authorizationUrl, login);
+    const consentPage = await post(formAction(html, authorizationUrl), login);
     if (consentPage.status !== 200) fail(`the login answered ${consentPage.status}`);
     const consentHtml = await consentPage.text();
     if (!consentHtml.includes('Allow access?')) fail('the login did not lead to the consent page');
     const consent = hiddenFields(consentHtml);
     consent.set('decision', 'allow');
-    const redirect = await post(authorizationUrl, consent);
+    const redirect = await post(formAction(consentHtml, authorizationUrl), consent);
     if (redirect.status !== 302) fail(`the consent answered ${redirect.status}`);
     const location = new URL(redirect.headers.get('location'));
     step(`redirect to ${location.origin}${location.pathname}`);
