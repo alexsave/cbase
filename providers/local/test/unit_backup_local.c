@@ -507,7 +507,7 @@ static void a_clock_jump_forward_does_not_wipe_the_dailies(void) {
     const uint64_t seq = cb_log_last_seq();
     T_EQ_INT(step(&r, at(2026, 12, 25, 10, 0, 0, 0)), 1);   // twenty days on
     for (int d = 1; d <= 5; d++) {
-        char date[16];
+        char date[48];
         snprintf(date, sizeof date, "2026-12-%02d", d);
         T_CHECK(daily_exists(date));
     }
