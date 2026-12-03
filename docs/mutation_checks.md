@@ -2184,3 +2184,15 @@ All in providers/local/src/store/store_sqlite.c; the test is providers/local/tes
 - the open committed after a failed migration -> `a_failed_migration_rolls_the_open_back` has_table("m1") == 0.
 - `cb_store_app_version` answers 0 whatever is stored -> `a_fresh_database_runs_all_and_a_reopen_none` version_of(s) == 2.
 
+## OAuth behind a path prefix (2026-12-03: oauth-path-prefix)
+
+- oauth_pages.c: the form action written as the literal `/authorize` -> `forms_post_to_the_issuers_authorize_url` `body_has(want)` and `!body_has("action=\"/authorize\"")`, and smoke_mcp_todo `(17) strcmp(action, authz_ep) == 0` (and every later step of the trip: the post goes to the proxy's 404).
+- oauth_pages.c: the form action written without the page escape -> `forms_post_to_the_issuers_authorize_url` `body_has(want)` for the issuer `https://api.example/a&b`.
+- oauth_http.c: the RFC 9728 inserted route (`/.well-known/oauth-protected-resource<issuer path><resource path>`) not registered -> `require_challenge_behind_a_path_prefix` `get(url) == 200`, and smoke_mcp_todo `(17) rqu("GET", prm_url) == 200`.
+- oauth_http.c: the RFC 8414 inserted route (`/.well-known/oauth-authorization-server<issuer path>`) not registered -> `metadata_behind_a_path_prefix` `get(as[i]) == 200`, and smoke_mcp_todo `(17) rqu("GET", url) == 200`.
+- oauth.c: `cb_oauth_prm_url` builds the path-appended form (the issuer's path after the resource's, no insertion) -> `prm_url_inserts_the_well_known_segment_after_the_authority`, `require_challenge_behind_a_path_prefix` `challenge_is(...)`, and smoke_mcp_todo `(17) strcmp(prm_url, v) == 0`.
+- oauth.c: `cb_oauth_prm_url` leaves out the resource path -> `prm_url_without_an_issuer_path_is_unchanged` `b == SAME[i].want` and `b == old` (the old formula, written out in the test).
+- oauth_http.c: the two inserted routes registered even when they equal the plain ones (the de-duplication dropped) -> `metadata_without_an_issuer_path_registers_each_form_once` `cb_routes_register(&g_ctx) == CB_OK` (the router answers CB_E_CONFLICT), and every flow test's setup.
+- config.c: `.` and `..` segments accepted in the issuer's path -> `issuer_url_rule` `!cb_config_issuer_url_ok(BAD[i])` ("/a/./b", "/a/..").
+- config.c: an empty segment accepted in the issuer's path -> `issuer_url_rule` `!cb_config_issuer_url_ok(BAD[i])` ("/x/", "/a//b") and `oauth_server_boot_needs_https` `cb_boot == CB_E_INVALID` ("https://mcp.example.com/x/").
+- config.c: `%` and a blank accepted in the issuer's path -> `issuer_url_rule` `!cb_config_issuer_url_ok(BAD[i])` ("/a%2Fb", "/a b") and `oauth_server_boot_needs_https` `cb_boot == CB_E_INVALID` ("https://mcp.example.com/a b").
