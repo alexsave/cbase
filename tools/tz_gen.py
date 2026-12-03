@@ -1,12 +1,23 @@
 #!/usr/bin/env python3
 """tz_gen.py - lib/tz's data, from a compiled tzdata release (make tz-update TZDATA=<zoneinfo dir>).
 
-Writes two files and stops, naming the zone, on anything lib/tz cannot represent:
+Writes three files and stops, naming the zone, on anything lib/tz cannot represent:
 
   lib/tz/tzdb.tsv            every zone of the release: "name<TAB>rule", the rule the zone's TZif footer
                              holds (RFC 8536 section 3.3), under a header line naming the tzdata version.
-  lib/tz/test/transitions.tsv  the test oracle: for each distinct rule, one zone using it and every
-                             transition from 2026 to 2050 as Python's zoneinfo gives it (not from the C).
+  lib/tz/tzhist.c            every zone of the release with its history (APP_TZ_HISTORY): the tz_zones
+                             table, sorted by name, each zone's rule and its transitions and types, the
+                             trailing transitions the rule reproduces trimmed and identical histories shared.
+  lib/tz/test/transitions.tsv  the test oracle, from Python's zoneinfo (not from the C): for each distinct
+                             rule, one zone using it and every transition from 2026 to 2050; and for each
+                             distinct zone file, every change of offset, DST or abbreviation from 1800 to 2100.
+
+Nothing is written until every check has passed: the outputs go to build/tz_gen/ first and are moved
+into place last. The checks, beyond the two refusals below: each zone's rule in tzhist.c equals its
+line in the tzdb.tsv just written (the zones tools/tz_skip.txt names are in tzhist.c only); and the
+libc differential: tools/tz_libc_oracle.c, built against the new tzhist.c and lib/tz/tz.c, reads every
+zone through localtime_r with TZ=":<this zoneinfo dir>/<zone>", the very bytes read here, and any
+disagreement in offset, DST or abbreviation (outside its own explicit list) refuses the update.
 
 Reading the footers keeps the rules the real database's. Two refusals:
 
@@ -29,13 +40,22 @@ import argparse
 import bisect
 import os
 import re
+import shutil
 import struct
+import subprocess
 import sys
 import zoneinfo
 from datetime import datetime, timedelta, timezone
 
 FROM_YEAR = 2026
 TO_YEAR = 2050
+HIST_FROM = 1800    # the history oracle's range: every change zoneinfo reports in [1800, 2101)
+HIST_TO = 2101
+EPOCH_DT = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def year_of(t):
+    return (EPOCH_DT + timedelta(seconds=t)).year
 
 
 def die(msg):
@@ -140,7 +160,7 @@ class Rule:
         """(utoff, isdst, abbr) at UTC second t."""
         if not self.dst:
             return (self.std_off, 0, self.std)
-        y = datetime.fromtimestamp(t + self.std_off, timezone.utc).year
+        y = year_of(t + self.std_off)
         ev = []
         for k in (y - 1, y, y + 1):
             s, e = self.transitions(k)
@@ -187,6 +207,132 @@ def check_future(zone, trans, first, rule, horizon, notes):
     return None
 
 
+# ---- the history ----------------------------------------------------------------------------------
+
+ABBR_OK = re.compile(r"^[A-Za-z0-9+-]{1,7}$")
+
+
+def trim(zone, trans, first, rule):
+    """The transitions lib/tz keeps: the file's, less the trailing ones the footer rule reproduces.
+
+    lib/tz follows the rule from the last kept transition on, so a transition is dropped only when the
+    rule equals the file over the whole span before it, back to the transition before (checked at both
+    ends of the span and a second either side of each of the rule's own transitions inside it). A zone
+    whose rule holds at every instant keeps none."""
+    if not trans:
+        return []
+    if rule.state(trans[-1][0]) != tuple(trans[-1][1:]):
+        die("%s: the footer %r disagrees with the file's last transition (RFC 8536 3.3)" % (zone, rule.text))
+    k = len(trans)
+    while k >= 1:
+        if k == 1:
+            ok = not rule.dst and rule.state(trans[0][0] - 1) == first
+        else:
+            a, b, want = trans[k - 2][0], trans[k - 1][0], tuple(trans[k - 2][1:])
+            pts = {a, b - 1}
+            if rule.dst:
+                for y in range(year_of(a) - 1, year_of(b) + 2):
+                    for x in rule.transitions(y):
+                        pts |= {x - 1, x}
+            ok = all(rule.state(x) == want for x in pts if a <= x < b)
+        if not ok:
+            break
+        k -= 1
+    return trans[:k]
+
+
+def history(zone, trans, first, rule):
+    """(at, idx, types) of a zone, or None when the rule holds at every instant. Type 0 is the file's."""
+    kept = trim(zone, trans, first, rule)
+    if not kept:
+        return None
+    types = [first]
+    idx = []
+    for t in kept:
+        ty = tuple(t[1:])
+        if ty not in types:
+            types.append(ty)
+        idx.append(types.index(ty))
+    for off, dst, ab in types:
+        if not ABBR_OK.match(ab) or not -2**31 <= off < 2**31:
+            die("%s: a type lib/tz cannot hold: %r" % (zone, (off, dst, ab)))
+    if len(types) > 256:
+        die("%s: more than 256 types" % zone)
+    return (tuple(t[0] for t in kept), tuple(idx), tuple(types))
+
+
+def write_hist(path, ver, table):
+    """table: [(name, rule, hist or None)], sorted by name."""
+    ids = {}
+    out = ["// tzhist.c - written by tools/tz_gen.py from tzdata %s: every zone, its rule and its history (APP_TZ_HISTORY, lib/tz/tz.h)." % ver,
+           "// Do not edit: make tz-update TZDATA=<zoneinfo dir> rewrites it.",
+           '#include "tz/tz.h"', ""]
+    for name, rule, h in table:
+        if h is None or h in ids:
+            continue
+        i = ids[h] = len(ids)
+        at, idx, types = h
+        out.append("static const int64_t at%d[] = { %s };" % (i, ", ".join("%dLL" % t if t < 0 else "%d" % t for t in at)))
+        out.append("static const uint8_t ix%d[] = { %s };" % (i, ", ".join("%d" % x for x in idx)))
+        out.append("static const tz_type ty%d[] = { %s };" % (i, ", ".join('{ %d, %d, "%s" }' % ty for ty in types)))
+        out.append("static const tz_hist h%d = { %d, %d, at%d, ix%d, ty%d };" % (i, len(at), len(types), i, i, i))
+    out.append("")
+    out.append("const tz_zone tz_zones[] = {")
+    for name, rule, h in table:
+        if '"' in name + rule or "\\" in name + rule:
+            die("%s: a quote or backslash cannot go in a C string" % name)
+        out.append('    { "%s", "%s", %s },' % (name, rule, "&h%d" % ids[h] if h is not None else "0"))
+    out.append("};")
+    out.append("const int tz_zone_count = %d;" % len(table))
+    with open(path, "w") as f:
+        f.write("\n".join(out) + "\n")
+    return len(ids), sum(len(h[0]) for h in ids)
+
+
+def read_tsv(path):
+    """name -> rule, from a tzdb.tsv."""
+    out = {}
+    for line in open(path):
+        if line.startswith("#") or not line.strip():
+            continue
+        n, _, r = line.rstrip("\n").partition("\t")
+        out[n] = r
+    return out
+
+
+def agreement(tsv, table, skip):
+    """The disagreements between a tzdb.tsv (name -> rule) and the history table ([(name, rule, hist)]):
+    every zone of the table is in the tsv with the same rule, or is one tools/tz_skip.txt leaves out of it;
+    every zone of the tsv is in the table."""
+    bad = []
+    names = set()
+    for name, rule, _ in table:
+        names.add(name)
+        if name in tsv:
+            if tsv[name] != rule:
+                bad.append("%s: tzhist.c has %r, tzdb.tsv %r" % (name, rule, tsv[name]))
+        elif name not in skip:
+            bad.append("%s: in tzhist.c, not in tzdb.tsv and not in tz_skip.txt" % name)
+    for name in sorted(set(tsv) - names):
+        bad.append("%s: in tzdb.tsv, not in tzhist.c" % name)
+    return bad
+
+
+def libc_differential(root, hist_c, work):
+    """Build tools/tz_libc_oracle.c against hist_c and run it on the zoneinfo dir root: (status, its output)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    lib = os.path.join(here, "..", "lib")
+    exe = os.path.join(work, "tz_libc_oracle")
+    cc = os.environ.get("CC", "cc").split()
+    cmd = cc + ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-I" + lib, "-o", exe,
+                os.path.join(here, "tz_libc_oracle.c"), os.path.join(lib, "tz", "tz.c"), hist_c]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode:
+        die("the libc oracle does not build: %s\n%s" % (" ".join(cmd), r.stderr))
+    r = subprocess.run([exe, root], capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
 # ---- the oracle, from zoneinfo --------------------------------------------------------------------
 
 def zi_state(zi, t):
@@ -219,6 +365,44 @@ def zi_transitions(name, y0):
     return out
 
 
+def zi_hist_state(zi, t):
+    d = datetime.fromtimestamp(t, zi)
+    return (int(d.utcoffset().total_seconds()), 1 if d.dst() else 0, d.tzname())
+
+
+def zi_history(name, file_times):
+    """Every change zoneinfo reports in [HIST_FROM, HIST_TO): (state at HIST_FROM, [(utc_s, state)]).
+
+    The points looked at are a weekly grid and each of the file's own transitions and the second before
+    it; between two neighbouring points with different states a binary search finds the change."""
+    zi = zoneinfo.ZoneInfo(name)
+    lo = int(datetime(HIST_FROM, 1, 1, tzinfo=timezone.utc).timestamp())
+    hi = int(datetime(HIST_TO, 1, 1, tzinfo=timezone.utc).timestamp())
+    pts = set(range(lo, hi, 7 * 86400)) | {hi - 1}
+    for t in file_times:
+        if lo < t < hi:
+            pts |= {t - 1, t}
+    pts = sorted(pts)
+    first = prev = zi_hist_state(zi, pts[0])
+    out = []
+    for a, b in zip(pts, pts[1:]):
+        sb = zi_hist_state(zi, b)
+        if sb == prev:
+            continue
+        x, y = a, b
+        while y - x > 1:
+            mid = (x + y) // 2
+            if zi_hist_state(zi, mid) == prev:
+                x = mid
+            else:
+                y = mid
+        prev = zi_hist_state(zi, y)
+        out.append((y, prev))
+        if prev != sb:
+            die("%s: two changes between %d and %d" % (name, a, b))
+    return first, out
+
+
 # ---- main -----------------------------------------------------------------------------------------
 
 def version(d):
@@ -245,12 +429,35 @@ def skip_list(path):
     return out
 
 
+def self_test():
+    """The agreement check against made-up tables (tools/tz_zones_test.sh runs it): 0, or 1 naming the case."""
+    t = [("A/B", "EST5", None), ("C/D", "CET-1CEST,M3.5.0,M10.5.0/3", None), ("Asia/Gaza", "EET-2", None)]
+    cases = [
+        ("agreeing", {"A/B": "EST5", "C/D": "CET-1CEST,M3.5.0,M10.5.0/3"}, t, {"Asia/Gaza": ""}, 0),
+        ("a rule that differs", {"A/B": "EST5", "C/D": "CET-1CEST,M3.5.0,M10.5.0/2"}, t, {"Asia/Gaza": ""}, 1),
+        ("a zone of the table missing from the tsv", {"A/B": "EST5"}, t, {"Asia/Gaza": ""}, 1),
+        ("a skipped zone not listed", {"A/B": "EST5", "C/D": "CET-1CEST,M3.5.0,M10.5.0/3"}, t, {}, 1),
+        ("a zone of the tsv missing from the table", {"A/B": "EST5", "C/D": "CET-1CEST,M3.5.0,M10.5.0/3", "E/F": "UTC0"}, t, {"Asia/Gaza": ""}, 1),
+    ]
+    for what, tsv, table, skip, want in cases:
+        got = len(agreement(tsv, table, skip))
+        if got != want:
+            print("tz_gen self-test: %s: %d disagreements, want %d" % (what, got, want))
+            return 1
+    print("tz_gen self-test: ok")
+    return 0
+
+
 def main():
+    if sys.argv[1:] == ["--self-test"]:
+        sys.exit(self_test())
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--zoneinfo", required=True, help="a compiled tzdata release's zoneinfo directory")
     ap.add_argument("--tzdb", default="lib/tz/tzdb.tsv")
+    ap.add_argument("--hist", default="lib/tz/tzhist.c")
     ap.add_argument("--oracle", default="lib/tz/test/transitions.tsv")
-    ap.add_argument("--skip", default="tools/tz_skip.txt", help="zones deliberately left out (see below)")
+    ap.add_argument("--skip", default="tools/tz_skip.txt", help="zones deliberately left out of tzdb.tsv (see below)")
+    ap.add_argument("--work", default="build/tz_gen", help="where the outputs wait for the checks")
     ap.add_argument("--horizon", type=float, default=None, help="UTC seconds: explicit transitions after it must be in the footer (default now)")
     a = ap.parse_args()
     horizon = a.horizon if a.horizon is not None else datetime.now(timezone.utc).timestamp()
@@ -260,6 +467,8 @@ def main():
     zones = {}
     scheduled = {}     # zone -> the date of its first explicit transition the footer does not reproduce
     windowed = {}      # zone -> the first year the oracle may read from it (its file holds earlier changes the footer lacks)
+    every = {}         # zone -> (footer, history or None, file times), every zone of the release
+    by_bytes = {}      # a file's bytes -> the zones that are that file
     for r, ds, fs in os.walk(root):
         ds[:] = [d for d in ds if d not in ("posix", "right")]
         for f in fs:
@@ -271,6 +480,8 @@ def main():
             if not footer:
                 die("%s: no footer rule" % name)
             rule = Rule(footer)
+            every[name] = (footer, history(name, trans, first, rule), [t[0] for t in trans])
+            by_bytes.setdefault(open(p, "rb").read(), []).append(name)
             n0 = len(notes)
             first_sched = check_future(name, trans, first, rule, horizon, notes)
             if len(notes) > n0:   # past changes the footer lacks: the oracle reads this zone only after them
@@ -283,19 +494,33 @@ def main():
     unlisted = sorted(set(scheduled) - set(skip))
     if unlisted:
         die("these zones disagree with their footer rule after the horizon (an explicit transition it lacks, or one it "
-            "predicts that the file lacks: a rule change tzdata has already scheduled), so the footer alone would be wrong from that date, the one case lib/tz does "
-            "not cover: %s. List a zone in %s to leave it out of tzdb.tsv (a decision), or stop here."
+            "predicts that the file lacks: a rule change tzdata has already scheduled), so the footer alone would be wrong from that date: "
+            "%s. List a zone in %s to leave it out of tzdb.tsv (it stays in tzhist.c, with its explicit transitions), or stop here."
             % ("; ".join("%s from %s" % (n, scheduled[n]) for n in unlisted), a.skip))
     stale = sorted(set(skip) - set(scheduled))
     if stale:
         die("%s lists %s, which agree with their footers now: remove the line" % (a.skip, ", ".join(stale)))
-    os.makedirs(os.path.dirname(a.tzdb), exist_ok=True)
-    with open(a.tzdb, "w") as f:
+
+    work = os.path.abspath(a.work)
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    w_tzdb, w_hist, w_oracle = (os.path.join(work, os.path.basename(x)) for x in (a.tzdb, a.hist, a.oracle))
+    with open(w_tzdb, "w") as f:
         f.write("# tzdata %s: name<TAB>rule, the TZif footer of each zone (tools/tz_gen.py)\n" % ver)
         if skip:
             f.write("# left out, for an explicit transition the footer does not reproduce (tools/tz_skip.txt): %s\n" % " ".join(sorted(skip)))
         for n in sorted(zones):
             f.write("%s\t%s\n" % (n, zones[n]))
+    table = [(n, every[n][0], every[n][1]) for n in sorted(every)]
+    nhist, ntrans = write_hist(w_hist, ver, table)
+    bad = agreement(read_tsv(w_tzdb), table, skip)
+    if bad:
+        die("tzhist.c and tzdb.tsv disagree, nothing written:\n  " + "\n  ".join(bad))
+    rc, out = libc_differential(root, w_hist, work)
+    if rc:
+        die("libc reads %s differently from lib/tz with the new history, nothing written:\n%s" % (root, out))
+    print(out.strip())
+
     zoneinfo.reset_tzpath(to=[root])
     by_rule = {}
     tab = os.path.join(root, "zone.tab")   # the canonical zones witness a rule before a backward link does
@@ -306,8 +531,7 @@ def main():
         if n not in windowed and by_rule.get(zones[n], ("", 0))[1] > FROM_YEAR:
             by_rule[zones[n]] = (n, FROM_YEAR)   # a zone read from the whole window is the better witness
         by_rule.setdefault(zones[n], (n, windowed.get(n, FROM_YEAR)))
-    os.makedirs(os.path.dirname(a.oracle), exist_ok=True)
-    with open(a.oracle, "w") as f:
+    with open(w_oracle, "w") as f:
         f.write("# tzdata %s, zoneinfo's transitions %d..%d: Z zone rule first_year, then T utc_s offset_before_min offset_after_min abbr_after (tools/tz_gen.py)\n"
                 % (ver, FROM_YEAR, TO_YEAR))
         for rule in sorted(by_rule):
@@ -315,9 +539,38 @@ def main():
             f.write("Z\t%s\t%s\t%d\n" % (zone, rule, y0))
             for t, b, af, ab in zi_transitions(zone, y0):
                 f.write("T\t%d\t%d\t%d\t%s\n" % (t, b, af, ab))
+        f.write("# tzdata %s, zoneinfo's history %d..%d of every distinct zone file: H zone; S utc_offset_s isdst abbr, its states "
+                "numbered from 0; I the state at %d-01-01 00:00 UTC; C seconds since the previous change (the first: since then) "
+                "and the state it changes to; A zone zone2, a zone whose file has the same bytes as zone2's (tools/tz_gen.py)\n"
+                % (ver, HIST_FROM, HIST_TO - 1, HIST_FROM))
+        aliases = []
+        groups = sorted((sorted(ns, key=lambda n: (n not in canon, n)) for ns in by_bytes.values()), key=lambda g: g[0])
+        for g in groups:
+            zone = g[0]
+            aliases += [(n, zone) for n in g[1:]]
+            first, changes = zi_history(zone, every[zone][2])
+            states = [first]
+            for _, st in changes:
+                if st not in states:
+                    states.append(st)
+            f.write("H\t%s\n" % zone)
+            for st in states:
+                f.write("S\t%d\t%d\t%s\n" % st)
+            f.write("I\t0\n")
+            prev = int(datetime(HIST_FROM, 1, 1, tzinfo=timezone.utc).timestamp())
+            for t, st in changes:
+                f.write("C\t%d\t%d\n" % (t - prev, states.index(st)))
+                prev = t
+        for n, zone in sorted(aliases):
+            f.write("A\t%s\t%s\n" % (n, zone))
+
+    for src, dst in ((w_tzdb, a.tzdb), (w_hist, a.hist), (w_oracle, a.oracle)):
+        os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
+        shutil.move(src, dst)
     for n in notes:
         print("tz_gen: note:", n, file=sys.stderr)
-    print("tz_gen: tzdata %s: %d zones, %d distinct rules, %d rule bytes" % (ver, len(zones), len(by_rule), sum(len(r) for r in by_rule)))
+    print("tz_gen: tzdata %s: %d zones in tzdb.tsv, %d distinct rules, %d rule bytes; %d zones in tzhist.c, %d distinct histories, %d transitions"
+          % (ver, len(zones), len(by_rule), sum(len(r) for r in by_rule), len(table), nhist, ntrans))
 
 
 if __name__ == "__main__":
