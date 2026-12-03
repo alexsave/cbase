@@ -1563,6 +1563,7 @@ static void mcp_schema_tool(cb_jw *w, const cb_mcp_tool *t) {
     cb_jw_obj(w);
     cb_jw_kstr(w, "type", "object");
     mcp_schema_props(w, t->params, t->n_params);
+    if (t->flags & CB_MCP_STRICT) cb_jw_kbool(w, "additionalProperties", false);
     cb_jw_end(w);
 }
 

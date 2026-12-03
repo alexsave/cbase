@@ -17,7 +17,7 @@
 #include <string.h>
 
 #define MCP_NAME_MAX   64
-#define MCP_FLAGS_ALL  (CB_MCP_READ_ONLY | CB_MCP_DESTRUCTIVE | CB_MCP_IDEMPOTENT | CB_MCP_SLOW)
+#define MCP_FLAGS_ALL  (CB_MCP_READ_ONLY | CB_MCP_DESTRUCTIVE | CB_MCP_IDEMPOTENT | CB_MCP_SLOW | CB_MCP_STRICT)
 #define MCP_KINDS_ALL  (CB_MCP_STRING | CB_MCP_INTEGER | CB_MCP_NUMBER | CB_MCP_BOOLEAN | CB_MCP_OBJECT | CB_MCP_ARRAY | CB_MCP_NULL)
 #define MCP_BODY_DEFAULT ((size_t)1 << 20)
 #define MCP_PATH_MAX   160   // a parameter's path in a refusal ("filter.tags[3]")
@@ -163,7 +163,8 @@ typedef struct {
 } refusal;
 
 static bool refuse(refusal *r, const char *path, const char *what) {
-    snprintf(r->why, sizeof r->why, "argument %s: %s", path, what);
+    if (path[0]) snprintf(r->why, sizeof r->why, "argument %s: %s", path, what);
+    else snprintf(r->why, sizeof r->why, "arguments: %s", what);   // the top level has no name
     return false;
 }
 
@@ -288,7 +289,7 @@ static void tools_call(cb_ctx *ctx, const cb_user *who, const cb_js_mcp_msg *m, 
         return;
     }
     refusal why;
-    if (!valid_object(args, tool->params, tool->n_params, false, "", &why)) {
+    if (!valid_object(args, tool->params, tool->n_params, (tool->flags & CB_MCP_STRICT) != 0, "", &why)) {
         send_error(res, 200, m->id, CB_MCP_ERR_PARAMS, why.why);
         return;
     }

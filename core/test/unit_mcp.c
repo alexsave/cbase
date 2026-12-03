@@ -724,6 +724,42 @@ static void input_schema_byte_for_byte(void) {
     cb_buf_free(&b);
 }
 
+// CB_MCP_STRICT: a tool's top-level arguments refuse a member the params do not name, as a param's
+// .strict does inside it; a tool without the flag still ignores one.
+static const cb_mcp_param KNOWN[] = { { .name = "known", .kinds = CB_MCP_INTEGER } };
+static cb_mcp_tool g_strict_tools[] = {
+    { .name = "tight", .description = "Strict.", .params = KNOWN, .n_params = 1, .flags = CB_MCP_STRICT, .fn = t_probe },
+    { .name = "loose", .description = "Loose.", .params = KNOWN, .n_params = 1, .fn = t_probe },
+};
+
+static void a_strict_tool_refuses_an_unknown_argument(void) {
+    app_init();
+    g_app.mcp_tools = g_strict_tools;
+    boot("/mcp", "https://good.example");
+    sign_in();
+    char m[256];
+    g_trace[0] = 0;
+    call("tight", "{\"known\":1,\"extra\":2}");
+    T_EQ_INT(g_a.status, 200);
+    T_EQ_INT((int)err_code(), CB_MCP_ERR_PARAMS);
+    T_EQ_STR(err_message(m, sizeof m), "arguments: has an unknown member \"extra\"");
+    T_CHECK(strstr(g_trace, "fn,") == NULL);
+    g_trace[0] = 0;
+    call("tight", "{\"known\":1}");
+    T_CHECK(strstr(g_trace, "fn,") != NULL);
+    T_EQ_INT(cb_json_find(g_a.body, g_a.len, "result", NULL), CB_JSON_OBJ);
+    g_trace[0] = 0;
+    call("loose", "{\"known\":1,\"extra\":2}");
+    T_CHECK(strstr(g_trace, "fn,") != NULL);
+    T_EQ_INT(cb_json_find(g_a.body, g_a.len, "result", NULL), CB_JSON_OBJ);
+    post("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}");
+    T_CHECK(strstr(g_a.body, "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"known\":{\"type\":\"integer\"}},"
+                             "\"additionalProperties\":false}") != NULL);
+    char *second = strstr(g_a.body, "\"name\":\"loose\"");
+    T_CHECK(second != NULL && strstr(second, "additionalProperties") == NULL);
+    teardown();
+}
+
 static void tools_list_keeps_the_table(void) {
     setup();
     sign_in();
@@ -1185,9 +1221,11 @@ static void boot_refuses_a_malformed_table(void) {
     T_EQ_INT(check_tools(t, 2), CB_E_INVALID);
     T_CHECK(err_has("has no function"));
     t[1].fn = t_other;
-    t[1].flags = 0x10;
+    t[1].flags = 0x20;
     T_EQ_INT(check_tools(t, 2), CB_E_INVALID);
     T_CHECK(err_has("unknown flag"));
+    t[1].flags = CB_MCP_STRICT;
+    T_EQ_INT(check_tools(t, 2), CB_OK);
     t[1].flags = 0;
     t[1].n_params = 1;   // and no params
     T_EQ_INT(check_tools(t, 2), CB_E_INVALID);
@@ -1291,6 +1329,7 @@ int main(void) {
     T_RUN(an_unknown_member_is_cut_on_a_character);
     T_RUN(input_schema_byte_for_byte);
     T_RUN(tools_list_keeps_the_table);
+    T_RUN(a_strict_tool_refuses_an_unknown_argument);
     T_RUN(before_runs_first_and_may_answer);
     T_RUN(what_the_function_answers);
     T_RUN(the_result_cap_counts_the_encoded_answer);
