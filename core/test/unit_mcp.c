@@ -283,7 +283,7 @@ static cb_config g_cfg;
 static cb_ctx g_ctx;
 static cb_app g_app;
 
-typedef enum { M_TEXT, M_FAIL, M_BAD_ARGS, M_RC, M_LARGE, M_STRUCT, M_MISUSE, M_ECHO } fn_mode;
+typedef enum { M_TEXT, M_FAIL, M_BAD_ARGS, M_RC, M_LARGE, M_STRUCT, M_MISUSE, M_ECHO, M_BAD_ARGS_UTF8 } fn_mode;
 static fn_mode g_mode;
 static char g_trace[256];
 static char g_before_mode;   // 0 none, 'f' fail, 'b' bad args, 't' a preamble
@@ -304,6 +304,9 @@ static int t_probe(cb_ctx *ctx, const cb_user *who, cb_mcp_val args, cb_mcp_resu
         return CB_OK;
     case M_BAD_ARGS:
         cb_mcp_bad_args(out, "text and n disagree");
+        return CB_OK;
+    case M_BAD_ARGS_UTF8:
+        cb_mcp_bad_args(out, "bad \xff byte");
         return CB_OK;
     case M_RC:
         cb_mcp_text(out, "secret partial output", 21);
@@ -752,14 +755,25 @@ static void what_the_function_answers(void) {
     call("probe", "{\"text\":\"t\"}");
     T_EQ_INT(g_a.status, 200);
     T_CHECK(body_is("{\"jsonrpc\":\"2.0\",\"id\":9,\"error\":{\"code\":-32602,\"message\":\"text and n disagree\"}}"));
-    // Anything but CB_OK: -32603, logged with the tool's name, and nothing of what it wrote is sent.
-    g_mode = M_RC;
+    // A refusal's message that is not UTF-8 would put invalid JSON on the wire: it is a misuse, -32603, logged.
+    g_mode = M_BAD_ARGS_UTF8;
     uint64_t seq = cb_log_last_seq();
     call("probe", "{\"text\":\"t\"}");
     T_EQ_INT(g_a.status, 200);
     T_CHECK(body_is("{\"jsonrpc\":\"2.0\",\"id\":9,\"error\":{\"code\":-32603,\"message\":\"internal error\"}}"));
     cb_log_entry e[16];
     size_t n = cb_log_read(seq, CB_LOG_WARN, e, 16);
+    bool misused = false;
+    for (size_t i = 0; i < n; i++)
+        if (strstr(e[i].msg, "tool probe: its result could not be written") != NULL) misused = true;
+    T_CHECK(misused);
+    // Anything but CB_OK: -32603, logged with the tool's name, and nothing of what it wrote is sent.
+    g_mode = M_RC;
+    seq = cb_log_last_seq();
+    call("probe", "{\"text\":\"t\"}");
+    T_EQ_INT(g_a.status, 200);
+    T_CHECK(body_is("{\"jsonrpc\":\"2.0\",\"id\":9,\"error\":{\"code\":-32603,\"message\":\"internal error\"}}"));
+    n = cb_log_read(seq, CB_LOG_WARN, e, 16);
     bool logged = false;
     for (size_t i = 0; i < n; i++) {
         if (strcmp(e[i].msg, "tool probe: CB_E_IO") == 0) logged = true;
