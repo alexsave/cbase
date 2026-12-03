@@ -402,7 +402,7 @@ body | curl -sS -o /dev/null -w '%{http_code}\n' --data-binary @- -H 'Content-Ty
 ```
 
 Run it against `http://127.0.0.1:8642` before the proxy is up, so the server is not yet reachable from outside.
-The answer is `200` for an account made, `409` for a name already taken, `429` after 5 sign-ups from one address in an hour, and `400` for a refusal.
+The answer is `200` for an account made, `409` for a name already taken, `403` once the owner's account exists on a product that serves one person (below), `429` after 5 sign-ups from one address in an hour, and `400` for a refusal.
 The password rules are the platform's: at least 8 characters, at most 72 bytes, not one of the most common passwords (`password` is refused), and not the username.
 The username is at most 64 bytes.
 Both lengths are one byte and the script counts characters, so it is for names and passwords of ASCII text.
@@ -411,12 +411,24 @@ Sign in to the connector with the same name and password.
 The other way is `CBASE_OAUTH_ALLOW_SIGNUP=1` for the first run only.
 The login page then offers "Create account", and the first person to connect makes the owner account on the page itself.
 That works with `auth_routes` off, and was run so.
-Remove the setting, and restart, as soon as the account exists: while it is on, anyone who reaches the login page can make an account (limited to 5 an hour from one address and 60 an hour in all).
+On a product that serves one person the page offers it only until that account exists (below); on any other product, remove the setting, and restart, as soon as the account exists: while it is on, anyone who reaches the login page can make an account (limited to 5 an hour from one address and 60 an hour in all).
+
+### One account, enforced by the server
+
+A product used by one person (openloops) sets `one_account` in its `cb_app` (`core/include/cbase/app.h`), and from then on the server makes exactly one account, ever: no setting turns it off.
+The first account is made the normal way, by `signup.sh` above or by the login page with `CBASE_OAUTH_ALLOW_SIGNUP=1`.
+Once it exists, every way of making another is refused by the store itself, in the same transaction as the insert, so two sign-ups racing on an empty database make one account between them:
+- `POST /v1/auth/signup` answers `403` with the account code `CBW_ACCOUNT_E_CLOSED` (`client/include/cbase/auth_wire.h`);
+- the OAuth login page stops offering "Create account", and a sign-up step sent anyway answers `403` with "Sign-up is closed";
+- Sign in with Apple refuses an identity no account has with `CBW_ACCOUNT_E_CLOSED`, while an identity linked to the owner's account signs in as before.
+Deleting the owner's account opens the server to one new account again.
+Leaving `CBASE_OAUTH_ALLOW_SIGNUP=1` and `auth_routes` on is then harmless, though the steps below still narrow what the server answers.
 
 ### Closing public signup
 
 While the app sets `auth_routes`, anyone who reaches `/v1/auth/signup` can make an account (rate limited as above), and an account is all the login page asks for.
-For a server that has one owner, make the owner first and then turn the account routes off.
+A product that sets `one_account` has this closed by the server once its owner exists (above).
+For a server that has one owner on a product that does not set it, make the owner first and then turn the account routes off.
 The OAuth login does not need them: `cb_app.oauth_server` is enough, and the account module is built whenever the app keeps the platform's store.
 This was run: a build of `example/mcp_todo` with `.auth_routes = false`, on the database that already held the owner, answers `404` at `/v1/auth/signup`, and the owner's whole OAuth trip (registration, login, consent, token, a `tools/call` at `/mcp`) works.
 So the steps are: make the owner with `auth_routes` true, change the app's `.auth_routes = true` to `false` in its `cb_app`, rebuild and restart.
