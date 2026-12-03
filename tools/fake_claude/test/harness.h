@@ -1,6 +1,5 @@
-/* Shared by the fake_claude tests: run a program and keep what it printed, find a free port, start the example
- * server and wait for its port, and a check that prints where it failed. Built with -std=c11 and no -D: the
- * feature macros below are the file's own (on Darwin _POSIX_C_SOURCE alone hides INADDR_LOOPBACK). */
+/* Shared by the fake_claude tests: run a program and keep what it printed, wait for a port, and a check that prints
+ * where it failed. Built with -std=c11 and no -D: the feature macros below are the file's own (on Darwin _POSIX_C_SOURCE alone hides INADDR_LOOPBACK). */
 #ifndef FC_HARNESS_H
 #define FC_HARNESS_H
 #ifndef _POSIX_C_SOURCE
@@ -40,16 +39,6 @@ static int fails = 0;
 static void msleep(int ms) {
     struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
     nanosleep(&ts, NULL);
-}
-
-static int free_port(void) {
-    int s = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
-    socklen_t n = sizeof a;
-    int port = -1;
-    if (s >= 0 && bind(s, (struct sockaddr *)&a, sizeof a) == 0 && getsockname(s, (struct sockaddr *)&a, &n) == 0) port = ntohs(a.sin_port);
-    if (s >= 0) close(s);
-    return port;
 }
 
 static bool port_open(int port) {
