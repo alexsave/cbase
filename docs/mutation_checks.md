@@ -2382,6 +2382,7 @@ Each was run on the test named, restored by editing back, and the file touched a
 - tools/tz_gen.py: a window that stops counting at two offsets -> the self-test red (`15 transitions inside one window: 2 offsets counted, want 16`).
 - On tzdata 2026f the fullest window of any zone holds 2 offsets, against a limit of 16 (printed by `make tz-update`).
 - Item 7, RFC 8536's range of a utoff (tools/tz_gen.py's self-test, the cases -89999 and 93599 taken, -90000, 93600, -2**31 and 2**31-1 refused). The bounds widened to the 32-bit range -> red (`a type with utoff -90000 is taken, want refused`); the lower bound off by one (-89998) -> red (-89999 refused); the upper bound off by one either way (93598, 93600) -> red.
+
 ## Local backups, dailies, hook and check-in (2026-12-03: backup-local)
 
 All in providers/local/src/store/ (blob_dir.c, backup.c, backup_hook.c); the test is providers/local/test/unit_backup_local.c.
