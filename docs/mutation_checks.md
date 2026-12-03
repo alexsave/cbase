@@ -2608,3 +2608,5 @@ The test rig runs a loop and a spawner on their own thread, as serve does.
 - backup.c: a daily's check-in not clearing the debt -> `a_check_in_follows_success_and_failure` `g_nreq == 4`.
 - backup.c: the recovery said though the day's hook failed -> `a_failing_hook_pings_fail_and_not_success` `g_nreq == 2`.
 - backup.c: the day of a failed hook not kept -> `a_failing_hook_pings_fail_and_not_success` `g_nreq == 2`.
+- blob_dir.c: errno read after the log line instead of saved before it -> `a_directory_that_is_not_safe_is_refused` `rc_closed == CB_E_NOT_FOUND` (stderr closed, so the log's write leaves EBADF).
+- Not mutated, because no assertion can see it: the fsync of each parent directory after a mkdir in make_parents (blob_dir.c), like the other fsyncs of the section.
