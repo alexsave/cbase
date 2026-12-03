@@ -2476,3 +2476,8 @@ providers/local/ops/mac_app.sh health(); the test is providers/local/ops/test/ma
 - The repro first: with health() taking any 200 (the code before this change), the stub answering the public name's placeholder ("<host> is up") -> red at `upgrade fails when a 200 is not cbase serve's health` and `status reports a 200 that is not cbase serve's health` (got `0 no`).
 - The `"ok cbase "*` case widened to `*` -> the same two red.
 - The "is not cbase serve's /health" message dropped (the no-answer line for both) -> the same two red on their `out_has` half.
+
+## The resident AWS CLI's INT in the gap after the fork (2026-12-03: resident-int-gap)
+
+tools/cbase.d/test/aws_resident.py serve_one; the test is tools/cbase.d/test/aws_resident_test.sh (CBASE_TEST_AWS=resident), held_signal with its 2 s gap (CBASE_TEST_RESIDENT_SIGNAL_GAP_S).
+- The `signal.signal(signal.SIGINT, signal.SIG_DFL)` before the fork removed -> red at `INT in the gap before the child sets its handlers: the client ended with status 0, not 130`; restored -> `aws_resident_test: ok` three runs in a row.
