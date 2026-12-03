@@ -987,7 +987,7 @@ static struct {
     atomic_int  stop;
     pthread_t   th;
     atomic_int  stripped, unchanged, refused;
-    char        refused_path[4][96];
+    char        refused_path[4][112];   // the method (15), a blank, 80 bytes of the target
 } g_px;
 
 // Reads one HTTP message (head and its Content-Length body) from fd into `in`.
@@ -1166,7 +1166,8 @@ static void the_trip_behind_a_prefix(void) {
     g_port = free_port();
     A(0, g_srv_port > 0 && g_port > 0 && g_srv_port != g_port);
     snprintf(g_origin, sizeof g_origin, "http://127.0.0.1:%d", g_port);
-    snprintf(g_pub, sizeof g_pub, "%s" PREFIX, g_origin);
+    const int pn = snprintf(g_pub, sizeof g_pub, "%s" PREFIX, g_origin);
+    A(0, pn > 0 && (size_t)pn < sizeof g_pub);
     A(0, px_start(g_port));
     server_start("CBASE_TRUSTED_PROXIES=127.0.0.1");
 
@@ -1244,8 +1245,9 @@ static void the_trip_behind_a_prefix(void) {
         f_add(&f, "scope", "mcp");
         f_add(&f, "resource", resource);
         f_add(&f, "state", "prefix-state");
-        snprintf(url, sizeof url, "%s?%s", authz_ep, f_str(&f));
+        const int n = snprintf(url, sizeof url, "%s?%s", authz_ep, f_str(&f));
         f_free(&f);
+        A(17, n > 0 && (size_t)n < sizeof url);
     }
     A(17, rqu("GET", url, NULL, NULL, &r) == 200);
     char action[700];
