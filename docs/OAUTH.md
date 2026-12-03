@@ -117,8 +117,8 @@ The three form-bodied routes read `application/x-www-form-urlencoded` only.
 
 | Method and path | Answer |
 |---|---|
-| `GET /.well-known/oauth-protected-resource` and `GET /.well-known/oauth-protected-resource<CBASE_OAUTH_RESOURCE_PATH>` | RFC 9728 document: `resource`, `authorization_servers` (the issuer), `scopes_supported` (`CBASE_OAUTH_SCOPES`), `bearer_methods_supported ["header"]` |
-| `GET /.well-known/oauth-authorization-server` | RFC 8414 document (section 2, step 3); `offline_access` is listed here only |
+| `GET /.well-known/oauth-protected-resource` and `GET /.well-known/oauth-protected-resource<CBASE_OAUTH_RESOURCE_PATH>` (and, when the issuer has a path, `GET /.well-known/oauth-protected-resource<issuer path><CBASE_OAUTH_RESOURCE_PATH>`) | RFC 9728 document: `resource`, `authorization_servers` (the issuer), `scopes_supported` (`CBASE_OAUTH_SCOPES`), `bearer_methods_supported ["header"]` |
+| `GET /.well-known/oauth-authorization-server` (and, when the issuer has a path, `GET /.well-known/oauth-authorization-server<issuer path>`) | RFC 8414 document (section 2, step 3); `offline_access` is listed here only |
 
 Both are `200` with `Content-Type: application/json` and `Access-Control-Allow-Origin: *`.
 `503` when `CBASE_PUBLIC_URL` is empty or unusable.
@@ -258,7 +258,7 @@ The settings:
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `CBASE_PUBLIC_URL` | derived from `CBASE_LISTEN` in dev mode, required otherwise | The issuer, and the host of the resource. Written as the person types it, `https://mcp.example.com`, the origin alone. Outside dev mode boot refuses to serve unless it is `https://` in lowercase, a host and an optional port, and nothing after (the MCP spec wants every authorization server endpoint on HTTPS); dev mode allows http |
+| `CBASE_PUBLIC_URL` | derived from `CBASE_LISTEN` in dev mode, required otherwise | The issuer, and the host of the resource. Written as the person types it, `https://mcp.example.com`, or with the path prefix a proxy strips (`https://mcp.example.com/openloops`, section 4.1). Outside dev mode boot refuses to serve unless it is `https://` in lowercase, a host, an optional port and an optional path of segments written with letters, digits and `-` `.` `_` `~` (no trailing slash, no empty or dot segment, no query or fragment) and nothing after (the MCP spec wants every authorization server endpoint on HTTPS); dev mode allows http |
 | `CBASE_OAUTH_RESOURCE_PATH` | `/mcp` | The protected resource's path on this host. Starts with `/`, a path alone, at most 128 bytes. The resource is the issuer plus this |
 | `CBASE_OAUTH_REDIRECT_ALLOW` | `https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,http://localhost,http://127.0.0.1` | The redirect URIs a client may register, a comma list of prefixes compared on parsed parts (scheme, host, port, path), never as a string. The two loopback entries accept any port. At most 1024 bytes |
 | `CBASE_OAUTH_SCOPES` | `mcp` | The scopes the server grants, space-separated |
@@ -266,6 +266,62 @@ The settings:
 | `CBASE_OAUTH_CODE_TTL_S` | `60` | An authorization code's life in seconds, 10 to 600 |
 | `CBASE_OAUTH_REGISTER_BURST` | `20` | Client registrations an hour from one address, 1 to 10000 |
 | `CBASE_TRUSTED_PROXIES` | empty | A comma list of IPv4 and IPv6 addresses and CIDRs (at most 16), the reverse proxies in front of `cbase serve` that the operator runs. A request whose socket peer is in the list has its `Forwarded` (`for=`) or `X-Forwarded-For` header read for the client's address, taking the right-most entry that is not itself in the list; any other peer's header is ignored. Empty means no forwarded header is ever believed. A bad entry refuses the start with a sentence naming it |
+
+### 4.1 Behind a path prefix
+
+An app can be served under a path of a shared host, for example `https://us-east-3.alexsave.com/openloops`, by a reverse proxy that strips the prefix.
+`CBASE_PUBLIC_URL` is then written with the prefix, `https://us-east-3.alexsave.com/openloops`, and it is the issuer.
+Every URL the server writes is built from it:
+
+| What | URL |
+|---|---|
+| The issuer, and the `iss` of a redirect | `https://host/openloops` |
+| The authorize, token, register and revoke endpoints | `https://host/openloops/authorize`, `/token`, `/register`, `/revoke` |
+| The action of the login and consent forms | the authorize URL, `https://host/openloops/authorize` |
+| The resource (issuer plus `CBASE_OAUTH_RESOURCE_PATH`) | `https://host/openloops/mcp` |
+| The `resource_metadata` of a 401 (RFC 9728 section 3.1: the well-known segment goes between the host and the path) | `https://host/.well-known/oauth-protected-resource/openloops/mcp` |
+| The server's metadata a client builds from the issuer (RFC 8414 section 3.1, the same insertion) | `https://host/.well-known/oauth-authorization-server/openloops` |
+
+With no path in the issuer the 401's `resource_metadata` is what it was before issuers could carry a path, byte for byte (`<issuer>/.well-known/oauth-protected-resource<resource path>`), and no route is added.
+
+What the proxy must route:
+
+| Request | To the app as |
+|---|---|
+| `/openloops/*` | the same path with `/openloops` removed (`/openloops/authorize` is `/authorize`, `/openloops/mcp` is `/mcp`) |
+| `/.well-known/oauth-protected-resource/openloops/*` | unchanged |
+| `/.well-known/oauth-authorization-server/openloops` | unchanged |
+
+Anything else under the host is not this app's, and a client that follows only the URLs above never asks for it.
+The app answers the protected resource's document at `/.well-known/oauth-protected-resource`, at that plus the resource path and at that plus the issuer's path and the resource path, and the server's document at `/.well-known/oauth-authorization-server` and at that plus the issuer's path; each is one route, and two spellings that are the same string (an issuer with no path) are registered once.
+The proxy sets the client's address for serve as in RUNBOOK.md section 6 (`CBASE_TRUSTED_PROXIES=127.0.0.1`).
+
+A Caddyfile for it, validated with `caddy validate` (Caddy 2.11.9):
+
+```
+us-east-3.alexsave.com {
+    handle_path /openloops/* {
+        reverse_proxy 127.0.0.1:8642 {
+            header_up -Forwarded
+            header_up X-Forwarded-For {remote_host}
+        }
+    }
+    handle /.well-known/oauth-protected-resource/openloops/* {
+        reverse_proxy 127.0.0.1:8642 {
+            header_up -Forwarded
+            header_up X-Forwarded-For {remote_host}
+        }
+    }
+    handle /.well-known/oauth-authorization-server/openloops {
+        reverse_proxy 127.0.0.1:8642 {
+            header_up -Forwarded
+            header_up X-Forwarded-For {remote_host}
+        }
+    }
+}
+```
+
+`example/mcp_todo/test/smoke_mcp_todo.c` check (17) plays the whole trip through a small proxy that does exactly this routing and answers 404 to every other path, so a URL of the flow that leaves the prefix fails the test.
 
 The address matters because every limit above and the sign-in buckets are per address: behind a proxy, `CBASE_TRUSTED_PROXIES` is what lets each person have an address of their own, and left empty every person shares the proxy's.
 `CBASE_JWT_SECRET` also derives the form-token key (section 7); `CBASE_JWT_TTL` (3600) is the access token's life.
