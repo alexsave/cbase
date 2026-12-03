@@ -36,6 +36,10 @@ void cb_backup_counts(const cb_backup *b, long *ok, long *failed);
 //   keep_days  0: no dailies. Else once per UTC day the first successful backup is also kept under
 //              "<key>.daily/<YYYY-MM-DD>", and dailies from keep_days days back and older are deleted
 //              (the blob's del; a place without one keeps them, said once in the log).
+//              Only a day after the last daily gets one (a clock stepped back writes none), the sweep is
+//              skipped when the day is more than two days past the last daily (a clock that jumped), and the
+//              last daily's day is read at the first backup from "<db>.backup-daily" and, for a directory
+//              place, from today's file, so a restart keeps no second daily.
 //   dir        the directory place's root (the hook is handed the copy's path under it), NULL for a bucket
 //              (the hook is handed the key).
 //   hook       an executable run after each daily copy (backup_hook.h), timeout hook_timeout_s.
