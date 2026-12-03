@@ -6,11 +6,14 @@
 #include "net/trusted_proxy.h"
 #include "net/viewer_addr.h"
 
+#include "util/err.h"
+#include "util/log.h"
 #include "util/str.h"
 #include "util/uuid.h"
 
 #include <arpa/inet.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -97,6 +100,11 @@ uint64_t cb_limit_hash(cb_limit_kind kind, const char *key) {
     return h ? h : 1;
 }
 
+// The app's limits (cb_app_limit): kind CB_LIMIT_KINDS + i is the app's limit i. Written at boot under
+// g_mu, copied out under it, so a test that installs another table is safe.
+static cb_app_limit g_app[CB_APP_LIMITS_MAX];
+static int g_n_app;
+
 static bool take_or_peek(cb_limit_kind kind, const char *key, int64_t now_ms, int *retry_s, bool take);
 
 _Static_assert(CB_CONFIG_LIMITS == CB_LIMIT_ADMIN_FAIL_IP, "config.h: one CBASE_LIMIT_ setting per rule before the admin one");
@@ -116,18 +124,42 @@ void cb_limit_set_register_burst(int burst) {
     if (burst > 0) cb_limit_rules[CB_LIMIT_REGISTER_IP].burst = burst;
 }
 
+// The platform's own kinds only: an app's limit is reached through cb_app_limit_take, never by a kind
+// number a caller computed.
 bool cb_limit_take(cb_limit_kind kind, const char *key, int64_t now_ms, int *retry_s) {
+    if (kind >= CB_LIMIT_KINDS) { if (retry_s) *retry_s = 0; return true; }
     return take_or_peek(kind, key, now_ms, retry_s, true);
 }
 
 bool cb_limit_peek(cb_limit_kind kind, const char *key, int64_t now_ms, int *retry_s) {
+    if (kind >= CB_LIMIT_KINDS) { if (retry_s) *retry_s = 0; return true; }
     return take_or_peek(kind, key, now_ms, retry_s, false);
+}
+
+// The rule of platform kind or app kind `kind`, copied out; false for a kind that is neither.
+static bool rule_of(int kind, cb_limit_rule *out) {
+    if (kind < 0) return false;
+    if (kind < CB_LIMIT_KINDS) {
+        *out = cb_limit_rules[kind];
+        return true;
+    }
+    bool found = false;
+    pthread_mutex_lock(&g_mu);
+    if (kind - CB_LIMIT_KINDS < g_n_app) {
+        const cb_app_limit *a = &g_app[kind - CB_LIMIT_KINDS];
+        *out = (cb_limit_rule){ a->name, a->burst, a->window_ms };
+        found = true;
+    }
+    pthread_mutex_unlock(&g_mu);
+    return found;
 }
 
 static bool take_or_peek(cb_limit_kind kind, const char *key, int64_t now_ms, int *retry_s, bool take) {
     if (retry_s) *retry_s = 0;
-    if ((int)kind < 0 || kind >= CB_LIMIT_KINDS || !key || !key[0]) return true;
-    const cb_limit_rule *r = &cb_limit_rules[kind];
+    if (!key || !key[0]) return true;
+    cb_limit_rule rule;
+    if (!rule_of((int)kind, &rule)) return true;
+    const cb_limit_rule *r = &rule;
     const double rate = (double)r->burst / (double)r->window_ms;   // tokens per ms
     uint64_t h = cb_limit_hash(kind, key);
     pthread_mutex_lock(&g_mu);
@@ -161,6 +193,64 @@ static bool take_or_peek(cb_limit_kind kind, const char *key, int64_t now_ms, in
     if (!ok && retry_s) *retry_s = (int)((1.0 - b->tokens) / rate / 1000.0) + 1;
     pthread_mutex_unlock(&g_mu);
     return ok;
+}
+
+// ---- the app's limits -----------------------------------------------------------------------------
+
+#define APP_LIMIT_NAME 32
+#define APP_LIMIT_WINDOW_MIN_MS 1000
+#define APP_LIMIT_WINDOW_MAX_MS (24LL * 60 * 60 * 1000)
+
+static int bad_entry(char *err, size_t cap, int i, const cb_app_limit *d, const char *why) {
+    snprintf(err, cap, "the app's limits table: entry %d (\"%s\"): %s", i, d->name ? d->name : "", why);
+    return CB_E_INVALID;
+}
+
+int cb_app_limits_set(const cb_app_limit *defs, int n, char *err, size_t cap) {
+    if (n < 0 || (n > 0 && !defs)) {
+        snprintf(err, cap, "the app's limits table: %d entries and no table", n);
+        return CB_E_INVALID;
+    }
+    if (n > CB_APP_LIMITS_MAX) {
+        snprintf(err, cap, "the app's limits table: %d entries, at most %d", n, CB_APP_LIMITS_MAX);
+        return CB_E_INVALID;
+    }
+    for (int i = 0; i < n; i++) {
+        const cb_app_limit *d = &defs[i];
+        const char *name = d->name ? d->name : "";
+        size_t len = strlen(name);
+        if (len == 0) return bad_entry(err, cap, i, d, "the name is empty");
+        if (len > APP_LIMIT_NAME) return bad_entry(err, cap, i, d, "the name is longer than 32 characters");
+        for (size_t k = 0; k < len; k++) {
+            char c = name[k];
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+                return bad_entry(err, cap, i, d, "the name has a character outside a-z, 0-9 and _");
+        }
+        for (int j = 0; j < i; j++)
+            if (strcmp(defs[j].name, name) == 0) return bad_entry(err, cap, i, d, "the name is used by an earlier entry");
+        if (d->burst < 1) return bad_entry(err, cap, i, d, "the burst is below 1");
+        if (d->window_ms < APP_LIMIT_WINDOW_MIN_MS || d->window_ms > APP_LIMIT_WINDOW_MAX_MS)
+            return bad_entry(err, cap, i, d, "the window is outside 1000 to 86400000 ms");
+    }
+    pthread_mutex_lock(&g_mu);
+    memset(g_app, 0, sizeof g_app);
+    if (n > 0) memcpy(g_app, defs, (size_t)n * sizeof defs[0]);
+    g_n_app = n;
+    pthread_mutex_unlock(&g_mu);
+    return CB_OK;
+}
+
+bool cb_app_limit_at(int limit, const char *key, int64_t now_ms, int *retry_s, bool take) {
+    pthread_mutex_lock(&g_mu);
+    const int n = g_n_app;
+    pthread_mutex_unlock(&g_mu);
+    if (limit < 0 || limit >= n) {
+        static atomic_flag logged = ATOMIC_FLAG_INIT;
+        if (!atomic_flag_test_and_set(&logged)) CB_ERROR("limits", "app limit index %d is outside its table of %d: refused", limit, n);
+        if (retry_s) *retry_s = 1;
+        return false;
+    }
+    return take_or_peek((cb_limit_kind)(CB_LIMIT_KINDS + limit), key, now_ms, retry_s, take);
 }
 
 void cb_limits_reset(void) {

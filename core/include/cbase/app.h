@@ -90,6 +90,20 @@ typedef struct {
     const char *detail;  // the call a row opens, or NULL
 } cb_admin_panel;
 
+// An APP-DECLARED RATE LIMIT: a token bucket per key (rate_limits.h): `burst` takes at once, refilled
+// evenly over `window_ms`. The app keeps an enum beside its table (as for metrics) and takes by index:
+// cb_app_limit_take(ctx, L_WRITES, user_id, &retry_s). The platform owns the buckets, the clock and
+// the 429; boot refuses a table whose entry has a name that is empty, longer than 32 characters, outside
+// [a-z0-9_] or already used, a burst below 1, a window outside 1000..86400000 ms, or more than
+// CB_APP_LIMITS_MAX entries. The numbers are the product's own: no setting overrides them.
+typedef struct {
+    const char *name;        // "writes": 1..32 of [a-z0-9_], unique in its table (the logs name it)
+    int         burst;       // >= 1
+    int64_t     window_ms;   // 1000 .. 86400000
+} cb_app_limit;
+
+#define CB_APP_LIMITS_MAX 16
+
 struct cb_app {
     const char          *name;            // "example": the log tag, later the stack and the key namespace
     const cb_route_list *const *routes;   // n_route_lists of them
@@ -170,6 +184,10 @@ struct cb_app {
     // NULL / 0: none, and no such route.
     const struct cb_metric_def_s *metrics;
     int                  n_metrics;
+    // The rate limits the app declares (cb_app_limit above, rate_limits.h): the table must outlive the
+    // process (a static one). NULL / 0: none.
+    const cb_app_limit  *limits;
+    int                  n_limits;
     // The domain of the account emails a username derives (auth/auth_http.h, "A name is an
     // account"): hex(SHA-256(name))[:16] "@" it. Fixed for the life of the app's store, since every
     // account is found by it. NULL: no accounts by name (the name routes answer 503).
