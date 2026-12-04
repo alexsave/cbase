@@ -195,6 +195,11 @@ static int f_user_delete(cb_store *s, const char *id) {
         for (int j = 0; j < f->n_tokens; j++)
             if (strcmp(f->tokens[j].user_id, id) != 0) f->tokens[k++] = f->tokens[j];
         f->n_tokens = k;
+        // The SQL store's user_delete takes the account's passkeys too.
+        k = 0;
+        for (int j = 0; j < f->n_passkeys; j++)
+            if (strcmp(f->passkeys[j].user_id, id) != 0) f->passkeys[k++] = f->passkeys[j];
+        f->n_passkeys = k;
     }
     pthread_mutex_unlock(&f->mu);
     return i >= 0 ? CB_OK : CB_E_NOT_FOUND;
