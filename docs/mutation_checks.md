@@ -2491,3 +2491,6 @@ core/src/oauth/oauth_pages.c cb_page_csp_for and cb_page_send_to, core/src/oauth
 - cb_page_send_to sending CB_PAGE_CSP ('self' alone) -> the browser test red with the same line.
 - ';' and ',' taken as path bytes (not encoded) -> red at unit_oauth_flow.c `form_action_names_the_redirect_uri` `cb_buf_cstr(&b) == want`.
 - render_consent back on cb_page_send -> red at `check_page_headers` `has_header("Content-Security-Policy", forms ? CSP_TO : CSP)` in `the_whole_flow` and `pages_escape_and_carry_headers`.
+- One refusal path: cb_page_csp_source checks scheme, host and port before it writes, and cb_page_csp_for adds the source only when it was built whole. Tested by `csp_source_refuses_whole` with parts the parse never gives (port 70000, 0, -2; a host with ';'; an empty host; ftp).
+- The range check removed -> 6 checks red in `csp_source_refuses_whole`.
+- scheme://host written before the port check (the 40548c06 shape) -> red at `csp_source_refuses_whole` `cb_buf_cstr(&b) == CASES[i].src` (3 cases).
