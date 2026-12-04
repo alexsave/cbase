@@ -2642,3 +2642,9 @@ core/src/oauth/oauth_pages.c cb_page_csp_for and cb_page_send_to, core/src/oauth
 - One refusal path: cb_page_csp_source checks scheme, host and port before it writes, and cb_page_csp_for adds the source only when it was built whole. Tested by `csp_source_refuses_whole` with parts the parse never gives (port 70000, 0, -2; a host with ';'; an empty host; ftp).
 - The range check removed -> 6 checks red in `csp_source_refuses_whole`.
 - scheme://host written before the port check (the 40548c06 shape) -> red at `csp_source_refuses_whole` `cb_buf_cstr(&b) == CASES[i].src` (3 cases).
+## ci_apt.sh bounds each apt-get attempt (2026-12-04: ci-apt-stall-timeout)
+
+tools/ci_apt.sh; the test is tools/ci_apt_test.sh (a stub apt-get whose first update sleeps 70 s), run in CI's make check job.
+- The repro: the hpack fuzz-smoke job of run 47229958464 and #96's mcp job both sat in `apt-get update` after "Get:5 https://archive.ubuntu.com/ubuntu noble-security InRelease" until the 20 minute job limit.
+- `timeout -k 10 "$update_s"` removed from the update -> red at `a stalled attempt held ci_apt.sh for 71 s (the bound is 2 s)` and `update ran 1 times, not 2`.
+- Restored -> `ok   ci_apt_test` in 2 s.

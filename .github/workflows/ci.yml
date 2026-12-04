@@ -58,6 +58,8 @@ jobs:
         run: bash tools/c_rules_test.sh
       - name: fuzz.mk's bookkeeping
         run: bash fuzz/test/fuzz_mk_test.sh
+      - name: ci_apt.sh's bound on a stalled apt-get
+        run: bash tools/ci_apt_test.sh
 
   # The deploy tool's tests on Linux, beside make check, which leaves them out (CBASE_TOOL_TESTS=0): in
   # Docker (2026-11-19) they were 766 of check's 829 s, 96 to 99% of it the AWS CLI's start per call.
@@ -269,7 +271,10 @@ jobs:
       matrix:
         target: ${{ fromJSON(needs.fuzz_targets.outputs.targets) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # A run takes about a minute: the packages, the build, 30 s of fuzzing. ci_apt.sh bounds each apt-get
+    # attempt, so a stalled mirror costs one bounded attempt and a retry, and anything else that hangs fails
+    # here in 10 minutes, not 20.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - run: bash tools/ci_apt.sh build-essential clang libssl-dev libsqlite3-dev
