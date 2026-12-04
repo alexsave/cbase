@@ -19,6 +19,7 @@ The pieces:
 | The routes, the protect helper, discovery, registration | `core/src/oauth/oauth_http.c` (`cb_oauth_routes`, `cb_oauth_require`), `core/src/oauth/oauth.h` |
 | `GET` and `POST /authorize` (validation, login, consent, the code) | `core/src/oauth/oauth_authorize.c` |
 | The pages (login, consent, error) and their headers | `core/src/oauth/oauth_pages.c` |
+| Passkeys on the login page (section 4.2): the WebAuthn checks, the CBOR reader, the browser's script | `core/src/auth/webauthn.c`, `lib/cbor/cbor.c`, `core/src/oauth/passkey.js`, the steps in `oauth_authorize.c` |
 | `POST /token` and `POST /revoke`, client authentication | `core/src/oauth/oauth_token.c` |
 | The pure parts: PKCE, redirect URIs, form and query parsing | `core/src/oauth/pkce.c`, `redirect.c`, `form.c` |
 | The signed form tokens, the issuer, the resource, scopes, client lookup | `core/src/oauth/oauth.c` |
@@ -30,8 +31,8 @@ The pieces:
 | The viewer address behind a proxy | `core/src/net/trusted_proxy.c`, `core/src/rate_limits.c` (`cb_viewer_key`) |
 | The MCP server of tools at the resource path (`cb_app.mcp_tools`) | `core/src/mcp/mcp.c`, its JSON in `core/src/core_json.c` (docs/PLATFORM.md 2.13) |
 | The example app | `example/mcp_todo/` |
-| The tests | `core/test/unit_oauth*.c`, `core/test/unit_trusted_proxy.c`, the OAuth cases of `unit_auth.c`, `unit_jwt.c` and `core/test/conformance/auth.c`, `example/mcp_todo/test/smoke_mcp_todo.c` |
-| The fuzz targets | `core/fuzz/fz_oauth_authorize.c`, `fz_oauth_form.c`, `fz_oauth_register.c`, `fz_forwarded.c` |
+| The tests | `core/test/unit_oauth*.c`, `core/test/unit_trusted_proxy.c`, the OAuth cases of `unit_auth.c`, `unit_jwt.c` and `core/test/conformance/auth.c`, `example/mcp_todo/test/smoke_mcp_todo.c`; for passkeys `core/test/unit_webauthn.c`, `unit_oauth_passkey.c`, `lib/cbor/cbor_test.c`, `providers/local/test/unit_schema13.c` |
+| The fuzz targets | `core/fuzz/fz_oauth_authorize.c`, `fz_oauth_form.c`, `fz_oauth_register.c`, `fz_forwarded.c`; for passkeys `fz_cbor.c`, `fz_webauthn.c` |
 
 ## 2. The flow end to end
 
@@ -161,10 +162,12 @@ Then the address's login bucket (20 per 5 minutes) and the step:
 | `login` | Checks the login `csrf`, takes the sign-in buckets, checks the password | `200` consent page; `401` login page "Wrong username or password"; `429` "Too many attempts, try again later" with `Retry-After`; `403` page "Please try again" for a bad or expired `csrf` |
 | `signup` (only with `CBASE_OAUTH_ALLOW_SIGNUP=1`) | Makes the account, then the consent page | as `login`, plus `409` "That username is taken" and `400` for a weak password or a bad name |
 | `consent` | Checks the consent `csrf` and its `user`; `decision=allow` stores a code and redirects, `decision=deny` redirects with `access_denied` | `302`; `403` page for a bad `csrf`; `400` for any other decision |
+| `passkey` (only with `CBASE_OAUTH_PASSKEYS=1`) | Checks the login `csrf`, then the assertion in `passkey_id`, `passkey_client_data`, `passkey_auth_data`, `passkey_signature`, `passkey_user_handle` (section 4.2) | `200` consent page, as a password's; `401` login page "That passkey did not work. Try again, or sign in with your password"; `403` page for a bad `csrf` |
+| `passkey_add` (only with `CBASE_OAUTH_PASSKEYS=1`) | Checks the consent `csrf` and its `user`, then the new credential in `passkey_client_data` and `passkey_attestation` (section 4.2) | `200` consent page again; `400` consent page with "The passkey could not be added. Try again, or continue without one"; `403` page for a bad `csrf` |
 
-Any other step is `400`; a body that is not a form is `415`.
-The pages carry `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Pragma: no-cache`.
-The login and consent pages add the request's validated redirect URI to `form-action` (`form-action 'self' http://127.0.0.1:57002/callback`): Chrome and Safari hold `form-action` to the redirect that follows a form's POST, and the POST to `/authorize` ends in the 302 to the client.
+Any other step is `400`, and so are `passkey` and `passkey_add` while passkeys are off (the same page as any unknown step); a body that is not a form is `415`.
+The pages carry `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'` (a page that offers a passkey adds `script-src 'self'` after `default-src 'none'`, section 4.2), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Pragma: no-cache`.
+The login and consent pages add the request's validated redirect URI to `form-action` (`form-action 'self' http://127.0.0.1:57002/callback`), with or without a passkey: Chrome and Safari hold `form-action` to the redirect that follows a form's POST, and the POST to `/authorize` ends in the 302 to the client.
 It is the exact URI, because a loopback port changes per request (RFC 8252): its scheme, host, port and path, the query left out, with `;`, `,` and any other byte outside a path's characters percent-encoded (`oauth_pages.h` `cb_page_csp_for`).
 `example/mcp_todo/test/oauth_browser.mjs` signs in through headless Chrome and must reach a loopback listener with the code.
 
@@ -271,6 +274,7 @@ The settings:
 | `CBASE_OAUTH_ALLOW_SIGNUP` | `0` | `1` makes the login page offer "Create account". It needs the app's `account_domain` |
 | `CBASE_OAUTH_CODE_TTL_S` | `60` | An authorization code's life in seconds, 10 to 600 |
 | `CBASE_OAUTH_REGISTER_BURST` | `20` | Client registrations an hour from one address, 1 to 10000 |
+| `CBASE_OAUTH_PASSKEYS` | `0` | `1` makes the login page offer "Sign in with a passkey" beside the password, and the consent page offer "Add a passkey for next time" to an account that has none (section 4.2). It needs a store that keeps passkeys (the SQLite store does; the DynamoDB store does not, and the server refuses to start with a log line naming this setting). `0` leaves the pages, the routes and the steps exactly as they were |
 | `CBASE_TRUSTED_PROXIES` | empty | A comma list of IPv4 and IPv6 addresses and CIDRs (at most 16), the reverse proxies in front of `cbase serve` that the operator runs. A request whose socket peer is in the list has its `Forwarded` (`for=`) or `X-Forwarded-For` header read for the client's address, taking the right-most entry that is not itself in the list; any other peer's header is ignored. Empty means no forwarded header is ever believed. A bad entry refuses the start with a sentence naming it |
 
 ### 4.1 Behind a path prefix
@@ -332,6 +336,47 @@ us-east-3.alexsave.com {
 The address matters because every limit above and the sign-in buckets are per address: behind a proxy, `CBASE_TRUSTED_PROXIES` is what lets each person have an address of their own, and left empty every person shares the proxy's.
 `CBASE_JWT_SECRET` also derives the form-token key (section 7); `CBASE_JWT_TTL` (3600) is the access token's life.
 
+### 4.2 Passkeys
+
+With `CBASE_OAUTH_PASSKEYS=1` a person can sign in on the login page with a passkey (a WebAuthn discoverable credential) instead of the password, and can add one from the consent page after a password sign-in.
+It is off by default, and with it off the login and consent pages are byte for byte the pages before passkeys existed, there is no script and no route for one, and the two steps are refused as any unknown step is (`off_pages_match_the_golden`, `off_endpoint_pages_are_as_before`, `off_has_no_script_and_no_steps` in `core/test/unit_oauth_passkey.c`).
+
+The relying party:
+
+| What | Value |
+|---|---|
+| RP ID | The issuer's host in lowercase, with the port and the path left off: `api.example.com` for `https://api.example.com/openloops` |
+| Origin | The issuer's scheme, host and port as a browser writes an origin: `https://api.example.com` (a default port is dropped) |
+| The script | `<issuer>/oauth/passkey.js`, so it stays inside a path prefix like the form actions |
+
+A passkey belongs to the host, as a cookie does, so two apps under path prefixes of one host share an RP ID.
+An RP ID must be a domain: a browser refuses an IP address, so a development issuer of `http://127.0.0.1:8642` has no working passkeys, and `http://localhost:8642` does.
+
+What a ceremony asks for and what the server holds it to (`core/src/auth/webauthn.h` says why, and `webauthn.c` names the step of WebAuthn Level 3 sections 7.1 and 7.2 at each check):
+
+- A discoverable credential (`residentKey: "required"`) and user verification every time (`userVerification: "required"`): the UP and UV flags must both be set. BE and BS are read and stored, never required; a credential's BE may not change after registration.
+- ES256 (COSE -7) and EdDSA (COSE -8) only; `pubKeyCredParams` lists exactly those, and RS256 or any other key is refused.
+- `clientDataJSON` is read strictly (a member given twice is refused, by any spelling); its `type` is exactly `webauthn.create` or `webauthn.get`, its `origin` is exactly the origin above, `crossOrigin: true` is refused, and any `topOrigin` is refused (the pages are never framed).
+- Attestation `"none"` is requested; whatever format comes back is recorded and its statement is not verified (section 7).
+- The challenge is 32 bytes from the platform's CSPRNG, stored as its SHA-256, single use (taken in the write that reads it), valid 5 minutes, and bound to its ceremony (register or authenticate), to the authorization request it was shown for (the hash of client id, redirect URI, PKCE challenge, resource, scope and state that the form tokens use) and, to register, to the account.
+- The signature counter is stored; when the stored count and the new one are not both zero, the new one must be greater, or the sign-in is refused and logged as a warning (a cloned passkey). The counter moves by compare and set, so two sign-ins with one assertion cannot both pass.
+- The `userHandle` of an assertion must be the credential's account (the 16 bytes of its id).
+
+The flow:
+
+1. The login page (`GET /authorize`, and every login page but a `429`) issues an authenticate challenge and shows a second form, "Sign in with a passkey", with `step=passkey`.
+   The form carries the challenge and the RP ID as `data-` attributes and is `hidden` until the script shows it, so a browser without scripts or without WebAuthn shows the password form alone.
+2. The script calls `navigator.credentials.get`, writes the answer into the form's hidden fields as base64url, and submits the form to the authorize URL.
+   No other request is made and no JSON is sent: the hidden fields are the whole wire.
+3. A passkey that holds signs its account in exactly as a password does: the answer is the consent page.
+4. After a password sign-in, the consent page of an account with no passkey issues a register challenge and shows "Add a passkey for next time" (`step=passkey_add`, with the consent `csrf` and `user`).
+   The script calls `navigator.credentials.create` and submits; a passkey that holds is stored and the consent page is shown again, now without the offer.
+5. Any refusal is the page's error line; the log line names the check that refused (`oauth passkey: client <id>: refused: <check>`), never a challenge, a credential id or a signature.
+
+Every passkey step is a `POST /authorize`, so it takes the address's login bucket (20 per 5 minutes) like a password attempt.
+A page that offers a passkey is sent with `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`, which allows the one script from this server and nothing else.
+A passkey field is at most 2048 characters of base64url (the form reader's value cap), so a client data or an attestation object is at most 1536 bytes.
+
 ## 5. Storage
 
 Three row families, on both stores, each read by its key alone:
@@ -346,6 +391,11 @@ A code is stored as the lowercase hex SHA-256 of its text, and so are a client's
 The code is compared by hash, the secret and the PKCE verifier in constant time.
 Nothing in the rows is a secret in the clear, so the admin console may browse them.
 `oauth_code_take` is atomic: it marks the row used and returns it as it was, so the second of two racing exchanges sees `used`.
+
+Passkeys (section 4.2) are two more tables on SQLite, `passkeys` (by credential id: the account, the COSE public key, its algorithm, the signature counter, the backup flags, the attestation format, created and last used times) and `passkey_challenges` (by the challenge's SHA-256: its ceremony, the authorization request's binding, the account to register, its expiry), `CB_SCHEMA_VERSION` 13.
+A challenge row is removed when it is taken and at the next put past its expiry; a passkey is removed with its account.
+The item layout (DynamoDB) leaves the six passkey entries of `cb_store_ops` unset, and `CBASE_OAUTH_PASSKEYS=1` refuses to start on it; the decision is made on the store's entries, never its name.
+`providers/local/test/unit_schema13.c` holds the rules of the six entries on SQLite.
 
 Grants are a family of their own, so existing sessions and refresh rows keep their layout and a live table's columns stay as they were.
 SQLite: three tables in `providers/local/sql/schema.sql` (`CREATE IF NOT EXISTS`), `CB_SCHEMA_VERSION` 11; an older database gets them at the next open, and a database newer than the binary is refused.
@@ -394,6 +444,13 @@ Foolish's, amgi's and every first-party client's tokens are version 1 and are ve
 | Log leakage | Log lines carry client ids and outcomes, never a code, a verifier, a token, a password or the redirect URI's query | `logs_hold_no_secrets` |
 | Edge caching of a secret | Every answer of every OAuth route is `Cache-Control: no-store`; the edge's cache key is the path alone and caches only the paths an app lists in `cached_paths`, so none of these routes belongs there | `every_token_answer_is_no_store`, smoke (14) |
 | Spoofed forwarded headers | No forwarded header is read unless `CBASE_TRUSTED_PROXIES` lists the socket's peer, and then the right-most entry that is not itself a trusted proxy is the client | `viewer_key_behind_a_proxy`, `viewer_key_with_no_proxies` (`unit_trusted_proxy.c`), `fz_forwarded`, smoke (15) |
+| Passkey phishing and relay | A passkey's signature covers the client data, whose `origin` must be the issuer's origin byte for byte and whose RP ID hash must be the issuer's host; `crossOrigin` and `topOrigin` are refused | `client_data_refusals`, `assertion_refusals` (`unit_webauthn.c`), `sign_in_refusals` (`unit_oauth_passkey.c`) |
+| Passkey challenge replay | A challenge is single use (taken atomically), lives 5 minutes, and is bound to its ceremony, its authorization request and (to register) its account; a used, expired, foreign or never-issued challenge is refused | `sign_in_refusals`, `add_refusals`, `challenges_are_taken_once_and_expire` (`unit_schema13.c`) |
+| A cloned authenticator | The signature counter must move forward when either count is in use; a refusal is a warning in the log; the counter moves by compare and set | `assertion_refusals`, `sign_in_refusals`, `passkeys_register_once_count_and_move_by_cas` |
+| A passkey without a person | UP and UV are both required, every time | `registration_refusals`, `assertion_refusals`, `sign_in_refusals` |
+| Attestation | Attestation `"none"` is requested and no attestation statement is verified: the format is recorded, and nothing about the authenticator's make or model is trusted. A passkey proves possession of its key and user verification as the authenticator reports it, and that is all it is taken to prove | `registration_passes` (a `packed` format accepted and recorded) |
+| Malformed passkey bytes | A strict CBOR reader (definite lengths, shortest form, no tags or floats, no duplicate map keys, depth and size limits) and a strict authenticator data reader; RS256 and unknown algorithms refused | `lib/cbor/cbor_test.c`, `auth_data_reader`, `add_refusals`, `fz_cbor`, `fz_webauthn` |
+| Script on the login page | Only with passkeys on: one script, served by this server, allowed by `script-src 'self'` and nothing else; it reads `data-` attributes and fills hidden fields, and every check is the server's | `on_the_pages_offer_a_passkey`, `off_endpoint_pages_are_as_before` |
 | SSRF | Not applicable: every answer is built from the store and the configuration, and a URL a client names is compared and redirected to, never fetched (Client ID Metadata Documents, which would fetch one, are left out, section 9) | not applicable |
 
 The smoke numbers are the assertions in `example/mcp_todo/test/smoke_mcp_todo.c`.
@@ -453,6 +510,11 @@ Nothing in this section has been run against Claude's connector itself.
   The metadata documents and the token answers carry `Access-Control-Allow-Origin: *`, so a simple cross-origin `GET` of the metadata works; a client that calls from a server, as the SDK's does, sends no `Origin` and meets no preflight.
   Observed on a running example: an `OPTIONS` to `/mcp` with `Origin: https://app.example` and no origin listed is `403`.
 - **Signup from the page** exists behind `CBASE_OAUTH_ALLOW_SIGNUP` (default off).
+- **Managing passkeys.**
+  A person can add a passkey on the consent page and sign in with it; listing, naming and removing passkeys is for an account page the platform does not have yet.
+  An account's passkeys are removed with the account.
+- **Attestation verification.**
+  Section 7 says why: nothing here would act on the authenticator's make, so no format is verified and no trust anchor is kept.
 
 ## 10. Conformance
 
