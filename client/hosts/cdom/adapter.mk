@@ -27,7 +27,7 @@
 # With a rule of the app's own, the same four includes, and cdom's sources from cdom.mk:
 #
 #   UI_SRC    := ui/src/app.c $(CBC_SRC) $(CBC_B64_SRC) $(CBC_CDOM_SRC) \
-#                $(CDOM_SRC) $(CDOM_NET_SRC) $(CDOM_STORE_SRC) $(CDOM_RANDOM_SRC)
+#                $(CDOM_SRC) $(CDOM_NET_SRC) $(CDOM_STORE_SRC) $(CDOM_RANDOM_SRC) $(CDOM_URL_SRC)
 #   UI_CFLAGS := -Oz $(CDOM_CFLAGS) $(CBC_INC) $(CBC_CDOM_CFLAGS)
 #   ui/out/app.wasm: $(UI_SRC)
 #   	$(WASM_CC) $(UI_CFLAGS) $(CDOM_LDFLAGS) -o $@ $(UI_SRC)
@@ -55,4 +55,4 @@ endif
 
 CBC_CDOM_SRC     := $(CBC_HOST_SRC) $(CBC_CB)client/hosts/cdom/cbc_cdom.c
 CBC_CDOM_CFLAGS  := $(CBC_HOST_INC) -I$(CBC_CB)client/hosts/cdom
-CBC_CDOM_MODULES := net store random
+CBC_CDOM_MODULES := net store random url

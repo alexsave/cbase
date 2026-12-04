@@ -7,6 +7,10 @@
 // Where cdom differs from the world, the mapping is cdom's:
 //   - the page: cd_page_origin is http://app.test (the suite runs again on https:); the socket's URL must be ws:// or wss:// as the page is, on its host, with the path
 //     the world gets
+//   - the page's path: cd_url_read(CD_URL_PATH) is "/" on the first two runs; the third runs on
+//     https://app.test/openloops/index.html, a page served under a path prefix as Caddy's handle_path
+//     serves it, so every request and the socket must be under "/openloops", which this file strips
+//     before the world gets them, as Caddy does (one that is not would be Caddy's 404: a broken rule)
 //   - socket ids are cdom's, as its shim hands them out: from 0, the last freed id first, an id
 //     freed when its close is delivered (before the callback hears it); the world's ids are mapped
 //     onto them. cdom has no error event (a browser's says nothing), so the world's failure before
@@ -39,6 +43,7 @@
 #include "cdom_net.h"
 #include "cdom_random.h"
 #include "cdom_store.h"
+#include "cdom_url.h"
 
 static cbhs_world *g_w;   // NULL: solo (the host's own cases), or between two cases
 static cbc_cdom g_host;
@@ -78,6 +83,26 @@ uint32_t cd_page_origin(char *dst, uint32_t cap) {
     return len;
 }
 
+// ---- the page's path: location.pathname, and the prefix a proxy in front of the app strips ----
+static const char *g_pathname = "/";   // cd_url_read(CD_URL_PATH)
+static const char *g_prefix = "";      // what the proxy requires and strips ("": nothing, the page at the root)
+static uint32_t g_n_url_reads;
+uint32_t cd_url_read(uint32_t part, char *dst, uint32_t cap) {
+    if (part != CD_URL_PATH) broke("a read of a part of the address that is not the pathname");
+    g_n_url_reads++;
+    uint32_t len = (uint32_t)strlen(g_pathname);
+    memcpy(dst, g_pathname, len < cap ? len : cap);
+    return len;
+}
+// The path a proxy at g_prefix hands the app (Caddy's handle_path): the prefix, then a '/', is
+// required and stripped; a path not under it is the proxy's 404, a broken rule. NULL: refused.
+static const char *strip_prefix(const char *path, uint32_t *len, const char *what) {
+    uint32_t pl = (uint32_t)strlen(g_prefix);
+    if (*len <= pl || memcmp(path, g_prefix, pl) != 0 || path[pl] != '/') { broke(what); return NULL; }
+    *len -= pl;
+    return path + pl;
+}
+
 // ---- time and entropy ----
 double cd_epoch_ms(void) { return (double)(g_w ? cbhs_now(g_w) : g_solo_now); }
 static int g_no_crypto;
@@ -105,9 +130,12 @@ uint32_t cd_ws_open_cb(cd_ws_fn fn, void *ctx, const char *url, uint32_t len) {
     snprintf(origin, sizeof origin, "%s%s", strcmp(g_proto, "https:") == 0 ? "wss://" : "ws://", g_page_host);
     uint32_t o = (uint32_t)strlen(origin);
     char path[64];
-    if (len < o || memcmp(url, origin, o) != 0 || len - o >= sizeof path) { broke("a socket URL not on the page's scheme and host"); o = len = 0; }
-    memcpy(path, url + o, len - o);
-    path[len - o] = 0;
+    if (len < o || memcmp(url, origin, o) != 0) { broke("a socket URL not on the page's scheme and host"); o = len = 0; }
+    uint32_t pn = len - o;
+    const char *sp = pn ? strip_prefix(url + o, &pn, "a socket path not under the page's base path (the proxy's 404)") : url + o;
+    if (!sp || pn >= sizeof path) { if (sp) broke("a socket path longer than the world takes"); sp = url; pn = 0; }
+    memcpy(path, sp, pn);
+    path[pn] = 0;
     memcpy(g_url, url, len < sizeof g_url - 1 ? len : sizeof g_url - 1);
     g_url[len < sizeof g_url - 1 ? len : sizeof g_url - 1] = 0;
     uint32_t wid = 0;
@@ -152,6 +180,7 @@ static void deliver(uint32_t id, uint32_t ev, const uint8_t *p, uint32_t len) {
 #define REQS 128
 typedef struct { cd_http_fn fn; void *ctx; int64_t sent; uint32_t deadline; int answered; } fake_req;
 static fake_req g_req[REQS];
+static char g_http_url[1024];   // the last request's URL, as the adapter gave it
 static uint32_t g_n_req;
 static void http_done(void *ctx, int status, const uint8_t *body, size_t len) {
     fake_req *q = &g_req[(uint32_t)(uintptr_t)ctx];
@@ -185,10 +214,15 @@ void cd_http_cb(cd_http_fn fn, void *ctx, const char *method, uint32_t mlen, con
     int typed = ct && cl == 24 && memcmp(ct, "application/octet-stream", 24) == 0;
     if (blen ? !typed : ct != NULL) broke("a body without its octet-stream type, or a type without a body");
     if (ulen == 0 || url[0] != '/') broke("a request URL that is not a path on the page's origin");
+    uint32_t sl = (uint32_t)(ulen < sizeof g_http_url - 1 ? ulen : sizeof g_http_url - 1);
+    memcpy(g_http_url, url, sl);
+    g_http_url[sl] = 0;
+    const char *path = strip_prefix(url, &ulen, "a request not under the page's base path (the proxy's 404)");
+    if (!path) { path = url; }
     if (g_n_req == REQS) { broke("more requests than the adapter has room for"); return; }
     uint32_t i = g_n_req++;
     g_req[i] = (fake_req){ fn, ctx, g_w ? cbhs_now(g_w) : g_solo_now, deadline_ms, 0 };
-    if (g_w) cbhs_http(g_w, m, url, ulen, auth, al, body, blen, deadline_ms, http_done, (void *)(uintptr_t)i);
+    if (g_w) cbhs_http(g_w, m, path, ulen, auth, al, body, blen, deadline_ms, http_done, (void *)(uintptr_t)i);
 }
 
 // ---- timers: cdom's tokens are the world's ids (solo: this file's own, in cdom's range) ----
@@ -398,6 +432,8 @@ static void solo(void) {
     g_solo_len = 0;
     g_proto = "http:";
     g_page_host = "app.test";
+    g_pathname = "/";
+    g_prefix = "";
     g_refuse = 0;
 }
 static cbc_cfg anon(void) {
@@ -759,6 +795,88 @@ static void an_early_call_waits_for_the_load(void) {
     cbc_cdom_stop(&g_host);
 }
 
+// (f) THE BASE PATH: a page served under a path prefix (Caddy's handle_path /openloops/*, which strips
+// the prefix before the app) reaches its server under that prefix, so every request and the socket
+// are resolved against the page's directory, read once at the start: "/openloops/" and
+// "/openloops/index.html" are "/openloops", "/" is "". A page at "/openloops" with no trailing slash
+// is at the root's directory, as a relative URL of the browser's own would be (cbc_cdom.h, THE BASE PATH).
+static void the_base_is_the_pages_directory(void) {
+    static const char *const CASES[][2] = {
+        { "/", "" }, { "/openloops/", "/openloops" }, { "/openloops/index.html", "/openloops" },
+        { "/a/b/", "/a/b" }, { "/openloops", "" },
+    };
+    for (size_t i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
+        solo();
+        g_pathname = CASES[i][0];
+        cbc_cfg k = anon();
+        int started = cbc_cdom_start(&g_host, &k, NULL, solo_event, NULL, NULL) == 0;
+        uint32_t reads = g_n_url_reads;
+        post("/v1/a", "1");
+        char want[128];
+        snprintf(want, sizeof want, "%s/v1/a", CASES[i][1]);
+        int http = g_n_req == 1 && strcmp(g_http_url, want) == 0;
+        cbc_sub(cbc_cdom_client(&g_host), CBC_ROOM, "feed", 4);
+        cbc_cdom_pump(&g_host);
+        snprintf(want, sizeof want, "ws://app.test%s/ws/public", CASES[i][1]);
+        int ws = g_n_opens == 1 && strcmp(g_url, want) == 0;
+        char what[160];
+        snprintf(what, sizeof what, "a page at \"%s\" sends /v1/a as \"%s/v1/a\" and opens ws://app.test%s/ws/public, the path read once",
+                 CASES[i][0], CASES[i][1], CASES[i][1]);
+        check(started && http && ws && g_n_url_reads == reads, what);
+        cbc_cdom_stop(&g_host);
+    }
+}
+
+// (f) A pathname of CBC_PATH_MAX bytes is taken, and a request on it is sent whole (its base and a path
+// of CBC_PATH_MAX); one longer starts nothing (-1), never a base cut short.
+static void a_pathname_past_cbc_path_max_starts_nothing(void) {
+    static char pathname[CBC_PATH_MAX + 2], path[CBC_PATH_MAX + 1], want[2 * CBC_PATH_MAX + 1];
+    solo();
+    memset(pathname, 'p', CBC_PATH_MAX + 1);
+    pathname[0] = '/';
+    pathname[CBC_PATH_MAX + 1] = 0;   // CBC_PATH_MAX + 1 bytes
+    g_pathname = pathname;
+    cbc_cfg k = anon();
+    int r = cbc_cdom_start(&g_host, &k, NULL, solo_event, on_ready, NULL);
+    int refused = r == -1 && !g_host.live && g_n_req == 0 && g_ready == 0;
+    if (r == 0) cbc_cdom_stop(&g_host);
+    pathname[CBC_PATH_MAX - 1] = '/';   // "/ppp...p/", CBC_PATH_MAX bytes: its base is CBC_PATH_MAX - 1
+    pathname[CBC_PATH_MAX] = 0;
+    int took = cbc_cdom_start(&g_host, &k, NULL, solo_event, NULL, NULL) == 0;
+    memset(path, 'v', CBC_PATH_MAX);
+    path[0] = '/';
+    path[CBC_PATH_MAX] = 0;
+    post(path, "1");
+    memcpy(want, pathname, CBC_PATH_MAX - 1);
+    memcpy(want + CBC_PATH_MAX - 1, path, CBC_PATH_MAX + 1);
+    check(refused, "a pathname of CBC_PATH_MAX + 1 bytes starts nothing (-1)");
+    check(took && g_n_req == 1 && strcmp(g_http_url, want) == 0,
+          "a pathname of CBC_PATH_MAX bytes is taken: its base and a path of CBC_PATH_MAX are sent whole");
+    cbc_cdom_stop(&g_host);
+}
+
+// (f) A request whose path is past CBC_PATH_MAX (the core never makes one: cbc_call refuses it) would
+// not fit beside the base: it is answered status 0 from a 0 ms timer, never sent cut short.
+static void a_request_past_the_url_room_is_status_0(void) {
+    solo();
+    g_pathname = "/openloops/";
+    cbc_cfg k = anon();
+    cbc_cdom_start(&g_host, &k, NULL, solo_event, NULL, NULL);
+    cbc_host_pend *q = &g_host.host.pend[0];
+    q->h = &g_host.host;
+    q->id = 0x7fffff;   // no call's: the core drops its answer
+    q->used = 1;
+    static char path[CBC_PATH_MAX + 1];
+    memset(path, 'v', sizeof path);
+    path[0] = '/';
+    cbc_host_req rq = { "GET", path, sizeof path, NULL, 0, NULL, 0, 0 };
+    g_host.host.env->http(g_host.host.ud, &rq, q);
+    int unsent = g_n_req == 0 && solo_armed() == 1 && q->used;
+    while (solo_fire()) {}
+    check(unsent && !q->used, "a request path past CBC_PATH_MAX is answered status 0 from a timer, never handed to cdom");
+    cbc_cdom_stop(&g_host);
+}
+
 // No crypto.getRandomValues: no seed, so nothing starts (-1).
 static void no_entropy_starts_nothing(void) {
     solo();
@@ -772,6 +890,13 @@ int main(void) {
     int rc = cbhs_run(&CDOM_HOST);
     g_proto = "https:";   // the same cases on an https: page: every socket wss://
     rc |= cbhs_run(&CDOM_HOST);
+    // The same cases on https://app.test/openloops/index.html behind a proxy that strips /openloops
+    // (Caddy's handle_path): sign-in, refresh, sign-out, authed calls and the socket, all under it.
+    g_pathname = "/openloops/index.html";
+    g_prefix = "/openloops";
+    rc |= cbhs_run(&CDOM_HOST);
+    g_pathname = "/";
+    g_prefix = "";
     a_late_http_answer_after_a_restart_is_dropped();
     a_late_load_after_a_restart_is_dropped();
     a_stop_cancels_the_timers_and_closes_the_socket();
@@ -785,6 +910,9 @@ int main(void) {
     a_refused_socket_is_sock_refused();
     an_early_call_waits_for_the_load();
     no_entropy_starts_nothing();
+    the_base_is_the_pages_directory();
+    a_pathname_past_cbc_path_max_starts_nothing();
+    a_request_past_the_url_room_is_status_0();
     if (g_broken) fprintf(stderr, "cdom adapter: %d rule(s) broken\n", g_broken);
     if (g_fails) fprintf(stderr, "cdom adapter: %d case(s) failed\n", g_fails);
     return rc || g_broken || g_fails ? 1 : 0;
