@@ -58,6 +58,8 @@ enum {
     ST_OAC_SWEEP, ST_OAC_PUT, ST_OAC_GET, ST_OAC_TOUCH,
     ST_OAK_SWEEP, ST_OAK_PUT, ST_OAK_GET, ST_OAK_USE, ST_OAK_BIND,
     ST_OAG_SWEEP, ST_OAG_PUT, ST_OAG_GET,
+    ST_PKC_SWEEP, ST_PKC_PUT, ST_PKC_GET, ST_PKC_DELETE,
+    ST_PK_PUT, ST_PK_GET, ST_PK_USE, ST_PK_COUNT, ST_USER_DEL_PASSKEYS,
     ST_READY, ST_TABLES,
     ST_BEGIN, ST_COMMIT, ST_ROLLBACK, ST_SAVEPOINT, ST_RELEASE, ST_ROLLBACK_TO,   // transaction control, prepared once
     ST__COUNT
@@ -93,6 +95,9 @@ enum {
 #define OAK_COLS "code_hash, client_id, redirect_uri, challenge, resource, scope, user_id, session_id, created_at, " \
                  "valid_until, used, expires_at"
 #define OAG_COLS "session_id, client_id, resource, scope, created_at, expires_at"
+// The passkeys (store.h cb_passkey_row, cb_passkey_challenge_row).
+#define PK_COLS  "credential_id, user_id, public_key, alg, sign_count, backup_eligible, backup_state, fmt, created_at, last_used_at"
+#define PKC_COLS "challenge_hash, kind, bind, user_id, created_at, expires_at"
 
 static const char *const SQL[ST__COUNT] = {
     [ST_USER_GET] = "SELECT " USER_COLS " FROM users WHERE id = ?1",
@@ -155,6 +160,15 @@ static const char *const SQL[ST__COUNT] = {
     [ST_OAG_SWEEP] = "DELETE FROM oauth_grants WHERE expires_at <= ?1",
     [ST_OAG_PUT] = "INSERT OR REPLACE INTO oauth_grants (" OAG_COLS ") VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     [ST_OAG_GET] = "SELECT " OAG_COLS " FROM oauth_grants WHERE session_id = ?1",
+    [ST_PKC_SWEEP] = "DELETE FROM passkey_challenges WHERE expires_at <= ?1",
+    [ST_PKC_PUT] = "INSERT INTO passkey_challenges (" PKC_COLS ") VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    [ST_PKC_GET] = "SELECT " PKC_COLS " FROM passkey_challenges WHERE challenge_hash = ?1",
+    [ST_PKC_DELETE] = "DELETE FROM passkey_challenges WHERE challenge_hash = ?1",
+    [ST_PK_PUT] = "INSERT INTO passkeys (" PK_COLS ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+    [ST_PK_GET] = "SELECT " PK_COLS " FROM passkeys WHERE credential_id = ?1",
+    [ST_PK_USE] = "UPDATE passkeys SET sign_count = ?3, backup_state = ?4, last_used_at = ?5 WHERE credential_id = ?1 AND sign_count = ?2",
+    [ST_PK_COUNT] = "SELECT count(*) FROM passkeys WHERE user_id = ?1",
+    [ST_USER_DEL_PASSKEYS] = "DELETE FROM passkeys WHERE user_id = ?1",
     [ST_READY] = "SELECT 1 FROM users WHERE id = zeroblob(" XS(CB_UUID_BYTES) ")",
     [ST_TABLES] = "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
     [ST_BEGIN] = "BEGIN IMMEDIATE",
@@ -1193,9 +1207,9 @@ typedef struct {
 
 static int user_del_step(sq *q, void *ud) {
     user_del *d = ud;
-    static const int IDS[] = { ST_USER_DEL_REFRESH, ST_USER_DEL_SESSIONS, ST_USER_DEL_IDENT };
+    static const int IDS[] = { ST_USER_DEL_REFRESH, ST_USER_DEL_SESSIONS, ST_USER_DEL_IDENT, ST_USER_DEL_PASSKEYS };
     int rc = CB_OK;
-    for (int i = 0; rc == CB_OK && i < 3; i++) {
+    for (int i = 0; rc == CB_OK && i < (int)(sizeof IDS / sizeof IDS[0]); i++) {
         sqlite3_stmt *s = stmt(q, IDS[i]);
         if (s) cb_sql_bind_uuid(s, 1, d->id);
         rc = run(q, s, SQL[IDS[i]]);
@@ -1210,7 +1224,7 @@ static int user_del_step(sq *q, void *ud) {
     return rc;
 }
 
-// The cascade auth.admin.deleteUser had: the account, its sessions, refresh tokens and identities, and every row of
+// The cascade auth.admin.deleteUser had: the account, its sessions, refresh tokens, identities and passkeys, and every row of
 // the product's that hangs off it (cb_store_app sql_delete), in ONE transaction.
 static int sq_user_delete(cb_store *st, const char *id) {
     user_del d = { st, id };
@@ -1634,6 +1648,201 @@ static int sq_oauth_grant_get(cb_store *st, const char *session_id, int64_t now_
     if (rc == CB_OK && out->expires_at <= now_ms) rc = CB_E_NOT_FOUND;
     if (rc != CB_OK) memset(out, 0, sizeof *out);
     return rc;
+}
+
+// ---- the passkeys (store.h cb_passkey_row, cb_passkey_challenge_row) -----------------------------------
+
+typedef struct {
+    const cb_passkey_challenge_row *r;
+    const uint8_t                  *hash;
+    int64_t                         now;
+    cb_passkey_challenge_row       *out;
+} pkc_op;
+
+static int pkc_put_step(sq *q, void *ud) {
+    pkc_op *o = ud;
+    sqlite3_stmt *s = stmt(q, ST_PKC_SWEEP);
+    if (s) b_i64(s, 1, o->r->created_at);
+    int rc = run(q, s, "passkey challenge sweep");
+    if (rc != CB_OK) return rc;
+    if (!(s = stmt(q, ST_PKC_PUT))) return CB_E_DB;
+    const cb_passkey_challenge_row *r = o->r;
+    sqlite3_bind_blob(s, 1, r->challenge_hash, sizeof r->challenge_hash, SQLITE_TRANSIENT);
+    b_i64(s, 2, r->kind);
+    sqlite3_bind_blob(s, 3, r->bind, sizeof r->bind, SQLITE_TRANSIENT);
+    cb_sql_bind_uuid(s, 4, r->user_id);   // "" binds NULL
+    b_i64(s, 5, r->created_at);
+    b_i64(s, 6, r->expires_at);
+    return run(q, s, "passkey challenge put");
+}
+
+static int sq_passkey_challenge_put(cb_store *st, const cb_passkey_challenge_row *r) {
+    unsigned char b[CB_UUID_BYTES];
+    if (!cb_passkey_challenge_ok(r) || (r->user_id[0] && !cb_uuid_pack(r->user_id, b))) return CB_E_INVALID;
+    pkc_op o = { .r = r };
+    return cb_sql_write(st, pkc_put_step, &o);
+}
+
+// store.h passkey_challenge_take: read and removed in one write of the group commit, so a second take finds nothing.
+// A row past its time is removed and answered as none.
+static int pkc_take_step(sq *q, void *ud) {
+    pkc_op *o = ud;
+    sqlite3_stmt *s = stmt(q, ST_PKC_GET);
+    if (!s) return CB_E_DB;
+    sqlite3_bind_blob(s, 1, o->hash, 32, SQLITE_TRANSIENT);
+    int r = sqlite3_step(s), rc;
+    if (r == SQLITE_ROW) {
+        cb_passkey_challenge_row *c = o->out;
+        const void *h = sqlite3_column_blob(s, 0), *b = sqlite3_column_blob(s, 2);
+        if (h && sqlite3_column_bytes(s, 0) == 32) memcpy(c->challenge_hash, h, 32);
+        c->kind = (int)sqlite3_column_int64(s, 1);
+        if (b && sqlite3_column_bytes(s, 2) == 32) memcpy(c->bind, b, 32);
+        cb_sql_col_uuid(s, 3, c->user_id);
+        c->created_at = sqlite3_column_int64(s, 4);
+        c->expires_at = sqlite3_column_int64(s, 5);
+        rc = CB_OK;
+    } else rc = r == SQLITE_DONE ? CB_E_NOT_FOUND : fail(q, "passkey challenge get", r);
+    done(s);
+    if (rc != CB_OK) return rc;
+    if (!(s = stmt(q, ST_PKC_DELETE))) return CB_E_DB;
+    sqlite3_bind_blob(s, 1, o->hash, 32, SQLITE_TRANSIENT);
+    // The removal commits whatever the row's time: an answer other than CB_OK would roll it back, so a row past its
+    // time is answered as none by the caller, below.
+    return run(q, s, "passkey challenge delete");
+}
+
+static int sq_passkey_challenge_take(cb_store *st, const uint8_t hash[32], int64_t now_ms, cb_passkey_challenge_row *out) {
+    memset(out, 0, sizeof *out);
+    if (!hash) return CB_E_NOT_FOUND;
+    pkc_op o = { .hash = hash, .now = now_ms, .out = out };
+    int rc = cb_sql_write(st, pkc_take_step, &o);
+    if (rc == CB_OK && out->expires_at <= now_ms) rc = CB_E_NOT_FOUND;   // past its time: gone, and answered as none
+    if (rc != CB_OK) memset(out, 0, sizeof *out);
+    return rc;
+}
+
+typedef struct {
+    const cb_passkey_row *r;
+    const uint8_t        *id;
+    size_t                len;
+    int64_t               old_count, new_count, now, *count;
+    bool                  bs;
+    const char           *user;
+    cb_passkey_row       *out;
+} pk_op;
+
+static int pk_put_step(sq *q, void *ud) {
+    pk_op *o = ud;
+    const cb_passkey_row *r = o->r;
+    sqlite3_stmt *s = stmt(q, ST_PK_PUT);
+    if (!s) return CB_E_DB;
+    sqlite3_bind_blob(s, 1, r->cred_id, (int)r->cred_id_len, SQLITE_TRANSIENT);
+    cb_sql_bind_uuid(s, 2, r->user_id);
+    sqlite3_bind_blob(s, 3, r->public_key, (int)r->public_key_len, SQLITE_TRANSIENT);
+    b_i64(s, 4, r->alg);
+    b_i64(s, 5, r->sign_count);
+    b_i64(s, 6, r->backup_eligible);
+    b_i64(s, 7, r->backup_state);
+    b_text(s, 8, r->fmt);
+    b_i64(s, 9, r->created_at);
+    b_i64(s, 10, r->last_used_at);
+    return run(q, s, "passkey put");
+}
+
+// CB_E_CONFLICT for a credential id already registered (the primary key).
+static int sq_passkey_put(cb_store *st, const cb_passkey_row *r) {
+    unsigned char b[CB_UUID_BYTES];
+    if (!cb_passkey_row_ok(r) || !cb_uuid_pack(r->user_id, b)) return CB_E_INVALID;
+    pk_op o = { .r = r };
+    return cb_sql_write(st, pk_put_step, &o);
+}
+
+static int pk_get_step(sq *q, void *ud) {
+    pk_op *o = ud;
+    sqlite3_stmt *s = stmt(q, ST_PK_GET);
+    if (!s) return CB_E_DB;
+    sqlite3_bind_blob(s, 1, o->id, (int)o->len, SQLITE_TRANSIENT);
+    int st = sqlite3_step(s), rc = CB_OK;
+    if (st == SQLITE_ROW) {
+        cb_passkey_row *r = o->out;
+        int idn = sqlite3_column_bytes(s, 0), kn = sqlite3_column_bytes(s, 2);
+        const void *id = sqlite3_column_blob(s, 0), *k = sqlite3_column_blob(s, 2);
+        if (!id || !k || idn < 1 || idn > CB_PASSKEY_ID_MAX || kn < 1 || kn > CB_PASSKEY_KEY_MAX) {
+            rc = fail(q, "passkey get: a malformed row", SQLITE_CORRUPT);
+        } else {
+            memcpy(r->cred_id, id, (size_t)idn);
+            r->cred_id_len = (size_t)idn;
+            cb_sql_col_uuid(s, 1, r->user_id);
+            memcpy(r->public_key, k, (size_t)kn);
+            r->public_key_len = (size_t)kn;
+            r->alg = (int)sqlite3_column_int64(s, 3);
+            r->sign_count = sqlite3_column_int64(s, 4);
+            r->backup_eligible = sqlite3_column_int64(s, 5) != 0;
+            r->backup_state = sqlite3_column_int64(s, 6) != 0;
+            cb_sql_col_text(s, 7, r->fmt, sizeof r->fmt);
+            r->created_at = sqlite3_column_int64(s, 8);
+            r->last_used_at = sqlite3_column_int64(s, 9);
+        }
+    } else rc = st == SQLITE_DONE ? CB_E_NOT_FOUND : fail(q, "passkey get", st);
+    done(s);
+    return rc;
+}
+
+static int sq_passkey_get(cb_store *st, const uint8_t *id, size_t len, cb_passkey_row *out) {
+    memset(out, 0, sizeof *out);
+    if (!id || len < 1 || len > CB_PASSKEY_ID_MAX) return CB_E_NOT_FOUND;
+    pk_op o = { .id = id, .len = len, .out = out };
+    int rc = cb_sql_read(st, pk_get_step, &o);
+    if (rc != CB_OK) memset(out, 0, sizeof *out);
+    return rc;
+}
+
+// The compare and set of store.h passkey_use: no row changed is a counter another sign-in moved (CB_E_CONFLICT), or no
+// passkey at all (CB_E_NOT_FOUND), told apart by a read in the same transaction.
+static int pk_use_step(sq *q, void *ud) {
+    pk_op *o = ud;
+    sqlite3_stmt *s = stmt(q, ST_PK_USE);
+    if (!s) return CB_E_DB;
+    sqlite3_bind_blob(s, 1, o->id, (int)o->len, SQLITE_TRANSIENT);
+    b_i64(s, 2, o->old_count);
+    b_i64(s, 3, o->new_count);
+    b_i64(s, 4, o->bs);
+    b_i64(s, 5, o->now);
+    int rc = run(q, s, "passkey use");
+    if (rc != CB_OK || sqlite3_changes(q->db) == 1) return rc;
+    cb_passkey_row r;
+    pk_op g = { .id = o->id, .len = o->len, .out = &r };
+    rc = pk_get_step(q, &g);
+    return rc == CB_OK ? CB_E_CONFLICT : rc;
+}
+
+static int sq_passkey_use(cb_store *st, const uint8_t *id, size_t len, int64_t old_count, int64_t new_count, bool backup_state,
+                          int64_t now_ms) {
+    if (!id || len < 1 || len > CB_PASSKEY_ID_MAX || new_count < 0 || new_count > 0xffffffffLL || now_ms <= 0) return CB_E_INVALID;
+    pk_op o = { .id = id, .len = len, .old_count = old_count, .new_count = new_count, .bs = backup_state, .now = now_ms };
+    return cb_sql_write(st, pk_use_step, &o);
+}
+
+static int pk_count_step(sq *q, void *ud) {
+    pk_op *o = ud;
+    sqlite3_stmt *s = stmt(q, ST_PK_COUNT);
+    if (!s) return CB_E_DB;
+    cb_sql_bind_uuid(s, 1, o->user);
+    int st = sqlite3_step(s), rc;
+    if (st == SQLITE_ROW) {
+        *o->count = sqlite3_column_int64(s, 0);
+        rc = CB_OK;
+    } else rc = fail(q, "passkey count", st);
+    done(s);
+    return rc;
+}
+
+static int sq_passkey_count(cb_store *st, const char *user_id, int64_t *out) {
+    *out = 0;
+    unsigned char b[CB_UUID_BYTES];
+    if (!user_id || !cb_uuid_pack(user_id, b)) return CB_E_INVALID;
+    pk_op o = { .user = user_id, .count = out };
+    return cb_sql_read(st, pk_count_step, &o);
 }
 
 typedef struct {
@@ -2247,6 +2456,12 @@ static const cb_store_ops SQLITE_OPS = {
     .oauth_code_bind = sq_oauth_code_bind,
     .oauth_grant_put = sq_oauth_grant_put,
     .oauth_grant_get = sq_oauth_grant_get,
+    .passkey_challenge_put = sq_passkey_challenge_put,
+    .passkey_challenge_take = sq_passkey_challenge_take,
+    .passkey_put = sq_passkey_put,
+    .passkey_get = sq_passkey_get,
+    .passkey_use = sq_passkey_use,
+    .passkey_count = sq_passkey_count,
 };
 
 static int sqlite_backend_open(const char *db_path, const char *table, cb_store **out) { return cb_store_open_sqlite(db_path, out); }
