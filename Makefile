@@ -82,6 +82,14 @@ example-serve:
 tz-update:
 	@test -n "$(TZDATA)" || { echo "make tz-update TZDATA=<a compiled tzdata release's zoneinfo directory>" >&2; exit 2; }
 	python3 tools/tz_gen.py --zoneinfo "$(TZDATA)"
+# THE ZONE BENCH (lib/tz/tz_bench.c): tz_find over every name and tz_local over a year of hourly instants in three
+# zones, against the full table, the median of 9 runs each. Not part of check: a timing, not a test.
+.PHONY: bench-tz
+bench-tz: build/tz_bench
+	./build/tz_bench
+build/tz_bench: lib/tz/tz_bench.c lib/tz/tz.c lib/tz/tzhist.c lib/tz/tz.h
+	@mkdir -p $(@D)
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ilib -o $@ lib/tz/tz_bench.c lib/tz/tz.c lib/tz/tzhist.c
 # The calendar writer's goldens read back by Python's icalendar (lib/ics/test/ics_oracle.py): a weekly event
 # keeps its local time across DST when the library expands it. Needs `pip install icalendar tzdata`; not part of check.
 PYTHON ?= python3
