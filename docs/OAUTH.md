@@ -19,7 +19,7 @@ The pieces:
 | The routes, the protect helper, discovery, registration | `core/src/oauth/oauth_http.c` (`cb_oauth_routes`, `cb_oauth_require`), `core/src/oauth/oauth.h` |
 | `GET` and `POST /authorize` (validation, login, consent, the code) | `core/src/oauth/oauth_authorize.c` |
 | The pages (login, consent, error) and their headers | `core/src/oauth/oauth_pages.c` |
-| Passkeys on the login page (section 4.2): the WebAuthn checks, the CBOR reader, the browser's script | `core/src/auth/webauthn.c`, `lib/cbor/cbor.c`, `core/src/oauth/passkey.js`, the steps in `oauth_authorize.c` |
+| Passkeys on the login page (section 4.2): the WebAuthn checks, the CBOR reader | `core/src/auth/webauthn.c`, `lib/cbor/cbor.c`, the steps in `oauth_authorize.c` |
 | `POST /token` and `POST /revoke`, client authentication | `core/src/oauth/oauth_token.c` |
 | The pure parts: PKCE, redirect URIs, form and query parsing | `core/src/oauth/pkce.c`, `redirect.c`, `form.c` |
 | The signed form tokens, the issuer, the resource, scopes, client lookup | `core/src/oauth/oauth.c` |
@@ -166,7 +166,7 @@ Then the address's login bucket (20 per 5 minutes) and the step:
 | `passkey_add` (only with `CBASE_OAUTH_PASSKEYS=1`) | Checks the consent `csrf` and its `user`, then the new credential in `passkey_client_data` and `passkey_attestation` (section 4.2) | `200` consent page again; `400` consent page with "The passkey could not be added. Try again, or continue without one"; `403` page for a bad `csrf` |
 
 Any other step is `400`, and so are `passkey` and `passkey_add` while passkeys are off (the same page as any unknown step); a body that is not a form is `415`.
-The pages carry `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'` (a page that offers a passkey adds `script-src 'self'` after `default-src 'none'`, section 4.2), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Pragma: no-cache`.
+The pages carry `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Pragma: no-cache`.
 The login and consent pages add the request's validated redirect URI to `form-action` (`form-action 'self' http://127.0.0.1:57002/callback`), with or without a passkey: Chrome and Safari hold `form-action` to the redirect that follows a form's POST, and the POST to `/authorize` ends in the 302 to the client.
 It is the exact URI, because a loopback port changes per request (RFC 8252): its scheme, host, port and path, the query left out, with `;`, `,` and any other byte outside a path's characters percent-encoded (`oauth_pages.h` `cb_page_csp_for`).
 `example/mcp_todo/test/oauth_browser.mjs` signs in through headless Chrome and must reach a loopback listener with the code.
@@ -338,8 +338,11 @@ The address matters because every limit above and the sign-in buckets are per ad
 
 ### 4.2 Passkeys
 
+The server's side of passkeys is built and tested, and the browser's side is the cdom client (U10b), not built yet: until it is, `CBASE_OAUTH_PASSKEYS=1` refuses the start with "passkeys need the cdom client, not built yet" (`config.c`), so nothing half-works, and no page carries a script.
+The rest of this section describes passkeys as they work once the client exists.
+
 With `CBASE_OAUTH_PASSKEYS=1` a person can sign in on the login page with a passkey (a WebAuthn discoverable credential) instead of the password, and can add one from the consent page after a password sign-in.
-It is off by default, and with it off the login and consent pages are byte for byte the pages before passkeys existed, there is no script and no route for one, and the two steps are refused as any unknown step is (`off_pages_match_the_golden`, `off_endpoint_pages_are_as_before`, `off_has_no_script_and_no_steps` in `core/test/unit_oauth_passkey.c`).
+It is off by default, and with it off the login and consent pages are byte for byte the pages before passkeys existed, and the two steps are refused as any unknown step is (`off_pages_match_the_golden`, `off_endpoint_pages_are_as_before`, `off_has_no_steps` in `core/test/unit_oauth_passkey.c`).
 
 The relying party:
 
@@ -347,7 +350,6 @@ The relying party:
 |---|---|
 | RP ID | The issuer's host in lowercase, with the port and the path left off: `api.example.com` for `https://api.example.com/openloops` |
 | Origin | The issuer's scheme, host and port as a browser writes an origin: `https://api.example.com` (a default port is dropped) |
-| The script | `<issuer>/oauth/passkey.js`, so it stays inside a path prefix like the form actions |
 
 A passkey belongs to the host, as a cookie does, so two apps under path prefixes of one host share an RP ID.
 An RP ID must be a domain: a browser refuses an IP address, so a development issuer of `http://127.0.0.1:8642` has no working passkeys, and `http://localhost:8642` does.
@@ -370,17 +372,18 @@ What a ceremony asks for and what the server holds it to (`core/src/auth/webauth
 The flow:
 
 1. The login page (`GET /authorize`, and every login page but a `429`, which takes the address's login bucket first) issues an authenticate challenge and shows a second form, "Sign in with a passkey", with `step=passkey`.
-   The form carries the challenge and the RP ID as `data-` attributes and is `hidden` until the script shows it, so a browser without scripts or without WebAuthn shows the password form alone.
-2. The script calls `navigator.credentials.get`, writes the answer into the form's hidden fields as base64url, and submits the form to the authorize URL.
+   The form carries the challenge and the RP ID as `data-` attributes and is `hidden` until the browser's client shows it, so a browser without it or without WebAuthn shows the password form alone.
+2. The browser's client calls `navigator.credentials.get`, writes the answer into the form's hidden fields as base64url, and submits the form to the authorize URL.
    No other request is made and no JSON is sent: the hidden fields are the whole wire.
 3. A passkey that holds signs its account in exactly as a password does: the answer is the consent page.
 4. After a password sign-in, the consent page of an account with no passkey issues a register challenge and shows "Add a passkey for next time" (`step=passkey_add`, with the consent `csrf` and `user`).
-   The script calls `navigator.credentials.create` and submits; a passkey that holds is stored and the consent page is shown again, now without the offer.
+   The browser's client calls `navigator.credentials.create` and submits; a passkey that holds is stored and the consent page is shown again, now without the offer.
 5. Any refusal is the page's error line; the log line names the check that refused (`oauth passkey: client <id>: refused: <check>`), never a challenge, a credential id or a signature.
 
 Every passkey step is a `POST /authorize`, so it takes the address's login bucket (20 per 5 minutes) like a password attempt.
 With passkeys on, the login page's `GET /authorize` takes the same bucket, because it writes a challenge row: a page past the bucket is a `429` that writes none.
-A page that offers a passkey is sent with `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`, which allows the one script from this server and nothing else.
+A page that offers a passkey is sent with the same `Content-Security-Policy` as every login and consent page (section 4.1): the request's redirect URI in `form-action`, and no script.
+What the cdom client needs added to it is U10b's to say.
 A passkey field is at most 2048 characters of base64url (the form reader's value cap), so a client data or an attestation object is at most 1536 bytes.
 
 ## 5. Storage
@@ -458,7 +461,7 @@ Foolish's, amgi's and every first-party client's tokens are version 1 and are ve
 | A passkey without a person | UP and UV are both required, every time | `registration_refusals`, `assertion_refusals`, `sign_in_refusals` |
 | Attestation | Attestation `"none"` is requested and no attestation statement is verified: the format is recorded, and nothing about the authenticator's make or model is trusted. A passkey proves possession of its key and user verification as the authenticator reports it, and that is all it is taken to prove | `registration_passes` (a `packed` format accepted and recorded) |
 | Malformed passkey bytes | A strict CBOR reader (definite lengths, shortest form, no tags or floats, no duplicate map keys, depth and size limits) and a strict authenticator data reader; RS256 and unknown algorithms refused | `lib/cbor/cbor_test.c`, `auth_data_reader`, `add_refusals`, `fz_cbor`, `fz_webauthn` |
-| Script on the login page | Only with passkeys on: one script, served by this server, allowed by `script-src 'self'` and nothing else; it reads `data-` attributes and fills hidden fields, and every check is the server's | `on_the_pages_offer_a_passkey`, `off_endpoint_pages_are_as_before` |
+| Script on the login page | None: the browser's side of passkeys is the cdom client (U10b), and until it exists `CBASE_OAUTH_PASSKEYS=1` refuses the start | `oauth_passkeys_setting` (unit_config), `on_the_pages_offer_a_passkey` |
 | SSRF | Not applicable: every answer is built from the store and the configuration, and a URL a client names is compared and redirected to, never fetched (Client ID Metadata Documents, which would fetch one, are left out, section 9) | not applicable |
 
 The smoke numbers are the assertions in `example/mcp_todo/test/smoke_mcp_todo.c`.

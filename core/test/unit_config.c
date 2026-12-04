@@ -480,7 +480,8 @@ static void refuses_with(const char *name, const char *v, const char *words) {
     clear_proxy_oauth();
 }
 
-// CBASE_OAUTH_PASSKEYS: off unless 1, and nothing but 0 or 1 (docs/OAUTH.md section 4).
+// CBASE_OAUTH_PASSKEYS: off, and nothing but 0 or 1; 1 refuses the start until the cdom client exists (U10b), with the
+// sentence that says so (docs/OAUTH.md section 4).
 static void oauth_passkeys_setting(void) {
     cb_config c;
     char err[300];
@@ -489,10 +490,7 @@ static void oauth_passkeys_setting(void) {
     T_EQ_INT(cb_config_from_env(&c, err, sizeof err), CB_OK);
     T_CHECK(!c.oauth_passkeys);
     T_EQ_STR(shown(&c, "CBASE_OAUTH_PASSKEYS"), "0");
-    setenv("CBASE_OAUTH_PASSKEYS", "1", 1);
-    T_EQ_INT(cb_config_from_env(&c, err, sizeof err), CB_OK);
-    T_CHECK(c.oauth_passkeys);
-    T_EQ_STR(shown(&c, "CBASE_OAUTH_PASSKEYS"), "1");
+    refuses_with("CBASE_OAUTH_PASSKEYS", "1", "passkeys need the cdom client, not built yet");
     setenv("CBASE_OAUTH_PASSKEYS", "0", 1);
     T_EQ_INT(cb_config_from_env(&c, err, sizeof err), CB_OK);
     T_CHECK(!c.oauth_passkeys);

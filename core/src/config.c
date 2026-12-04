@@ -213,7 +213,14 @@ static int proxies_and_oauth_from_env(cb_config *c, char *err, size_t cap) {
     if (!num("CBASE_OAUTH_REGISTER_BURST", 20, 1, 10000, &v, err, cap)) return CB_E_INVALID;
     c->oauth_register_burst = (int)v;
     if (!num("CBASE_OAUTH_PASSKEYS", 0, 0, 1, &v, err, cap)) return CB_E_INVALID;
-    c->oauth_passkeys = v == 1;
+    // The browser's side of a passkey ceremony is the cdom client (docs/OAUTH.md "Passkeys", U10b), not built yet:
+    // until it is, the setting refuses the start, so nothing half-works. The server's side (webauthn.c, the store,
+    // the two steps) is tested through cb_config's field directly.
+    if (v == 1) {
+        snprintf(err, cap, "CBASE_OAUTH_PASSKEYS=1: passkeys need the cdom client, not built yet; set CBASE_OAUTH_PASSKEYS=0");
+        return CB_E_INVALID;
+    }
+    c->oauth_passkeys = false;
     return CB_OK;
 }
 

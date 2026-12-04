@@ -48,11 +48,10 @@ typedef enum {
     CB_OAUTH_EP_TOKEN,
     CB_OAUTH_EP_REGISTER,
     CB_OAUTH_EP_REVOKE,
-    CB_OAUTH_EP_PASSKEY_JS,   // the login page's script, served only with CBASE_OAUTH_PASSKEYS=1
 } cb_oauth_endpoint;
 
-// The absolute URL of an endpoint (the issuer, then "/authorize", "/token", "/register", "/revoke" or
-// "/oauth/passkey.js") into out. false
+// The absolute URL of an endpoint (the issuer, then "/authorize", "/token", "/register" or "/revoke")
+// into out. false
 // when there is no issuer or the URL does not fit. The metadata document and the pages' form actions both read it here.
 bool cb_oauth_endpoint_url(const cb_ctx *ctx, cb_oauth_endpoint ep, char *out, size_t cap);
 

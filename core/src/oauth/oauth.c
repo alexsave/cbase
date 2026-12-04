@@ -54,7 +54,6 @@ bool cb_oauth_endpoint_url(const cb_ctx *ctx, cb_oauth_endpoint ep, char *out, s
     static const char *const PATHS[] = {
         [CB_OAUTH_EP_AUTHORIZE] = "/authorize", [CB_OAUTH_EP_TOKEN] = "/token",
         [CB_OAUTH_EP_REGISTER] = "/register",   [CB_OAUTH_EP_REVOKE] = "/revoke",
-        [CB_OAUTH_EP_PASSKEY_JS] = "/oauth/passkey.js",
     };
     if (cap) out[0] = 0;
     char issuer[600];

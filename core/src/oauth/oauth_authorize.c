@@ -276,9 +276,8 @@ static void fill_view(const azq *a, const char *csrf, cb_page_view *v) {
 
 static bool passkeys_on(const cb_ctx *ctx) { return ctx->cfg->oauth_passkeys; }
 
-// What a page needs to offer a passkey ceremony: the script's URL, the RP ID, and a challenge issued for it.
+// What a page needs to offer a passkey ceremony: the RP ID, and a challenge issued for it.
 typedef struct {
-    char script[700];
     char rp_id[256];
     char challenge[64];        // base64url of the 32 bytes
     char user_handle[32];      // base64url of the account's 16 id bytes (a registration)
@@ -290,9 +289,7 @@ typedef struct {
 static bool passkey_offer_make(const cb_ctx *ctx, const azq *a, cb_passkey_kind kind, const char *user_id, passkey_offer *o) {
     memset(o, 0, sizeof *o);
     char origin[300];
-    if (!cb_oauth_endpoint_url(ctx, CB_OAUTH_EP_PASSKEY_JS, o->script, sizeof o->script) ||
-        !cb_oauth_passkey_rp(ctx, o->rp_id, sizeof o->rp_id, origin, sizeof origin))
-        return false;
+    if (!cb_oauth_passkey_rp(ctx, o->rp_id, sizeof o->rp_id, origin, sizeof origin)) return false;
     uint8_t raw[CB_WA_CHALLENGE_LEN], id[CB_UUID_BYTES];
     cb_passkey_challenge_row r;
     memset(&r, 0, sizeof r);
@@ -319,7 +316,7 @@ static bool passkey_offer_make(const cb_ctx *ctx, const azq *a, cb_passkey_kind 
 }
 
 static void view_offer(cb_page_view *v, const passkey_offer *o) {
-    v->passkey_script = o->script;
+    v->passkeys = true;
     v->passkey_challenge = o->challenge;
     v->passkey_rp_id = o->rp_id;
     v->passkey_algs = PASSKEY_ALGS;
@@ -348,7 +345,7 @@ static void render_login(const cb_ctx *ctx, const azq *a, cb_http_res *res, int 
     cb_buf_init(&b);
     cb_page_login(&b, &v);
     // The login's POST can end in the redirect to the client (a consent given before): form-action names it.
-    cb_page_send_to(res, status, &b, a->p.redirect_uri, offer);
+    cb_page_send_to(res, status, &b, a->p.redirect_uri);
     cb_buf_free(&b);
     if (retry_s > 0) {
         char s[16];
@@ -396,7 +393,7 @@ static void render_consent(const cb_ctx *ctx, const azq *a, cb_http_res *res, co
     cb_buf_init(&b);
     cb_page_consent(&b, &v);
     // Allow and Deny both end in the redirect to the client: form-action names it.
-    cb_page_send_to(res, status, &b, a->p.redirect_uri, offer);
+    cb_page_send_to(res, status, &b, a->p.redirect_uri);
     cb_buf_free(&b);
 }
 
@@ -582,7 +579,7 @@ static void step_consent(cb_ctx *ctx, azq *a, cb_http_res *res) {
 static const char ERR_PASSKEY[] = "That passkey did not work. Try again, or sign in with your password";
 static const char ERR_PASSKEY_ADD[] = "The passkey could not be added. Try again, or continue without one";
 
-// The passkey fields of a POST, base64url as passkey.js writes them, decoded. Read from the body beside the OAuth
+// The passkey fields of a POST, base64url as the browser's client writes them, decoded. Read from the body beside the OAuth
 // parameters (form.h): the one form reader, each key at most once.
 enum { PF_ID, PF_CLIENT_DATA, PF_AUTH_DATA, PF_SIGNATURE, PF_USER_HANDLE, PF_ATTESTATION, PF__COUNT };
 static const char *const PF_NAMES[PF__COUNT] = { "passkey_id", "passkey_client_data", "passkey_auth_data", "passkey_signature",
@@ -597,7 +594,7 @@ typedef struct {
     bool     bad;   // a value that is not canonical base64url of at most its cap
 } pk_fields;
 
-// base64url without padding, the canonical text of its bytes: what passkey.js writes, and nothing else.
+// base64url without padding, the canonical text of its bytes: what the browser's client writes, and nothing else.
 static int b64url_strict(const char *s, size_t n, uint8_t *out, size_t cap) {
     for (size_t i = 0; i < n; i++)
         if (!((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '-' || s[i] == '_'))
