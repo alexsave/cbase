@@ -13,6 +13,7 @@
 #include "mcp/mcp.h"
 #include "net/router.h"
 #include "net/server.h"
+#include "oauth/oauth.h"
 #include "oauth/oauth_http.h"
 #include "cbase/app.h"
 #include "cbase/provider.h"
@@ -76,6 +77,20 @@ static int reg(const char *what, int rc) {
     return rc;
 }
 
+// CBASE_OAUTH_PASSKEYS=1 where passkeys cannot work: say so at boot, as the admin token's line does, where the person
+// who set it will read it.
+static void warn_passkeys(const cb_ctx *ctx) {
+    if (!ctx->cfg || !ctx->cfg->oauth_passkeys) return;
+    if (!ctx->app || !ctx->app->oauth_server) {
+        CB_WARN("boot", "CBASE_OAUTH_PASSKEYS=1, but the app declares no oauth_server: there is no login page, so passkeys do nothing");
+        return;
+    }
+    char rp_id[256], origin[300];
+    if (cb_oauth_passkey_rp(ctx, rp_id, sizeof rp_id, origin, sizeof origin) && cb_oauth_rp_id_is_address(rp_id))
+        CB_WARN("boot", "CBASE_OAUTH_PASSKEYS=1, but the issuer's host %s is an IP address: a browser refuses one as a passkey's RP ID, "
+                        "so passkeys cannot work; use a host name (CBASE_PUBLIC_URL)", rp_id);
+}
+
 int cb_routes_register(cb_ctx *ctx) {
     // The platform's own routes, only those the app declares (cbase/app.h): none with no app.
     const cb_app *app = ctx->app;
@@ -88,6 +103,7 @@ int cb_routes_register(cb_ctx *ctx) {
     if (rc == CB_OK && app && app->admin_routes) rc = reg("admin", cb_admin_routes(ctx));
     else if (rc == CB_OK && ctx->cfg && ctx->cfg->admin_token[0])
         CB_WARN("boot", "CBASE_ADMIN_TOKEN is set, but the app declares no admin routes: no console is served");
+    if (rc == CB_OK) warn_passkeys(ctx);
     if (rc == CB_OK) rc = reg("metrics", cb_metrics_routes(ctx));
     if (rc == CB_OK && ctx->prov && ctx->prov->routes) rc = reg(ctx->prov->name, ctx->prov->routes(ctx));
     // Then the app's, every list in order (cbase/app.h).
