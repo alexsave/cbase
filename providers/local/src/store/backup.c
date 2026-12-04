@@ -55,7 +55,7 @@ struct cb_backup {
     bool     owe_ok;        // a failure was told to the check-in: the next success says it recovered
     int64_t  hook_fail_day; // the UTC day whose off-site step failed and was told (INT64_MIN: none)
     int64_t  hook_owed;     // the UTC day whose daily the hook has not yet sent (INT64_MIN: none), in the marker
-    int      hook_tries;    // the hook's failed runs for hook_owed, in the marker
+    int      hook_tries;    // the hook's runs started for hook_owed, counted before each, in the marker
     int64_t  hook_next_ms;  // the wall time of the next try for hook_owed (0: at once; a restart tries at once)
     long     fail_streak;   // backups failed in a row
     bool     del_said;      // "this place cannot delete" has been logged
@@ -302,7 +302,7 @@ static void daily_key(const cb_backup *b, int64_t day, char *out, size_t cap) {
 //     hook_ok=0|1             it exited 0
 //     hook_exit=<n>           its exit status, -1 when it timed out or did not start
 //     hook_owed=YYYY-MM-DD    the day whose daily the hook has not sent yet (absent: none)
-//     hook_tries=<n>          the hook's failed runs for that day
+//     hook_tries=<n>          the hook's runs for that day, counted as each starts
 // A line that does not parse is skipped; a first line that is not a date makes the whole marker say nothing.
 #define MARKER_MAX 512
 // The hook's runs for one day's daily before that day is given up (the next daily's hook sends a newer copy), and the
@@ -577,21 +577,36 @@ static int64_t hook_wait_ms(int tries) {
     return w < HOOK_WAIT_MAX_MS ? w : HOOK_WAIT_MAX_MS;
 }
 
-// One run of the hook for the daily of b->hook_owed, and what it leaves: nothing owed when it exited 0; else a try
-// counted and the next one's time set, or, at HOOK_TRIES, the day given up (one WARN). The marker says the outcome.
-static bool hook_attempt(cb_backup *b, int64_t now) {
-    char dkey[300], date[40];
-    daily_key(b, b->hook_owed, dkey, sizeof dkey);
+// The day owed is given up: one WARN, nothing owed, the marker says so.
+static void hook_give_up(cb_backup *b) {
+    char date[40];
     day_text(b->hook_owed, date, sizeof date);
+    CB_WARN(MOD, "the off-site hook ran %d times for the daily of %s without success: gave up on that day's off-site copy; the next "
+                 "daily's hook sends a newer one", b->hook_tries, date);
+    b->hook_owed = INT64_MIN;
+    b->hook_tries = 0;
+    marker_write(b);
+}
+
+// One run of the hook for the daily of b->hook_owed, and what it leaves: nothing owed when it exited 0; else the
+// next try's time, or, at HOOK_TRIES, the day given up. The try is counted in the marker BEFORE the run: a process
+// killed during the run (a crash, a kill, a restart) has used it, so a crash loop meets the cap like failures do.
+static bool hook_attempt(cb_backup *b, int64_t now) {
+    if (b->hook_tries >= HOOK_TRIES) {   // the tries were used by runs that never finished
+        hook_give_up(b);
+        return false;
+    }
+    char dkey[300];
+    daily_key(b, b->hook_owed, dkey, sizeof dkey);
+    b->hook_tries++;
+    marker_write(b);
     const bool ok = run_hook(b, now, dkey);
     if (ok) {
         b->hook_owed = INT64_MIN;
         b->hook_tries = 0;
-    } else if (++b->hook_tries >= HOOK_TRIES) {
-        CB_WARN(MOD, "the off-site hook failed %d times for the daily of %s: gave up on that day's off-site copy; the next daily's hook "
-                     "sends a newer one", b->hook_tries, date);
-        b->hook_owed = INT64_MIN;
-        b->hook_tries = 0;
+    } else if (b->hook_tries >= HOOK_TRIES) {
+        hook_give_up(b);
+        return false;
     } else {
         b->hook_next_ms = now + hook_wait_ms(b->hook_tries);
     }

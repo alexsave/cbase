@@ -1185,6 +1185,41 @@ static void a_failed_hook_is_retried_until_it_succeeds_or_gives_up(void) {
     rig_close(&r);
 }
 
+// A process killed during the hook's run, again and again (a crash loop): each run that started is counted, so the
+// restarts meet the same cap as failed runs, and the day is given up with one WARN rather than run forever.
+static void a_crash_loop_during_the_hook_meets_the_cap(void) {
+    fresh();
+    char marker[400], seen[400], extra[1000];
+    marker_path(marker, sizeof marker);
+    snprintf(seen, sizeof seen, "%s/marker.at-hook", g_dir);
+    // The hook copies the marker as it is during the run: what the kill leaves on disk.
+    snprintf(extra, sizeof extra, "cat '%s' > '%s'", marker, seen);
+    hook_script(0, "", extra);
+    rig r;
+    cb_backup_opts o = { .keep_days = 14, .hook = g_hook, .hook_timeout_s = 20 };
+    rig_open(&r, o, true);
+    const uint64_t seq = cb_log_last_seq();
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    T_EQ_INT(runs(), 1);
+    for (int k = 1; k <= 10; k++) {
+        const int before = runs();
+        char *crash = slurp(seen);   // the kill during the last run: the marker as it was while the hook ran
+        write_file(marker, crash, 0600);
+        free(crash);
+        rig_close(&r);
+        rig_open(&r, o, true);
+        g_now = at(2026, 12, 1, 10, k, 0, 0);
+        (void)cb_backup_once(r.b);
+        if (runs() == before) break;   // given up: no run, nothing left to kill
+    }
+    T_EQ_INT(runs(), 6);   // HOOK_TRIES runs in all, the first daily's included
+    T_EQ_INT(said_since(seq, CB_LOG_WARN, "2026-12-01", "gave up"), 1);
+    char *m = slurp(marker);
+    T_CHECK(strstr(m, "hook_owed") == NULL);
+    free(m);
+    rig_close(&r);
+}
+
 // A marker of before (the day alone) still keeps a restart from a second daily, and the status says the day.
 static void a_one_line_marker_of_before_still_parses(void) {
     fresh();
@@ -1610,6 +1645,7 @@ int main(void) {
     T_RUN(a_restart_tells_the_last_daily_and_the_off_site_step);
     T_RUN(a_crash_before_the_hook_finished_runs_it_after_the_restart);
     T_RUN(a_failed_hook_is_retried_until_it_succeeds_or_gives_up);
+    T_RUN(a_crash_loop_during_the_hook_meets_the_cap);
     T_RUN(a_one_line_marker_of_before_still_parses);
     T_RUN(a_restore_at_start_reads_the_directory);
     T_RUN(the_status_and_the_log_line_carry_the_times_and_counts);
