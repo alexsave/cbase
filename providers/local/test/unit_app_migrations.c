@@ -18,7 +18,7 @@
 static char g_db[512];
 
 static void wipe(void) {
-    const char *sfx[] = { "", "-wal", "-shm", ".pre-schema12", ".pre-schema12.tmp", ".pre-app2", ".pre-app3", ".pre-app2.tmp",
+    const char *sfx[] = { "", "-wal", "-shm", ".pre-schema13", ".pre-schema13.tmp", ".pre-app2", ".pre-app3", ".pre-app2.tmp",
                           ".pre-app3.tmp" };
     for (size_t i = 0; i < sizeof sfx / sizeof *sfx; i++) {
         char p[600];
@@ -240,7 +240,7 @@ static void the_version_and_no_migrations(void) {
     T_EQ_INT(open_with(TWO, 2, &s), CB_OK);
     T_EQ_INT(version_of(s), 2);
     cb_store_close(s);
-    T_EQ_INT(CB_SCHEMA_VERSION, 12);
+    T_EQ_INT(CB_SCHEMA_VERSION, 13);
     wipe();
 
     // A store that is not the SQL store has no app version.
