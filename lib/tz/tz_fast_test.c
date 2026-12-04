@@ -5,20 +5,24 @@
  *               every zone name and for NEAR_MISSES names one edit from a zone name (a byte changed, the name
  *               cut short or extended), drawn from lib/rng.h under the seed TZ_FAST_SEED; and the index itself:
  *               a permutation of the positions, the names strictly ascending in byte order.
- *   in_dst      the memoised in_dst against the old one (old_in_dst below, the code as it was, verbatim but for
- *               the names), for every zone whose rule has DST. in_dst reads nothing of a zone but its parsed
- *               rule, so the zones are checked through their distinct rules (190 zones, 29 rules on tzdata
- *               2026f: every zone that shares a rule makes exactly the calls its rule makes): every hour from 1900-01-01 to 2100-12-31 and
- *               the minute before, the second before, the instant, the second after and the minute after
- *               every transition of 1899..2101, the zones interleaved (each instant in every zone in turn), as
- *               an expansion of many series reads them; then each zone alone across every year boundary; then
- *               with an entry planted in the memo slot looked up (another year's, a rule one field away), which
- *               must never be taken; and a thread of its own, whose memo starts empty, against the main
- *               thread's answers.
+ *   in_dst      the per-call in_dst (tz.c's `years`: only the transitions an answer needs) against the old one
+ *               (old_in_dst below, the code as it was, verbatim but for the names), for every zone whose rule has
+ *               DST. in_dst reads nothing of a zone but its parsed rule, so the zones are checked through their
+ *               distinct rules (190 zones, 29 rules on tzdata 2026f: every zone that shares a rule makes exactly
+ *               the calls its rule makes) and NMADE_CHECK made-up ones (Jn and n dates, a southern one, the extreme
+ *               hours, ties at New Year, DST across New Year, a day of DST): every hour from 1900-01-01 to
+ *               2100-12-31 and the minute before, the second before, the instant, the second after and the minute
+ *               after every transition of 1899..2101, the zones interleaved (each instant in every zone in turn),
+ *               as an expansion of many series reads them; then each zone alone across every year boundary.
+ *   conversions tz_rule_utc_ms against the old one (old_rule_utc_ms: two old_in_dst calls) for every rule, every
+ *               minute within 70 minutes and every 10 within 6 hours of each transition of 1850..2150 read as a
+ *               local time, and around each local New Year. Then every zone of the table (597) through tz_isdst,
+ *               tz_offset_s, tz_local and tz_utc_ms against the old code, near each transition and New Year of
+ *               1900..2100, at the edges of the supported range, and at RANDOM_DRAWS random instants and local
+ *               minutes drawn from lib/rng.h under TZ_EQUIV_SEED.
  *
  * It includes tz.c itself (in_dst is static there) and links lib/tz/tzhist.c. Exits 1 on any failure. */
 #define _POSIX_C_SOURCE 200809L
-#include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
 #include "tz.c"
@@ -26,6 +30,9 @@
 #include "../test/check.h"
 
 #define TZ_FAST_SEED UINT64_C(0x747a5f66696e6431)   /* "tz_find1" */
+#define TZ_EQUIV_SEED UINT64_C(0x747a5f6571756976)  /* "tz_equiv": the conversions' random draws */
+#define RANDOM_DRAWS 400000
+#define NMADE_CHECK  10   /* the made-up rules load_dst_rules adds */
 #define NEAR_MISSES  1000
 
 /* ---- the code replaced, kept as the oracle ------------------------------------------------------------------ */
@@ -75,6 +82,29 @@ static int old_in_dst(const tz_rule *r, int64_t t)
         if (s[1] <= t && s[1] > best) { best = s[1]; dst = 0; }
     }
     return dst;
+}
+
+static int old_rule_utc_ms(const tz_rule *r, int32_t day, int minute, int64_t *utc_ms)
+{
+    if (minute < 0 || minute > 1439) return TZ_ERR;
+    int64_t local = (int64_t)day * 86400 + (int64_t)minute * 60;
+    int64_t t = local - r->std_off;
+    int rc = TZ_OK;
+    if (r->has_dst) {
+        int64_t t_dst = local - r->dst_off;
+        int std_ok = !old_in_dst(r, t), dst_ok = old_in_dst(r, t_dst);
+        if (std_ok && dst_ok) {          // twice: the earlier instant
+            t = t_dst < t ? t_dst : t;
+            rc = TZ_OVERLAP;
+        } else if (dst_ok) {
+            t = t_dst;
+        } else if (!std_ok) {            // never: forward by the gap, read in the offset in force before it
+            t = local - (r->dst_off < r->std_off ? r->dst_off : r->std_off);
+            rc = TZ_GAP;
+        }
+    }
+    *utc_ms = t * 1000;
+    return rc;
 }
 
 /* ---- tz_find --------------------------------------------------------------------------------------------- */
@@ -172,6 +202,11 @@ static tz_rule g_rules[MAX_DST];
 static int     g_nrules, g_nzones;
 static long    g_instants;
 
+static int same_date(const tz_date *a, const tz_date *b)
+{
+    return a->kind == b->kind && a->m == b->m && a->w == b->w && a->d == b->d && a->n == b->n && a->time_s == b->time_s;
+}
+
 static int same_rule(const tz_rule *a, const tz_rule *b)
 {
     return a->std_off == b->std_off && a->dst_off == b->dst_off && same_date(&a->start, &b->start) && same_date(&a->end, &b->end);
@@ -181,7 +216,18 @@ static int same_rule(const tz_rule *a, const tz_rule *b)
  * made-up rules with the dates tzdata 2026f never writes, Jn and n, a southern one among them. */
 static void load_dst_rules(void)
 {
-    static const char *const madeup[] = { "AAA3BBB,J60/1,J300/25", "<-05>5<-04>,250/0,40/-1" };
+    static const char *const madeup[] = {
+        "AAA3BBB,J60/1,J300/25", "<-05>5<-04>,250/0,40/-1",
+        "AAA0BBB,J1/0,J365/25",                                   /* DST all year: each end at the next start, a tie */
+        "<+0545>-5:45:30<+0645>-6:45:10,J1/167,300/-167:59:59",   /* the extreme hours, out of their own days */
+        "EET-2EEST,M3.4.4/50,M10.4.4/50",
+        "AAA0BBB,M2.5.0/-167,M2.5.6/167",                         /* February's last week, a week either way */
+        "AAA-12BBB-14,M12.5.0/23,M1.1.0/1",                       /* DST across New Year */
+        "AAA12BBB,0/-167,365/167",
+        "AAA0BBB-24,M6.1.0,M6.1.1",                               /* a day of DST: t and t_dst a day apart */
+        "AAA0BBB-24,J365/23,J1/1",
+    };
+    enum { NMADE = sizeof madeup / sizeof madeup[0] };
     for (int z = 0; z < tz_zone_count; z++) {
         tz_rule r;
         if (tz_rule_parse(tz_zones[z].rule, &r) || !r.has_dst) continue;
@@ -190,8 +236,9 @@ static void load_dst_rules(void)
         while (i < g_nrules && !same_rule(&g_rules[i], &r)) i++;
         if (i == g_nrules && g_nrules < MAX_DST) g_rules[g_nrules++] = r;
     }
-    for (int k = 0; k < 2; k++)
-        if (tz_rule_parse(madeup[k], &g_rules[g_nrules]) == 0) g_rules[g_nrules++].has_dst = 1;
+    for (int k = 0; k < NMADE; k++)
+        if (tz_rule_parse(madeup[k], &g_rules[g_nrules]) == 0) g_nrules++;
+        else fprintf(stderr, "  made-up rule %s does not parse\n", madeup[k]);
 }
 
 /* One instant in every zone, in turn: 1 when each answers as the old in_dst. */
@@ -239,7 +286,7 @@ static void dst_transitions(void)
 }
 
 /* Each zone alone, walking each New Year of 1900..2101 in its standard local time from 36 hours before to 36 after,
- * an hour at a time, then the same years backwards: the memo holds the year just left when the next begins. */
+ * an hour at a time, then the same years backwards. */
 static void dst_year_boundaries(void)
 {
     TEST("in_dst at year boundaries");
@@ -260,99 +307,193 @@ static void dst_year_boundaries(void)
     CHECK(bad == 0, "each zone alone across every New Year, forwards and backwards, answers as the old in_dst");
 }
 
-/* A planted entry: the memo slot (rule, year) is looked up in holds, as a collision can leave there, the entry of
- * the year before, the year after, or a rule one field away (each date's kind, month, week, weekday, day number
- * and time, each offset), with that entry's own right transitions. in_dst must not take it: it is planted again before each
- * probe of every hour of the year, and each probe must answer as the old in_dst. */
-static int g_planted_bad;
+/* ---- the conversions, over every zone ------------------------------------------------------------------- */
 
-static void plant_and_probe(const tz_rule *r, int64_t year, const tz_rule *key, int64_t key_year)
+static long g_conversions, g_states, g_hist_windows;
+
+/* tz_rule_utc_ms against the old one (old_rule_utc_ms: the two old_in_dst calls) for local second L, cut to its
+ * day and minute. */
+static void conv_check(const tz_rule *r, int64_t L, int ri, int *bad)
 {
-    for (int64_t h = 0; h < 8760; h++) {
-        int64_t t = (int64_t)tz_days_from_civil(year, 1, 1) * 86400 - r->std_off + h * 3600;
-        trans_memo *e = &memo[memo_slot(r, year)];
-        e->start = key->start;
-        e->end = key->end;
-        e->std_off = key->std_off;
-        e->dst_off = key->dst_off;
-        e->year = key_year;
-        e->used = 1;
-        old_year_trans(key, key_year, e->s);
-        if (in_dst(r, t) != old_in_dst(r, t) && g_planted_bad++ < 5)
-            fprintf(stderr, "  rule %s%d, year %lld, hour %lld: a planted entry (year %lld) was taken\n", r->std, r->std_off, (long long)year, (long long)h, (long long)key_year);
-        g_instants++;
-    }
+    int64_t days = fdiv(L, 86400);
+    if (days > TZ_DAY_LIMIT || days < -TZ_DAY_LIMIT) return;
+    int minute = (int)((L - days * 86400) / 60);
+    int64_t got = 0, want = 0;
+    int rg = tz_rule_utc_ms(r, (int32_t)days, minute, &got), rw = old_rule_utc_ms(r, (int32_t)days, minute, &want);
+    if ((rg != rw || got != want) && (*bad)++ < 5)
+        fprintf(stderr, "  rule %d day %lld minute %d: tz_rule_utc_ms %d %lld, old %d %lld\n", ri, (long long)days, minute, rg, (long long)got, rw, (long long)want);
+    g_conversions++;
 }
 
-static void dst_planted(void)
+/* Every distinct rule (and the made-up ones), each transition of 1850..2150 read as a local time: every minute
+ * within 70 minutes of it and every 10 minutes within 6 hours, which crosses every gap and overlap; and the
+ * local New Year of each of those years, every 30 minutes from Dec 30 20:00 to Jan 2 04:00. */
+static void conv_rules(void)
 {
-    TEST("in_dst planted entries");
-    static const int64_t years[] = { 1970, 2026, 2100 };
-    for (int i = 0; i < g_nrules; i++)
-        for (int yi = 0; yi < 3; yi++) {
-            const tz_rule *r = &g_rules[i];
-            int64_t y = years[yi];
-            plant_and_probe(r, y, r, y - 1);
-            plant_and_probe(r, y, r, y + 1);
-            for (int f = 0; f < 14; f++) {
-                tz_rule k = *r;
-                tz_date *dt = f < 7 ? &k.start : &k.end;
-                switch (f % 7) {
-                case 0: dt->time_s += 3600; break;
-                case 1: dt->w = dt->w % 5 + 1; break;
-                case 2: dt->d = (dt->d + 1) % 7; break;
-                case 3: dt->m = dt->m % 12 + 1; break;
-                case 4: dt->kind = dt->kind == 'N' ? 'J' : 'N'; break;   /* the kind alone */
-                case 5: dt->n = dt->n % 300 + 1; break;
-                default: if (f < 7) k.std_off += 5400; else k.dst_off += 5400; break;   /* off the hourly grid by half an hour */
+    TEST("tz_rule_utc_ms against the old conversion");
+    int bad = 0;
+    for (int i = 0; i < g_nrules; i++) {
+        const tz_rule *r = &g_rules[i];
+        for (int64_t y = 1850; y <= 2150; y++) {
+            int64_t s[2];
+            old_year_trans(r, y, s);
+            for (int k = 0; k < 2; k++) {
+                int64_t L0 = fdiv(s[k] + r->std_off, 60) * 60;
+                for (int64_t m = -360; m <= 360; m += (m >= -70 && m < 70) ? 1 : 10) conv_check(r, L0 + m * 60, i, &bad);
+            }
+            int64_t ny = (int64_t)tz_days_from_civil(y, 1, 1) * 86400;
+            for (int64_t L = ny - 28 * 3600; L <= ny + 28 * 3600 + 4 * 3600; L += 1800) conv_check(r, L, i, &bad);
+        }
+    }
+    CHECK(bad == 0, "every rule converts every local minute near its transitions and New Years as the old conversion");
+}
+
+/* What the old code answered for zone z at UTC second t: the history before its last transition (unchanged code,
+ * last_at), the old in_dst on its rule from then on. */
+static void ref_state(int z, const tz_rule *r, int64_t t, int32_t *off, int *dst, const char **abbr)
+{
+    const tz_hist *h = tz_zones[z].hist;
+    if (has_hist(h) && t < h->at[h->n - 1]) {
+        int32_t j = last_at(h, t);
+        const tz_type *ty = &h->types[j < 0 ? 0 : h->idx[j]];
+        *off = ty->utoff;
+        *dst = ty->isdst;
+        *abbr = ty->abbr;
+        return;
+    }
+    *dst = old_in_dst(r, t);
+    *off = *dst ? r->dst_off : r->std_off;
+    *abbr = *dst ? r->dst : r->std;
+}
+
+/* tz_isdst, tz_offset_s and tz_local for zone z at UTC second t against ref_state. */
+static void state_check(int z, const tz_rule *r, int64_t t, int *bad)
+{
+    if (t * 1000 > TZ_MS_LIMIT || t * 1000 < -TZ_MS_LIMIT) return;
+    int32_t off, d1, d2;
+    int dst, m1, m2, o1, o_s = 0;
+    const char *ab;
+    char a1[TZ_ABBR_MAX];
+    ref_state(z, r, t, &off, &dst, &ab);
+    int64_t local = t + off, days = fdiv(local, 86400);
+    d2 = (int32_t)days;
+    m2 = (int)((local - days * 86400) / 60);
+    int isd = tz_isdst(z, t * 1000), ro = tz_offset_s(z, t * 1000, &o_s), rl = tz_local(z, t * 1000, &d1, &m1, a1, &o1);
+    if ((isd != dst || ro != 0 || o_s != off || rl != 0 || d1 != d2 || m1 != m2 || o1 != off / 60 || strcmp(a1, ab)) && (*bad)++ < 5)
+        fprintf(stderr, "  %s at %lld: isdst %d (old %d), offset %d (old %d), local %d %d %s (old %d %d %s)\n", tz_zones[z].name, (long long)t, isd, dst, o_s, off, d1, m1, a1, d2, m2, ab);
+    g_states++;
+}
+
+/* tz_utc_ms for zone z at local second L against the old conversion, where the rule decides it (the zone has no
+ * history, or the window hist_utc_ms reads lies wholly at or past its last transition). Inside a history's
+ * window the answer is hist_utc_ms's, whose only changed input is the zone's state, which state_check covers. */
+static void utc_check(int z, const tz_rule *r, int64_t L, int *bad)
+{
+    int64_t days = fdiv(L, 86400);
+    if (days > TZ_DAY_LIMIT || days < -TZ_DAY_LIMIT) return;
+    const tz_hist *h = tz_zones[z].hist;
+    if (has_hist(h)) {
+        int32_t m = iabs32(r->std_off) > iabs32(r->dst_off) ? iabs32(r->std_off) : iabs32(r->dst_off);
+        for (int32_t i = 0; i < h->ntypes; i++)
+            if (iabs32(h->types[i].utoff) > m) m = iabs32(h->types[i].utoff);
+        if (L - m < h->at[h->n - 1]) {
+            g_hist_windows++;
+            return;
+        }
+    }
+    int minute = (int)((L - days * 86400) / 60);
+    int64_t got = 0, want = 0;
+    int rg = tz_utc_ms(z, (int32_t)days, minute, &got), rw = old_rule_utc_ms(r, (int32_t)days, minute, &want);
+    if ((rg != rw || got != want) && (*bad)++ < 5)
+        fprintf(stderr, "  %s day %lld minute %d: tz_utc_ms %d %lld, old %d %lld\n", tz_zones[z].name, (long long)days, minute, rg, (long long)got, rw, (long long)want);
+    g_conversions++;
+}
+
+/* Every zone of the table: each of its rule's transitions of 1900..2100, the instant and 1 s, 1 min, 1 h and 3 h
+ * either side, through tz_isdst, tz_offset_s and tz_local; tz_utc_ms at the local time of each, 0, 1, 2, 5, 10,
+ * 30, 59, 60, 61, 90, 120 and 180 minutes either side; and the local New Year of each year, every 30 minutes from
+ * Dec 31 20:00 to Jan 1 04:00, through all four. */
+static void zones_transitions(void)
+{
+    TEST("every zone near its transitions and New Years");
+    static const int64_t around_s[] = { 0, 1, -1, 60, -60, 3600, -3600, 10800, -10800 };
+    static const int64_t around_min[] = { 0, 1, 2, 5, 10, 30, 59, 60, 61, 90, 120, 180 };
+    int bad_state = 0, bad_utc = 0;
+    for (int z = 0; z < tz_zone_count; z++) {
+        tz_rule r;
+        if (tz_rule_parse(tz_zones[z].rule, &r)) continue;
+        for (int64_t y = 1900; y <= 2100; y++) {
+            if (r.has_dst) {
+                int64_t s[2];
+                old_year_trans(&r, y, s);
+                for (int k = 0; k < 2; k++) {
+                    for (int a = 0; a < 9; a++) state_check(z, &r, s[k] + around_s[a], &bad_state);
+                    int64_t L0 = fdiv(s[k] + r.std_off, 60) * 60;
+                    for (int a = 0; a < 12; a++) {
+                        utc_check(z, &r, L0 + around_min[a] * 60, &bad_utc);
+                        if (a) utc_check(z, &r, L0 - around_min[a] * 60, &bad_utc);
+                    }
                 }
-                plant_and_probe(r, y, &k, y);
+            }
+            int64_t ny = (int64_t)tz_days_from_civil(y, 1, 1) * 86400;
+            for (int64_t L = ny - 4 * 3600; L <= ny + 4 * 3600; L += 1800) {
+                utc_check(z, &r, L, &bad_utc);
+                state_check(z, &r, L - r.std_off, &bad_state);
             }
         }
-    CHECK(g_planted_bad == 0, "an entry of another year or of a rule one field away, left in the slot, is never taken");
-
-    /* An empty memo (a new thread's) is all zeros: year 0 and a rule of zeros, which a caller's own tz_rule can
-     * be (tz_rule_local takes any). Its empty entries must not be taken for that rule's years around 0. */
-    memset(memo, 0, sizeof memo);
-    tz_rule z;
-    memset(&z, 0, sizeof z);
-    z.has_dst = 1;
-    int bad = 0;
-    for (int64_t t = -2 * 366 * 86400LL - 62167219200LL; t < 2 * 366 * 86400LL - 62167219200LL; t += 3600) {   /* around 0000-01-01 */
-        bad += in_dst(&z, t) != old_in_dst(&z, t);
-        g_instants++;
     }
-    CHECK(bad == 0, "an empty memo entry is never taken, even for a rule of zeros in year 0");
+    CHECK(bad_state == 0, "every zone's tz_isdst, tz_offset_s and tz_local near its transitions answer as the old code");
+    CHECK(bad_utc == 0, "every zone's tz_utc_ms near its transitions answers as the old conversion");
 }
 
-/* A second thread, its memo its own and empty, reads every zone at each hour of 2026 against the main thread's
- * answers, written first; the main thread meanwhile reads the same instants in reverse order. */
-static unsigned char g_want[MAX_DST][8760];
-
-static void *other_thread(void *arg)
+/* Every zone at the edges of the supported range (tz.h): the instants +-TZ_MS_LIMIT and an hour and a day inside,
+ * and the days +-TZ_DAY_LIMIT and one inside, at their first and last minute. */
+static void zones_range_edges(void)
 {
-    int64_t t0 = (int64_t)tz_days_from_civil(2026, 1, 1) * 86400;
-    long *bad = arg;
-    for (int h = 0; h < 8760; h++)
-        for (int i = 0; i < g_nrules; i++)
-            if (in_dst(&g_rules[i], t0 + h * 3600) != g_want[i][h]) ++*bad;
-    return NULL;
+    TEST("every zone at the edges of the supported range");
+    int bad_state = 0, bad_utc = 0;
+    for (int z = 0; z < tz_zone_count; z++) {
+        tz_rule r;
+        if (tz_rule_parse(tz_zones[z].rule, &r)) continue;
+        for (int sgn = -1; sgn <= 1; sgn += 2) {
+            int64_t edge = sgn * (TZ_MS_LIMIT / 1000);
+            static const int64_t in[] = { 0, 3600, 86400, 4 * 86400 };
+            for (int a = 0; a < 4; a++) state_check(z, &r, edge - sgn * in[a], &bad_state);
+            for (int64_t dd = 0; dd <= 1; dd++) {
+                int64_t day = sgn * (TZ_DAY_LIMIT - dd);
+                utc_check(z, &r, day * 86400, &bad_utc);
+                utc_check(z, &r, day * 86400 + 1439 * 60, &bad_utc);
+            }
+        }
+    }
+    CHECK(bad_state == 0, "every zone's state at the range edges answers as the old code");
+    CHECK(bad_utc == 0, "every zone's tz_utc_ms at the range edges answers as the old conversion");
 }
 
-static void dst_threads(void)
+/* RANDOM_DRAWS (zone, instant) and (zone, local minute) pairs from lib/rng.h under TZ_EQUIV_SEED: half over the
+ * whole supported range, half over 1800..2200. */
+static void zones_random(void)
 {
-    TEST("in_dst two threads");
-    int64_t t0 = (int64_t)tz_days_from_civil(2026, 1, 1) * 86400;
-    for (int h = 0; h < 8760; h++)
-        for (int i = 0; i < g_nrules; i++) g_want[i][h] = (unsigned char)old_in_dst(&g_rules[i], t0 + h * 3600);
-    long bad_other = 0, bad_main = 0;
-    pthread_t th;
-    CHECK(pthread_create(&th, NULL, other_thread, &bad_other) == 0, "the second thread starts");
-    for (int h = 8759; h >= 0; h--)
-        for (int i = 0; i < g_nrules; i++)
-            if (in_dst(&g_rules[i], t0 + h * 3600) != g_want[i][h]) bad_main++;
-    pthread_join(th, NULL);
-    CHECK(bad_other == 0 && bad_main == 0, "two threads at once each answer as the old in_dst");
+    TEST("every zone at random instants");
+    uint64_t rng = TZ_EQUIV_SEED;
+    int bad_state = 0, bad_utc = 0;
+    const int64_t lo = (int64_t)tz_days_from_civil(1800, 1, 1) * 86400, span = (int64_t)tz_days_from_civil(2200, 1, 1) * 86400 - lo;
+    const int64_t wide = TZ_MS_LIMIT / 1000, wide_days = TZ_DAY_LIMIT;
+    for (long i = 0; i < RANDOM_DRAWS; i++) {
+        int z = (int)(rng_splitmix64(&rng) % (uint64_t)tz_zone_count);
+        tz_rule r;
+        if (tz_rule_parse(tz_zones[z].rule, &r)) continue;
+        uint64_t a = rng_splitmix64(&rng), b = rng_splitmix64(&rng);
+        if (i & 1) {
+            state_check(z, &r, (int64_t)(a % (uint64_t)(2 * wide + 1)) - wide, &bad_state);
+            utc_check(z, &r, ((int64_t)(b % (uint64_t)(2 * wide_days + 1)) - wide_days) * 86400 + (int64_t)(a % 1440) * 60, &bad_utc);
+        } else {
+            state_check(z, &r, lo + (int64_t)(a % (uint64_t)span), &bad_state);
+            utc_check(z, &r, lo + (int64_t)(b % (uint64_t)span) / 60 * 60, &bad_utc);
+        }
+    }
+    CHECK(bad_state == 0, "every random instant's state answers as the old code");
+    CHECK(bad_utc == 0, "every random local minute's tz_utc_ms answers as the old conversion");
 }
 
 int main(void)
@@ -366,12 +507,15 @@ int main(void)
 
     load_dst_rules();
     TEST("in_dst zones");
-    CHECK(g_nzones > 150 && g_nrules > 20, "the table holds the zones with DST and their rules, and the two made-up ones");
+    CHECK(g_nzones > 150 && g_nrules > 20 + NMADE_CHECK, "the table holds the zones with DST and their rules, and every made-up one parses");
     dst_hourly();
     dst_transitions();
     dst_year_boundaries();
-    dst_planted();
-    dst_threads();
-    printf("tz_fast: %d zones with DST, %d distinct rules (2 made up), %ld instants checked against the old in_dst\n", g_nzones, g_nrules, g_instants);
+    conv_rules();
+    zones_transitions();
+    zones_range_edges();
+    zones_random();
+    printf("tz_fast: %d zones with DST, %d distinct rules (%d made up), %ld instants checked against the old in_dst\n", g_nzones, g_nrules, NMADE_CHECK, g_instants);
+    printf("tz_fast: %d zones, %ld conversions and %ld states checked against the old code (%ld local times inside a history's window left to hist_utc_ms)\n", tz_zone_count, g_conversions, g_states, g_hist_windows);
     return report("tz_fast");
 }

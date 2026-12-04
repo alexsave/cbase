@@ -1,10 +1,9 @@
 // tz.c - time zones from one POSIX TZ rule per zone (tz.h says the format and the semantics).
 //
 // A rule is parsed on each call (a few dozen bytes of text), and the two transitions of a year are
-// computed on demand from the calendar; there is no transition table, only a small per-thread memo of
-// the years last computed (in_dst below). To know whether an instant is
-// in DST, the transitions of the year before, of, and after the instant's year are laid out and the
-// last one at or before the instant says which side it is on, which holds for a southern zone
+// computed on demand from the calendar, only those an answer needs, on the caller's stack (`years`
+// below). Whether an instant is in DST is decided by the last of the transitions
+// of the year before, of, and after the instant's year at or before it, which holds for a southern zone
 // (DST spans New Year) and for a /time that pushes a transition out of its own year alike.
 #include "tz.h"
 #include "../num_parse.h"
@@ -195,71 +194,108 @@ int tz_rule_transitions(const tz_rule *r, int year, int64_t out[2])
     return 2;
 }
 
-// THE TRANSITION MEMO. in_dst wants the transitions of three years on every call, and a caller walks the same
-// few zones over the same few years (an expansion: every occurrence of many series), so each thread keeps the
-// last year_trans answers it computed, keyed by what year_trans reads: the year, the two dates and the two
-// offsets (the rule's contents, not its address: tz_local parses into a fresh tz_rule on its stack each call,
-// and two zones' rules can sit at one address in turn). _Thread_local: no lock, and no thread sees another's
-// entries. Direct-mapped, TZ_MEMO entries; a miss computes and overwrites its slot, so an answer is
-// year_trans's either way. (A table of each rule's transitions filled at parse time was measured slower: a rule
-// is parsed on every call, so it fills years it never reads. lib/tz/tz_dst_test.c holds the old in_dst and
-// checks this one against it.)
-#define TZ_MEMO 64
+// THE YEARS AROUND AN INSTANT. Whether an instant is in DST is decided by the last of six transitions at or
+// before it: the start and the end of DST in the year before, the year of and the year after the instant's
+// year (its local standard date's). Most of the six cannot be that last one, which two facts prove without
+// computing them:
+//   * one kind of transition (a start, or an end) of the year after is at least TZ_YEAR_STEP after the same
+//     kind of the year itself, and the year before's at least TZ_YEAR_STEP before it, so a year's
+//     transition at or before t that is less than TZ_YEAR_STEP before t leaves the next year's after t;
+//   * a year's transition after t leaves only the year before's, at least TZ_YEAR_STEP earlier, which loses
+//     to a transition of the other kind already known to be later than that.
+// So a `years` computes each transition when first asked for, and an instant in the middle of a northern
+// zone's year asks for two (its own year's start and end), one between New Year and the start for four.
+// A conversion (tz_rule_utc_ms) reads two instants hours apart in one `years`, and the second instant
+// reuses the first's transitions when both are in the same year. It lives on the caller's stack, so each
+// call and each thread has its own. lib/tz/tz_fast_test.c holds the old in_dst (all six, every
+// time) and checks this one against it.
+//
+// TZ_YEAR_STEP: the same date of a rule in year Y + 1 falls at least 359 days after its day in year Y (an
+// Mm.w.d moves by 365 or 366 days for the first of its month, and by at most 6 days within it, 7 for a
+// last week of February that gains or loses February 29 the other way; a Jn or n moves by 364 days or more),
+// at the same time of day and offset. 350 days keeps room below that.
+#define TZ_YEAR_STEP ((int64_t)350 * 86400)
 
 typedef struct {
-    tz_date start, end;
-    int32_t std_off, dst_off;
-    int64_t year;
-    int64_t s[2];
-    int     used;
-} trans_memo;
+    const tz_rule *r;
+    int64_t        y;          // the instant's year: s[1]; s[0] is the year before, s[2] the year after
+    int64_t        s[3][2];    // [year][0] the start of DST, [year][1] its end, in UTC seconds
+    unsigned       have;       // bit i * 2 + k: s[i][k] is computed
+} years;
 
-static _Thread_local trans_memo memo[TZ_MEMO];
-
-static int same_date(const tz_date *a, const tz_date *b)
+// The local standard year of UTC second t, and its month and day.
+static int64_t std_year(const tz_rule *r, int64_t t, int *m, int *d)
 {
-    return a->kind == b->kind && a->m == b->m && a->w == b->w && a->d == b->d && a->n == b->n && a->time_s == b->time_s;
+    int64_t y;
+    tz_civil_from_days(fdiv(t + r->std_off, 86400), &y, m, d);
+    return y;
 }
 
-static unsigned memo_slot(const tz_rule *r, int64_t year)
+static void years_at(years *c, const tz_rule *r, int64_t y)
 {
-    uint32_t h = (uint32_t)year * 0x9e3779b1u ^ (uint32_t)r->std_off * 0x85ebca6bu ^ (uint32_t)(r->start.m << 8 | r->end.m) * 0xc2b2ae35u;
-    return (h ^ h >> 16) % TZ_MEMO;
+    c->r = r;
+    c->y = y;
+    c->have = 0;
 }
 
-// year_trans, through the memo.
-static void year_trans_memo(const tz_rule *r, int64_t year, int64_t s[2])
+// Transition k (0 the start, 1 the end) of the year c->y - 1 + i, as year_trans computes it.
+static int64_t trans(years *c, int i, int k)
 {
-    trans_memo *e = &memo[memo_slot(r, year)];
-    if (!e->used || e->year != year || e->std_off != r->std_off || e->dst_off != r->dst_off || !same_date(&e->start, &r->start) || !same_date(&e->end, &r->end)) {
-        year_trans(r, year, e->s);
-        e->start = r->start;
-        e->end = r->end;
-        e->std_off = r->std_off;
-        e->dst_off = r->dst_off;
-        e->year = year;
-        e->used = 1;
+    unsigned bit = 1u << (i * 2 + k);
+    if (!(c->have & bit)) {
+        const tz_rule *r = c->r;
+        const tz_date *dt = k ? &r->end : &r->start;
+        c->s[i][k] = (int64_t)date_day(dt, c->y - 1 + i) * 86400 + dt->time_s - (k ? r->dst_off : r->std_off);
+        c->have |= bit;
     }
-    s[0] = e->s[0];
-    s[1] = e->s[1];
+    return c->s[i][k];
 }
 
-// Whether the UTC second t is in DST: the last transition at or before it starts it or ends it.
+// Whether the UTC second t, in the year c->y, is in DST: the last transition at or before it starts it or
+// ends it. Of two at the same second, the earlier in the order year before, year, year after, and start
+// before end within a year, decides (the old loop's strict comparison kept the first it met).
+static int dst_at(years *c, int64_t t)
+{
+    enum { NONE = -1, PENDING = -2 };
+    int yi[2];        // per kind: the index of the year of its last transition at or before t, NONE or PENDING
+    int64_t v[2] = { 0, 0 };
+    for (int k = 0; k < 2; k++) {
+        int64_t a = trans(c, 1, k);
+        if (a > t) {
+            yi[k] = PENDING;   // the year before's, if at or before t; at most a - TZ_YEAR_STEP
+        } else if (t - a >= TZ_YEAR_STEP && trans(c, 2, k) <= t) {
+            yi[k] = 2;
+            v[k] = c->s[2][k];
+        } else {
+            yi[k] = 1;
+            v[k] = a;
+        }
+    }
+    for (int k = 0; k < 2; k++) {
+        if (yi[k] != PENDING) continue;
+        int j = 1 - k;
+        if (yi[j] >= 0 && v[j] > c->s[1][k] - TZ_YEAR_STEP) {
+            yi[k] = NONE;   // the other kind's is later than this kind's could be
+        } else {
+            int64_t b = trans(c, 0, k);
+            yi[k] = b <= t ? 0 : NONE;
+            v[k] = b;
+        }
+    }
+    if (yi[0] == NONE) return 0;
+    if (yi[1] == NONE) return 1;
+    if (v[0] != v[1]) return v[0] > v[1];
+    return yi[0] <= yi[1];
+}
+
+// Whether the UTC second t is in DST.
 static int in_dst(const tz_rule *r, int64_t t)
 {
     if (!r->has_dst) return 0;
-    int64_t y;
     int m, d;
-    tz_civil_from_days(fdiv(t + r->std_off, 86400), &y, &m, &d);
-    int64_t best = INT64_MIN;
-    int dst = 0;
-    for (int k = -1; k <= 1; k++) {
-        int64_t s[2];
-        year_trans_memo(r, y + k, s);
-        if (s[0] <= t && s[0] > best) { best = s[0]; dst = 1; }
-        if (s[1] <= t && s[1] > best) { best = s[1]; dst = 0; }
-    }
-    return dst;
+    years c;
+    years_at(&c, r, std_year(r, t, &m, &d));
+    return dst_at(&c, t);
 }
 
 int tz_rule_utc_ms(const tz_rule *r, int32_t day, int minute, int64_t *utc_ms)
@@ -270,7 +306,17 @@ int tz_rule_utc_ms(const tz_rule *r, int32_t day, int minute, int64_t *utc_ms)
     int rc = TZ_OK;
     if (r->has_dst) {
         int64_t t_dst = local - r->dst_off;
-        int std_ok = !in_dst(r, t), dst_ok = in_dst(r, t_dst);
+        int m, d;
+        years c;
+        years_at(&c, r, std_year(r, t, &m, &d));
+        int std_ok = !dst_at(&c, t);
+        // t_dst's local standard day is `delta` days from t's; within t's month it is in t's year.
+        int64_t delta = fdiv(t_dst + r->std_off, 86400) - fdiv(local, 86400);
+        if (d + delta < 1 || d + delta > 28) {
+            int64_t y2 = std_year(r, t_dst, &m, &d);
+            if (y2 != c.y) years_at(&c, r, y2);
+        }
+        int dst_ok = dst_at(&c, t_dst);
         if (std_ok && dst_ok) {          // twice: the earlier instant
             t = t_dst < t ? t_dst : t;
             rc = TZ_OVERLAP;
