@@ -9,7 +9,7 @@
 // PASSKEYS (CBASE_OAUTH_PASSKEYS=1, docs/OAUTH.md "Passkeys"). A view whose passkeys is set adds a passkey form (the
 // login page's "Sign in with a passkey", the consent page's "Add a passkey for next time" when offered) whose data-
 // attributes carry what the browser's ceremony needs. A view without it is the page as it was, byte for byte. A
-// passkey form is hidden: the browser's side of the ceremony is the cdom client (U10b), not built yet, so serve
+// passkey form is hidden: the browser's side of the ceremony is the browser client (U10b), not built yet, so serve
 // refuses CBASE_OAUTH_PASSKEYS=1 at its start (oauth_http.c cb_oauth_routes) and no page carries the form today.
 //
 // The forms post to the authorization endpoint's absolute URL (cb_page_view authorize_url, the issuer and /authorize,

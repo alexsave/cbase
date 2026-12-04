@@ -759,7 +759,7 @@ static void off_has_no_steps(void) {
 }
 
 // ON: the login page offers a passkey beside the password, with the policy every login page has (the request's
-// redirect URI in form-action, exactly, and no script: the browser's side is the cdom client, U10b); no page
+// redirect URI in form-action, exactly, and no script: the browser's side is the browser client, U10b); no page
 // carries a script and nothing serves one.
 static void on_the_pages_offer_a_passkey(void) {
     setup();

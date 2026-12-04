@@ -86,7 +86,7 @@ static void form_open(cb_buf *b, const cb_page_view *v) {
 }
 
 // A passkey form's opening tag: the same action, `hidden` until the browser's client shows it, and what the ceremony
-// needs as data- attributes (the cdom client reads them, U10b): data-passkey (get or create), the challenge and the
+// needs as data- attributes (the browser client reads them, U10b): data-passkey (get or create), the challenge and the
 // RP ID; to create, the algorithms, the user handle and the name the authenticator shows.
 static void data_attr(cb_buf *b, const char *name, const char *value) {
     cb_buf_puts(b, " data-");
