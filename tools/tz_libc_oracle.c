@@ -36,18 +36,14 @@ typedef struct {
     const char *why;
 } excluded;
 static const excluded EXCLUDED[] = {
-    // macOS's libc mishandles a footer rule with a negative transition time (M3.5.0/-1, which tzdata writes
-    // for Greenland) once the zone's explicit transitions have run out, from 2038 on. Taken from a review's
-    // measurement of /usr/share/zoneinfo on macOS (6309 disagreements in these three zones); the staleness
-    // check is what tells the first run on a Mac that an entry no longer holds.
-    { "Darwin", "America/Nuuk", 2145916800LL, 4133980800LL, "macOS libc: negative transition time in the footer past the explicit data" },
-    { "Darwin", "America/Godthab", 2145916800LL, 4133980800LL, "macOS libc: negative transition time in the footer past the explicit data" },
-    { "Darwin", "America/Scoresbysund", 2145916800LL, 4133980800LL, "macOS libc: negative transition time in the footer past the explicit data" },
+    // None today. (macOS 27's libc reads the Greenland zones' negative footer times as lib/tz does; the three
+    // Darwin entries that excused it went when the staleness check found they excused nothing.)
 #ifdef TZ_ORACLE_TEST_EXCLUDED   // tools/tz_zones_test.sh: entries of its own, to test this machinery
     TZ_ORACLE_TEST_EXCLUDED
 #endif
 };
 #define N_EXCLUDED (sizeof EXCLUDED / sizeof EXCLUDED[0])
+static const size_t n_excluded = N_EXCLUDED;   // a variable: an empty table must not make the loops a constant compare
 static int excused[N_EXCLUDED];
 static char platform[256];   // uname's sysname
 
@@ -69,7 +65,7 @@ static void utc_text(int64_t t, char *out, size_t n)
 
 static int is_excluded(const char *zone, int64_t t)
 {
-    for (size_t i = 0; i < N_EXCLUDED; i++) {
+    for (size_t i = 0; i < n_excluded; i++) {
         if (strcmp(EXCLUDED[i].platform, platform) || strcmp(EXCLUDED[i].zone, zone) || t < EXCLUDED[i].from || t >= EXCLUDED[i].to) continue;
         excused[i] = 1;
         return 1;
@@ -169,7 +165,7 @@ int main(int argc, char **argv)
             if (bad_zone > 5) printf("tz_libc_oracle: %s: %d disagreements in all\n", name, bad_zone);
         }
     }
-    for (size_t i = 0; i < N_EXCLUDED; i++) {
+    for (size_t i = 0; i < n_excluded; i++) {
         if (!strcmp(EXCLUDED[i].platform, platform) && !excused[i]) {
             printf("tz_libc_oracle: the exclusion of %s on %s excuses nothing: remove it\n", EXCLUDED[i].zone, platform);
             disagreed++;
