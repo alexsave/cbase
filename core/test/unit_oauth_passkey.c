@@ -827,6 +827,18 @@ static void on_the_pages_offer_a_passkey(void) {
                  "default-src 'none'; style-src 'unsafe-inline'; script-src%s 'wasm-unsafe-eval'; connect-src data:; "
                  "form-action 'self' " REDIRECT "; frame-ancestors 'none'; base-uri 'none'", src);
         T_EQ_STR(header_value("Content-Security-Policy", got, sizeof got), want);
+        // cb_page_csp_client_for writes that policy itself; a URI that is not a redirect URI gets false and CB_PAGE_CSP
+        // alone, with no script-src: a page that could not name its form's target runs none of its scripts.
+        static const struct { const char *uri; bool ok; } CASES[] = {
+            { REDIRECT, true }, { "javascript:alert(1)", false }, { "", false }, { NULL, false },
+        };
+        for (size_t i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
+            cb_buf b;
+            cb_buf_init(&b);
+            T_EQ_INT(cb_page_csp_client_for(&b, CASES[i].uri), CASES[i].ok);
+            T_EQ_STR(cb_buf_cstr(&b), CASES[i].ok ? want : CB_PAGE_CSP);
+            cb_buf_free(&b);
+        }
         // 'unsafe-inline' is style-src's alone, and no script may be eval'd as text.
         const char *inl = strstr(got, "'unsafe-inline'");
         T_CHECK(inl && inl == strstr(got, "style-src 'unsafe-inline'") + strlen("style-src ") && !strstr(inl + 1, "'unsafe-inline'"));
