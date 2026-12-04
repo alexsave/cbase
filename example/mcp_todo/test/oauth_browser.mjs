@@ -7,10 +7,11 @@
 //   node test/oauth_browser.mjs build/cbase       (make oauth-browser; CHROME names the browser binary)
 //
 // A test-only dependency: Node 22 or later (its WebSocket) and Google Chrome. Exits 0 on PASS, 1 on FAIL,
-// 2 when Chrome or Node's WebSocket is missing (the make target says skip).
+// 2 only when Chrome or Node's WebSocket is missing (the make target says skip); a Chrome that is there and
+// does not start is a failure, with its exit status and stderr.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -82,20 +83,42 @@ async function main() {
                                     code_challenge: challenge, code_challenge_method: 'S256', scope: 'mcp',
                                     resource: `${pub}/mcp`, state: 'browser-state' });
 
-    // Chrome, headless, driven over the DevTools protocol.
-    const dbgPort = await freePort();
-    const chrome = spawn(CHROME, ['--headless=new', '--no-sandbox', `--remote-debugging-port=${dbgPort}`, `--user-data-dir=${join(tmp, 'chrome')}`,
-                                  '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: 'ignore' });
+    // Chrome, headless, driven over the DevTools protocol, launched the way cdom's tools/cdp.mjs launches it:
+    // port 0, so the OS picks a free one and Chrome writes it to DevToolsActivePort in its own profile; one
+    // deadline for the whole start (a cold CI runner's first Chrome can take well over 10 s; OAUTH_BROWSER_START_MS
+    // overrides it); Chrome's stderr kept in the profile, so a start that fails says why, with its exit status.
+    // --no-sandbox only under CI (GitHub sets CI=true): ubuntu-24.04's AppArmor refuses unprivileged user
+    // namespaces, which Chrome's sandbox needs; a person's machine runs Chrome sandboxed. CHROME_ARGS adds flags.
+    const prof = join(tmp, 'chrome');
+    mkdirSync(prof);
+    const errFile = join(tmp, 'chrome.err');
+    const chrome = spawn(CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${prof}`, '--no-first-run',
+                                  '--no-default-browser-check', '--use-mock-keychain', '--password-store=basic',
+                                  ...(process.env.CI ? ['--no-sandbox'] : []),
+                                  ...(process.env.CHROME_ARGS ? process.env.CHROME_ARGS.split(' ') : []), 'about:blank'],
+                         { stdio: ['ignore', 'ignore', openSync(errFile, 'w')] });
     kids.push(chrome);
-    let wsUrl = null;
-    for (let i = 0; i < 100 && !wsUrl; i++) {
+    let exit = null;
+    chrome.on('exit', (code, sig) => { exit = sig ? `signal ${sig}` : `status ${code}`; });
+    chrome.on('error', (e) => { exit = e.message; });
+    const why = () => {
+        let tail = '';
+        try { tail = readFileSync(errFile, 'utf8').trim().split('\n').slice(-12).join('\n'); } catch { /* none */ }
+        return `${exit ? `Chrome exited (${exit})` : 'Chrome is still running'}; ${CHROME}; its stderr:\n${tail}`;
+    };
+    const deadline = performance.now() + +(process.env.OAUTH_BROWSER_START_MS || 60000);
+    let dbgPort = 0, wsUrl = null;
+    while (!dbgPort && !exit && performance.now() < deadline) {
+        try { dbgPort = +readFileSync(join(prof, 'DevToolsActivePort'), 'utf8').split('\n')[0]; } catch { await sleep(100); }
+    }
+    while (dbgPort && !wsUrl && !exit && performance.now() < deadline) {
         try {
             const list = await (await fetch(`http://127.0.0.1:${dbgPort}/json/list`)).json();
             wsUrl = list.find((t) => t.type === 'page')?.webSocketDebuggerUrl;
         } catch { /* not up yet */ }
         if (!wsUrl) await sleep(100);
     }
-    if (!wsUrl) return fail('Chrome did not start');
+    if (!wsUrl) return fail(`Chrome did not start: ${dbgPort ? `no page on its port ${dbgPort}` : 'no DevToolsActivePort'}; ${why()}`);
     const ws = new WebSocket(wsUrl);
     await new Promise((r) => ws.addEventListener('open', r));
     let id = 0;
