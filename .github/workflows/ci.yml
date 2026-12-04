@@ -60,6 +60,8 @@ jobs:
         run: bash fuzz/test/fuzz_mk_test.sh
       - name: ci_apt.sh's bound on a stalled apt-get
         run: bash tools/ci_apt_test.sh
+      - name: ci_llvm.sh's bound on a stalled toolchain step
+        run: bash tools/ci_llvm_test.sh
 
   # The deploy tool's tests on Linux, beside make check, which leaves them out (CBASE_TOOL_TESTS=0): in
   # Docker (2026-11-19) they were 766 of check's 829 s, 96 to 99% of it the AWS CLI's start per call.

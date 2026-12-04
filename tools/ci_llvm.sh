@@ -132,8 +132,11 @@ fetch_verified() {
       echo "ci_llvm: cache miss: $cached" >&2
     fi
   fi
-  if command -v curl >/dev/null 2>&1; then retry 4 curl -fsSL --proto '=https' --tlsv1.2 -o "$3" "$1" || return 1
-  else retry 4 wget -qO "$3" "$1" || return 1; fi
+  # --connect-timeout/--max-time (wget: --timeout, per read): a host that accepts and then stalls ends the
+  # attempt, so retry can start the next one.
+  if command -v curl >/dev/null 2>&1; then
+    retry 4 curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 300 -o "$3" "$1" || return 1
+  else retry 4 wget -q --timeout=30 -O "$3" "$1" || return 1; fi
   got="$(sha256_of "$3")"
   if [ "$got" != "$2" ]; then
     echo "::error::$1 has SHA-256 $got, pinned $2 - refusing to use it" >&2
@@ -174,6 +177,32 @@ retry() {
   done
 }
 
+# bounded SECONDS ATTEMPTS CMD... - retry, with each attempt bounded by timeout(1): TERM at SECONDS, KILL 10 s
+# later. retry alone only helps an attempt that ENDS, and an apt fetch can stall without ending: apt's own
+# Acquire::*::Timeout (APT_ACQUIRE_OPTS) bounds a connect and a silent read, not a server that drips. The one
+# owner of "an attempt that cannot hang"; ci_apt.sh uses it too.
+#
+# TWO VECTORS, ONE MECHANISM, KEEP BOTH CALL SITES. The stalls this bounds came from two different places and
+# each needs its own bound: ci_apt.sh's `apt-get update` (runs 47229958464 and #96's, fuzz jobs) and this
+# script's toolchain install, where llvm.sh's own add-apt-repository refresh stalled on archive.ubuntu.com for
+# 29 minutes until GitHub cancelled the job (ci, run 47234726353, "client hosts on their platforms"). Fixing
+# one does not fix the other; do not fold one call site into the other.
+bounded() {
+  local s="$1" n="$2"; shift 2
+  retry "$n" timeout -k 10 "$s" "$@"
+}
+
+# apt's own read timeouts, for every apt-get this repository runs. ci_apt.sh passes them with -o; llvm.sh runs
+# apt-get and add-apt-repository itself, where no -o reaches, so install_llvm also writes them to apt.conf.d.
+APT_ACQUIRE_OPTS=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+# apt_acquire_conf - APT_ACQUIRE_OPTS as apt.conf lines (Acquire::Retries "3";), for llvm.sh's nested calls.
+apt_acquire_conf() {
+  local i kv
+  for ((i = 1; i < ${#APT_ACQUIRE_OPTS[@]}; i += 2)); do
+    kv="${APT_ACQUIRE_OPTS[$i]}"; echo "${kv%%=*} \"${kv#*=}\";"
+  done
+}
+
 # For the test (ci_llvm_test.sh): define the functions above and stop.
 if [ "${BASH_SOURCE[0]}" != "$0" ] && [ -n "${CI_LLVM_DEFINE_ONLY:-}" ]; then return 0; fi
 
@@ -193,22 +222,32 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--verify-downloads" ]; then
   exit 0
 fi
 
+# sudo when there is one (the swift image runs as root and has none).
+SUDO=()
+s="$(command -v sudo || true)"
+[ -z "$s" ] || SUDO=("$s")
+
 if [ ! -f "$LLVM/include/clang-c/Index.h" ] || [ ! -x "$LLVM/bin/wasm-ld" ] || [ ! -x "$LLVM/bin/llvm-nm" ]; then
-  SUDO="$(command -v sudo || true)"
-  retry 4 $SUDO apt-get update -qq
+  # llvm.sh's nested apt calls read these; the same values as APT_ACQUIRE_OPTS, written from it.
+  apt_acquire_conf | ${SUDO[@]+"${SUDO[@]}"} tee /etc/apt/apt.conf.d/80ci-acquire-timeouts > /dev/null
+  # The bounds: an update takes seconds, llvm.sh (a refresh and clang's packages) and an install a minute or
+  # two. CI_LLVM_UPDATE_S and CI_LLVM_INSTALL_S change them.
+  up_s="${CI_LLVM_UPDATE_S:-90}"
+  in_s="${CI_LLVM_INSTALL_S:-600}"
+  bounded "$up_s" 4 ${SUDO[@]+"${SUDO[@]}"} apt-get "${APT_ACQUIRE_OPTS[@]}" update -qq
   # gcc, for `cc`: tools/structgen/Makefile builds the generator with
   # $(CC), which defaults to cc. ubuntu-latest has it; the swift:6.2.4-noble
   # image this also runs in has Swift's clang at /usr/bin/clang and no cc at
   # all, and a container that is merely `make`-equipped has neither. Name it
   # rather than inherit it. wget/gnupg/lsb-release are what llvm.sh itself
   # needs.
-  retry 4 $SUDO apt-get install -y --no-install-recommends \
+  bounded "$in_s" 4 ${SUDO[@]+"${SUDO[@]}"} apt-get "${APT_ACQUIRE_OPTS[@]}" install -y --no-install-recommends \
       make gcc gzip wget gnupg lsb-release software-properties-common ca-certificates
   LLVM_SH="$(mktemp)"
   fetch_verified "$LLVM_SH_URL" "$LLVM_SH_SHA256" "$LLVM_SH"
-  retry 4 $SUDO bash "$LLVM_SH" "$LLVM_VERSION"
+  bounded "$in_s" 4 ${SUDO[@]+"${SUDO[@]}"} bash "$LLVM_SH" "$LLVM_VERSION"
   rm -f "$LLVM_SH"
-  retry 4 $SUDO apt-get install -y --no-install-recommends \
+  bounded "$in_s" 4 ${SUDO[@]+"${SUDO[@]}"} apt-get "${APT_ACQUIRE_OPTS[@]}" install -y --no-install-recommends \
       "clang-$LLVM_VERSION" "lld-$LLVM_VERSION" "llvm-$LLVM_VERSION" "libclang-$LLVM_VERSION-dev"
 fi
 
@@ -222,11 +261,10 @@ if [ ! -x "$BINARYEN/bin/wasm-opt" ]; then
     x86_64|amd64)  ba=x86_64 ;;
     *) echo "::error::no binaryen $BINARYEN_VERSION release for $(uname -m)" >&2; exit 1 ;;
   esac
-  SUDO="$(command -v sudo || true)"
   BINARYEN_SHA256="$(binaryen_sha256 "$BINARYEN_VERSION" "$ba")"
   TARBALL="$(mktemp)"
   fetch_verified "$(binaryen_url "$BINARYEN_VERSION" "$ba")" "$BINARYEN_SHA256" "$TARBALL"
-  $SUDO tar -xzf "$TARBALL" -C /opt
+  ${SUDO[@]+"${SUDO[@]}"} tar -xzf "$TARBALL" -C /opt
   rm -f "$TARBALL"
 fi
 
