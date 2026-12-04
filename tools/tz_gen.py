@@ -330,6 +330,14 @@ def history(zone, trans, first, rule):
     return (tuple(t[0] for t in kept), tuple(idx), tuple(types))
 
 
+def zone_order(names):
+    """tz_find's index (lib/tz/tz.h, tz_zone_order): the positions of names, in ascending byte order of the names
+    (C's strcmp, case-sensitive). Positions are uint16_t, so a table holds at most 65535 zones."""
+    if len(names) > 65535:
+        die("%d zones: tz_zone_order holds uint16_t positions, at most 65535" % len(names))
+    return sorted(range(len(names)), key=lambda i: names[i].encode())
+
+
 def write_hist(path, ver, table):
     """table: [(name, rule, hist or None)], sorted by name."""
     ids = {}
@@ -353,6 +361,7 @@ def write_hist(path, ver, table):
         out.append('    { "%s", "%s", %s },' % (name, rule, "&h%d" % ids[h] if h is not None else "0"))
     out.append("};")
     out.append("const int tz_zone_count = %d;" % len(table))
+    out.append("const uint16_t tz_zone_order[] = { %s };" % ", ".join("%d" % i for i in zone_order([z[0] for z in table])))
     with open(path, "w") as f:
         f.write("\n".join(out) + "\n")
     return len(ids), sum(len(h[0]) for h in ids)
@@ -659,6 +668,10 @@ def self_test():
     if window_offsets([0, 10 ** 9], [3600, 0], 0, Rule("CCC0")) != 2:
         print("tz_gen self-test: two windows far apart are not counted apart")
         return 1
+    for names, want in ((["b", "a", "c"], [1, 0, 2]), (["Etc/UTC", "EST5EDT", "Egypt"], [1, 2, 0]), (["ab", "a", "B"], [2, 1, 0])):
+        if zone_order(names) != want:
+            print("tz_gen self-test: zone_order(%r) is %r, want %r (byte order, case-sensitive)" % (names, zone_order(names), want))
+            return 1
     if self_test_fixture():
         return 1
     print("tz_gen self-test: ok")

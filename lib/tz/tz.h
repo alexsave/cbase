@@ -112,6 +112,11 @@ enum { TZ_OK = 0, TZ_GAP = 1, TZ_OVERLAP = 2, TZ_ERR = -1 };
 // The zones this build links (build/gen/tz_zones.c, or a test's own).
 extern const tz_zone tz_zones[];
 extern const int     tz_zone_count;
+// tz_find's index: the tz_zone_count positions of tz_zones[] in ascending byte order of their names (strcmp's
+// order, case-sensitive), which tz_find binary-searches. Both generators write it beside the table
+// (tools/tz_zones.awk, tools/tz_gen.py); the table itself keeps its order, since a handle is a position. A table
+// written by hand (a test's) writes its index by hand too.
+extern const uint16_t tz_zone_order[];
 
 // The handle of an IANA name, or -1.
 int tz_find(const char *name);

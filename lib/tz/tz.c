@@ -1,7 +1,8 @@
 // tz.c - time zones from one POSIX TZ rule per zone (tz.h says the format and the semantics).
 //
 // A rule is parsed on each call (a few dozen bytes of text), and the two transitions of a year are
-// computed on demand from the calendar; there is no transition table. To know whether an instant is
+// computed on demand from the calendar; there is no transition table, only a small per-thread memo of
+// the years last computed (in_dst below). To know whether an instant is
 // in DST, the transitions of the year before, of, and after the instant's year are laid out and the
 // last one at or before the instant says which side it is on, which holds for a southern zone
 // (DST spans New Year) and for a /time that pushes a transition out of its own year alike.
@@ -194,6 +195,55 @@ int tz_rule_transitions(const tz_rule *r, int year, int64_t out[2])
     return 2;
 }
 
+// THE TRANSITION MEMO. in_dst wants the transitions of three years on every call, and a caller walks the same
+// few zones over the same few years (an expansion: every occurrence of many series), so each thread keeps the
+// last year_trans answers it computed, keyed by what year_trans reads: the year, the two dates and the two
+// offsets (the rule's contents, not its address: tz_local parses into a fresh tz_rule on its stack each call,
+// and two zones' rules can sit at one address in turn). _Thread_local: no lock, and no thread sees another's
+// entries. Direct-mapped, TZ_MEMO entries; a miss computes and overwrites its slot, so an answer is
+// year_trans's either way. (A table of each rule's transitions filled at parse time was measured slower: a rule
+// is parsed on every call, so it fills years it never reads. lib/tz/tz_dst_test.c holds the old in_dst and
+// checks this one against it.)
+#define TZ_MEMO 64
+
+typedef struct {
+    tz_date start, end;
+    int32_t std_off, dst_off;
+    int64_t year;
+    int64_t s[2];
+    int     used;
+} trans_memo;
+
+static _Thread_local trans_memo memo[TZ_MEMO];
+
+static int same_date(const tz_date *a, const tz_date *b)
+{
+    return a->kind == b->kind && a->m == b->m && a->w == b->w && a->d == b->d && a->n == b->n && a->time_s == b->time_s;
+}
+
+static unsigned memo_slot(const tz_rule *r, int64_t year)
+{
+    uint32_t h = (uint32_t)year * 0x9e3779b1u ^ (uint32_t)r->std_off * 0x85ebca6bu ^ (uint32_t)(r->start.m << 8 | r->end.m) * 0xc2b2ae35u;
+    return (h ^ h >> 16) % TZ_MEMO;
+}
+
+// year_trans, through the memo.
+static void year_trans_memo(const tz_rule *r, int64_t year, int64_t s[2])
+{
+    trans_memo *e = &memo[memo_slot(r, year)];
+    if (!e->used || e->year != year || e->std_off != r->std_off || e->dst_off != r->dst_off || !same_date(&e->start, &r->start) || !same_date(&e->end, &r->end)) {
+        year_trans(r, year, e->s);
+        e->start = r->start;
+        e->end = r->end;
+        e->std_off = r->std_off;
+        e->dst_off = r->dst_off;
+        e->year = year;
+        e->used = 1;
+    }
+    s[0] = e->s[0];
+    s[1] = e->s[1];
+}
+
 // Whether the UTC second t is in DST: the last transition at or before it starts it or ends it.
 static int in_dst(const tz_rule *r, int64_t t)
 {
@@ -205,7 +255,7 @@ static int in_dst(const tz_rule *r, int64_t t)
     int dst = 0;
     for (int k = -1; k <= 1; k++) {
         int64_t s[2];
-        year_trans(r, y + k, s);
+        year_trans_memo(r, y + k, s);
         if (s[0] <= t && s[0] > best) { best = s[0]; dst = 1; }
         if (s[1] <= t && s[1] > best) { best = s[1]; dst = 0; }
     }
@@ -409,17 +459,26 @@ static int hist_utc_ms(const tz_hist *h, const tz_rule *r, int32_t day, int minu
 
 // ---- the zones ----------------------------------------------------------------------------------
 
+// strcmp's order, without libc: the first differing byte, as unsigned char, decides; a prefix sorts first.
+static int name_cmp(const char *a, const char *b)
+{
+    while (*a && *a == *b) a++, b++;
+    return (int)(unsigned char)*a - (int)(unsigned char)*b;
+}
+
+// A binary search of tz_zone_order (tz.h): about log2(n) name comparisons, against n/2 for a scan.
 int tz_find(const char *name)
 {
     if (!name) return -1;
-    for (int i = 0; i < tz_zone_count; i++) {
-        const char *a = tz_zones[i].name, *b = name;
-        while (*a && *a == *b) a++, b++;
-        if (*a == *b) return i;
+    const uint16_t *ord = tz_zone_order;
+    int lo = 0, hi = tz_zone_count;   // the names at ord[0..lo) are below name, those at ord[hi..n) not
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (name_cmp(tz_zones[ord[mid]].name, name) < 0) lo = mid + 1;
+        else hi = mid;
     }
-    return -1;
+    return lo < tz_zone_count && name_cmp(tz_zones[ord[lo]].name, name) == 0 ? ord[lo] : -1;
 }
-
 
 // Whether an instant is within the supported range (tz.h): its day fits every 32-bit step of the calendar.
 static int in_range(int64_t utc_ms) { return utc_ms >= -TZ_MS_LIMIT && utc_ms <= TZ_MS_LIMIT; }

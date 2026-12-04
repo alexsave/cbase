@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # tz_zones_test.sh - tools/tz_zones.awk, which cbase.mk runs to write an app's build/gen/tz_zones.c from
-# lib/tz/tzdb.tsv: exactly the named zones, in the order named, with the rules the tsv holds; a name the
+# lib/tz/tzdb.tsv: exactly the named zones, in the order named, with the rules the tsv holds, and tz_find's index
+# (tz_zone_order: the positions in strcmp's order of the names, in any locale); a name the
 # tsv does not hold, a name twice, and an empty list each stop it (status 1, the zone named on stderr, no
 # output); and the file it writes compiles with lib/tz, which answers tz_find by position.
 # Then the two refusals of `make tz-update` (tools/tz_gen.py): its check that tzhist.c and tzdb.tsv agree
@@ -24,6 +25,13 @@ order="$(grep '^    { "' "$t/z.c" | sed 's/^    { "\([^"]*\)".*/\1/' | tr '\n' '
 grep -q '{ "Europe/Oslo", "CET-1CEST,M3.5.0,M10.5.0/3", 0 },' "$t/z.c" || fail "Oslo's rule is not the tsv's"
 grep -q '{ "Asia/Seoul", "KST-9", 0 },' "$t/z.c" || fail "Seoul's rule is not the tsv's"
 grep -q '^const int tz_zone_count = 3;$' "$t/z.c" || fail "the count is not 3"
+grep -q '^const uint16_t tz_zone_order\[\] = { 1, 2, 0 };$' "$t/z.c" || fail "tz_find's index is not the byte order of the names: $(grep tz_zone_order "$t/z.c")"
+# byte order, case-sensitive, whatever the locale (C, and the machine's first UTF-8 one): 'S' (0x53) sorts before
+# 'g' (0x67) and 't' (0x74), a prefix first
+for loc in C $(locale -a 2>/dev/null | grep -i -m1 'utf-*8' || true); do
+  o="$(LC_ALL=$loc gen 'Etc/UTC Egypt EST5EDT Etc/GMT Etc/GMT+1 Europe/Oslo' 2>/dev/null | grep tz_zone_order)"
+  [ "$o" = 'const uint16_t tz_zone_order[] = { 2, 1, 3, 4, 0, 5 };' ] || fail "LC_ALL=$loc: the index is not strcmp's order: $o"
+done
 grep -q '(tzdata [0-9][0-9a-z]*)' "$t/z.c" || fail "the tzdata version is not named in the header"
 if grep -q 'Los_Angeles' "$t/z.c"; then fail "a zone that was not asked for is in the file"; fi
 gen '  Asia/Seoul   ' | grep -q 'tz_zone_count = 1;' || fail "blanks around a name"
@@ -59,7 +67,9 @@ python3 "$root/tools/tz_gen.py" --self-test > "$t/self" || fail "tz_gen.py --sel
 zi=/usr/share/zoneinfo
 [ -f "$zi/America/New_York" ] || fail "$zi has no America/New_York: install tzdata"
 oracle() {
-  printf '#include "tz/tz.h"\n%s\nconst tz_zone tz_zones[] = {\n%s\n};\nconst int tz_zone_count = %s;\n' "${3:-}" "$1" "$2" > "$t/table.c"
+  # tz_find's index: every two-zone table here names Etc/UTC first and a zone that sorts before it second
+  ord=0; [ "$2" = 2 ] && ord='1, 0'
+  printf '#include "tz/tz.h"\n%s\nconst tz_zone tz_zones[] = {\n%s\n};\nconst int tz_zone_count = %s;\nconst uint16_t tz_zone_order[] = { %s };\n' "${3:-}" "$1" "$2" "$ord" > "$t/table.c"
   $cc -std=gnu11 -Wall -Wextra -Werror ${4:+"-DTZ_ORACLE_TEST_EXCLUDED=$4"} -I"$root/lib" -o "$t/oracle" "$root/tools/tz_libc_oracle.c" "$root/lib/tz/tz.c" "$t/table.c"
   rc=0
   "$t/oracle" "$zi" > "$t/oracle.out" 2>&1 || rc=$?
