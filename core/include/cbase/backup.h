@@ -27,8 +27,8 @@ typedef struct {
     long    offsite_ok, offsite_failed;   // the hook's runs that exited 0, and that did not
 } cb_backup_status;
 
-// The status of the backup this process runs, into *out. Always CB_OK: a provider that runs none (the
-// Lambda's, whose store keeps its own point-in-time copies), or serve with no backup place set, reads as
+// The status of the backup this process runs, into *out. Always CB_OK: a provider that runs none (one
+// whose store keeps its own point-in-time copies), or serve with no backup place set, reads as
 // running false and zeros.
 int cb_backup_read_status(const cb_ctx *ctx, cb_backup_status *out);
 
