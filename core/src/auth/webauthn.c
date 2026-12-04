@@ -259,6 +259,8 @@ cb_wa_err cb_wa_assert(const cb_wa_rp *rp, const cb_passkey_row *cred, const uin
     cb_wa_auth_data d;
     cb_wa_err e = cb_wa_auth_data_parse(auth_data, auth_data_len, &d);
     if (e != CB_WA_OK) return e;
+    // An assertion carries no attested credential data (L3 6.1: AT is for a registration): a set flag is not read.
+    if (d.flags & CB_WA_FLAG_AT) return CB_WA_E_AUTH_DATA;
     // Steps 16 to 19: rpIdHash, UP, UV, BS only with BE.
     if ((e = flags_check(rp, &d)) != CB_WA_OK) return e;
     // Step 20: BE is what it was at registration (a credential's eligibility never changes).
