@@ -2,9 +2,11 @@
  *
  *   test_trip <build/fake_claude> <example/mcp_todo/build/cbase>
  *
- * Two servers: one at the root of its origin, and one behind a path prefix (/openloops) through a proxy that strips
- * it, forwards the two RFC well-known paths unchanged and answers 404 to everything else (docs/OAUTH.md 4.1), so
- * a URL of the flow that leaves the prefix is a failure of the fake and not a pass. The whole trip runs on both at
+ * Two servers, each reached through a proxy of this process: one at the root of its origin (the proxy forwards every
+ * path), and one behind a path prefix (/openloops) whose proxy strips it, forwards the two RFC well-known paths
+ * unchanged and answers 404 to everything else (docs/OAUTH.md 4.1), so a URL of the flow that leaves the prefix is a
+ * failure of the fake and not a pass. Every port is bound to port 0 by its owner (the proxy here, the server in its
+ * own process) and read back, so none is chosen before it is bound. The whole trip runs on both at
  * once (it holds a 10 s wait for the refresh rotation), then the negative cases and the option handling.
  *
  *   (1) the whole trip on the root server: PASS, each tool call printed, the spent refresh token refused, the revoke held
@@ -31,12 +33,20 @@ static char g_dir[128];
 
 /* ---- the prefix proxy ---- */
 
-static struct {
-    int lfd, upstream;
+/* Each server is reached through one of these. Its listening socket is bound to port 0 here, in this process, and the
+ * port read back, so the public URL of the server is known with nothing between the choice of a port and its use (a
+ * port found free and bound later by someone else is a race). The server behind it listens on port 0 too and reports
+ * its own port. An empty prefix forwards every path unchanged. */
+typedef struct {
+    int lfd, port;
+    atomic_int upstream;
+    const char *prefix;
     atomic_int stop;
     pthread_t th;
     atomic_int stripped, unchanged, refused;
-} PX;
+} proxy;
+
+static proxy PA, PB;
 
 static bool px_read(int fd, fc_buf *in, size_t *head_len, size_t *body_len) {
     for (;;) {
@@ -72,25 +82,29 @@ static void px_send(int fd, const char *p, size_t n) {
 }
 
 /* The path the upstream gets for a client's target, or NULL for a 404 here. */
-static const char *px_route(const char *target, char *up, size_t cap) {
+static const char *px_route(proxy *px, const char *target, char *up, size_t cap) {
     const char *q = strchr(target, '?');
     size_t pl = q ? (size_t)(q - target) : strlen(target);
-    size_t plen = strlen(PREFIX);
+    if (!px->prefix[0]) {
+        atomic_fetch_add(&px->unchanged, 1);
+        return target;
+    }
+    size_t plen = strlen(px->prefix);
     static const char WK_PRM[] = "/.well-known/oauth-protected-resource" PREFIX "/";
     static const char WK_AS[] = "/.well-known/oauth-authorization-server" PREFIX;
-    if (pl >= plen && strncmp(target, PREFIX, plen) == 0 && (pl == plen || target[plen] == '/')) {
+    if (pl >= plen && strncmp(target, px->prefix, plen) == 0 && (pl == plen || target[plen] == '/')) {
         snprintf(up, cap, "%s%s", pl == plen ? "/" : target + plen, pl == plen && q ? q : "");
-        atomic_fetch_add(&PX.stripped, 1);
+        atomic_fetch_add(&px->stripped, 1);
         return up;
     }
     if ((pl > sizeof WK_PRM - 1 && strncmp(target, WK_PRM, sizeof WK_PRM - 1) == 0) || (pl == sizeof WK_AS - 1 && strncmp(target, WK_AS, pl) == 0)) {
-        atomic_fetch_add(&PX.unchanged, 1);
+        atomic_fetch_add(&px->unchanged, 1);
         return target;
     }
     return NULL;
 }
 
-static void px_serve(int cfd) {
+static void px_serve(proxy *px, int cfd) {
     fc_buf in = { 0 };
     size_t hl = 0, bl = 0;
     char method[16], target[2048], up[2100];
@@ -102,14 +116,14 @@ static void px_serve(int cfd) {
             method[sp1 - in.p] = 0;
             memcpy(target, sp1 + 1, (size_t)(sp2 - sp1 - 1));
             target[sp2 - sp1 - 1] = 0;
-            const char *fwd = px_route(target, up, sizeof up);
+            const char *fwd = px_route(px, target, up, sizeof up);
             if (!fwd) {
-                atomic_fetch_add(&PX.refused, 1);
+                atomic_fetch_add(&px->refused, 1);
                 static const char NF[] = "HTTP/1.1 404 Not Found\r\nContent-Length: 10\r\nConnection: close\r\n\r\nnot found\n";
                 px_send(cfd, NF, sizeof NF - 1);
             } else {
                 char url[2300];
-                snprintf(url, sizeof url, "http://127.0.0.1:%d%s", PX.upstream, fwd);
+                snprintf(url, sizeof url, "http://127.0.0.1:%d%s", atomic_load(&px->upstream), fwd);
                 char *hdrs[32];
                 int nh = 0;
                 char *line = strstr(in.p, "\r\n") + 2;
@@ -151,42 +165,60 @@ static void px_serve(int cfd) {
 }
 
 static void *px_run(void *arg) {
-    (void)arg;
-    while (!atomic_load(&PX.stop)) {
-        struct pollfd p = { PX.lfd, POLLIN, 0 };
+    proxy *px = arg;
+    while (!atomic_load(&px->stop)) {
+        struct pollfd p = { px->lfd, POLLIN, 0 };
         if (poll(&p, 1, 100) <= 0) continue;
-        int c = accept(PX.lfd, NULL, NULL);
-        if (c >= 0) px_serve(c);
+        int c = accept(px->lfd, NULL, NULL);
+        if (c >= 0) px_serve(px, c);
     }
     return NULL;
 }
 
-static bool px_start(int port, int upstream) {
-    PX.upstream = upstream;
-    PX.lfd = socket(AF_INET, SOCK_STREAM, 0);
-    int one = 1;
-    setsockopt(PX.lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
-    if (PX.lfd < 0 || bind(PX.lfd, (struct sockaddr *)&a, sizeof a) != 0 || listen(PX.lfd, 16) != 0) return false;
-    return pthread_create(&PX.th, NULL, px_run, NULL) == 0;
+static bool px_start(proxy *px, const char *prefix) {
+    px->prefix = prefix;
+    px->lfd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t n = sizeof a;
+    if (px->lfd < 0 || bind(px->lfd, (struct sockaddr *)&a, sizeof a) != 0 || listen(px->lfd, 16) != 0 || getsockname(px->lfd, (struct sockaddr *)&a, &n) != 0)
+        return false;
+    px->port = ntohs(a.sin_port);
+    return pthread_create(&px->th, NULL, px_run, px) == 0;
 }
 
 /* ---- the servers ---- */
 
 typedef struct { pid_t pid; int port; char url[96]; } server;
 
-/* `cbase serve` of the example on listen_port, answering as public_url; a database of its own in g_dir. */
-static bool server_start(server *s, const char *bin, const char *name, int listen_port, const char *public_url, const char *trusted) {
-    char listen_e[64], pub_e[160], db_e[300], trust_e[64];
-    snprintf(listen_e, sizeof listen_e, "CBASE_LISTEN=127.0.0.1:%d", listen_port);
+/* The port a server reports in its startup line ("cbase: listening 127.0.0.1:PORT http://..."), in its log; 0 until it has. */
+static int logged_port(const char *log) {
+    FILE *f = fopen(log, "r");
+    if (!f) return 0;
+    char text[4096];
+    size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = 0;
+    static const char KEY[] = "cbase: listening 127.0.0.1:";
+    const char *p = strstr(text, KEY);
+    int64_t port = 0;
+    if (!p || !memchr(p, ' ', strlen(p))) return 0;
+    p += sizeof KEY - 1;
+    size_t dn = strspn(p, "0123456789");
+    return dn && p[dn] == ' ' && num_parse_i64(p, dn, 1, 65535, &port) ? (int)port : 0;
+}
+
+/* `cbase serve` of the example, listening on a port of its own choosing (it binds port 0 and says which in its log),
+ * answering as public_url; a database of its own in g_dir. */
+static bool server_start(server *s, const char *bin, const char *name, const char *public_url, const char *trusted) {
+    char pub_e[160], db_e[300], trust_e[64];
     snprintf(pub_e, sizeof pub_e, "CBASE_PUBLIC_URL=%s", public_url);
     snprintf(db_e, sizeof db_e, "CBASE_DB=%s/%s.sqlite", g_dir, name);
     snprintf(trust_e, sizeof trust_e, "CBASE_TRUSTED_PROXIES=%s", trusted);
     char log[300];
     snprintf(log, sizeof log, "%s/%s.log", g_dir, name);
-    char *env[] = { "CBASE_DEV=1", listen_e, pub_e, db_e, "CBASE_JWT_SECRET=" SECRET, "CBASE_OAUTH_REGISTER_BURST=100", "CBASE_LOG_LEVEL=info", trust_e, NULL };
+    char *env[] = { "CBASE_DEV=1", "CBASE_LISTEN=127.0.0.1:0", pub_e, db_e, "CBASE_JWT_SECRET=" SECRET, "CBASE_OAUTH_REGISTER_BURST=100", "CBASE_LOG_LEVEL=info", trust_e, NULL };
     if (!trusted[0]) env[7] = NULL;
-    s->port = listen_port;
+    s->port = 0;
     s->pid = fork();
     if (s->pid == 0) {
         int fd = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -195,7 +227,11 @@ static bool server_start(server *s, const char *bin, const char *name, int liste
         execve(bin, argv, env);
         _exit(127);
     }
-    return s->pid > 0 && wait_port(listen_port, 20000);
+    for (int t = 0; s->pid > 0 && t < 20000 && !s->port; t += 50) {
+        s->port = logged_port(log);
+        if (!s->port) msleep(50);
+    }
+    return s->port > 0 && wait_port(s->port, 20000);
 }
 
 static void server_stop(server *s) {
@@ -246,18 +282,21 @@ int main(int argc, char **argv) {
     if (!mkdtemp(g_dir)) { perror("mkdtemp"); return 2; }
 
     server a, b;
-    int pa = free_port(), pb_up = free_port(), pb = free_port();
     char url_a[96], pub_b[96], mcp_a[128], mcp_b[128];
-    snprintf(url_a, sizeof url_a, "http://127.0.0.1:%d", pa);
-    snprintf(pub_b, sizeof pub_b, "http://127.0.0.1:%d" PREFIX, pb);
+    if (!px_start(&PA, "") || !px_start(&PB, PREFIX)) { printf("FAIL: a proxy did not start\n"); return 1; }
+    int pb = PB.port;
+    snprintf(url_a, sizeof url_a, "http://127.0.0.1:%d", PA.port);
+    snprintf(pub_b, sizeof pub_b, "http://127.0.0.1:%d" PREFIX, PB.port);
     snprintf(mcp_a, sizeof mcp_a, "%s/mcp", url_a);
     snprintf(mcp_b, sizeof mcp_b, "%s/mcp", pub_b);
-    if (!server_start(&a, bin, "root", pa, url_a, "") || !make_owner(pa)) { printf("FAIL: the root server did not start (%s/root.log)\n", g_dir); return 1; }
-    if (!px_start(pb, pb_up) || !server_start(&b, bin, "prefix", pb_up, pub_b, "127.0.0.1") || !make_owner(pb_up)) {
+    if (!server_start(&a, bin, "root", url_a, "") || !make_owner(a.port)) { printf("FAIL: the root server did not start (%s/root.log)\n", g_dir); return 1; }
+    atomic_store(&PA.upstream, a.port);
+    if (!server_start(&b, bin, "prefix", pub_b, "127.0.0.1") || !make_owner(b.port)) {
         printf("FAIL: the prefixed server did not start (%s/prefix.log)\n", g_dir);
         server_stop(&a);
         return 1;
     }
+    atomic_store(&PB.upstream, b.port);
 
     /* (1) and (2) together: each holds the 10 s rotation wait. */
     char *full_a[] = { "build/none", "--mcp-url", mcp_a, "--user", OWNER, "--password", PASSWORD, "--call", "add_todo", "{\"text\":\"from the fake\"}",
@@ -294,9 +333,9 @@ int main(int argc, char **argv) {
     CHECK(strstr(out_b, want), "(2) the server metadata is read at the inserted location, not by the fallback");
     snprintf(want, sizeof want, "form action %s/authorize", pub_b);
     CHECK(strstr(out_b, want), "(2) the form action stays under the prefix");
-    CHECK(atomic_load(&PX.refused) == 0, "(2) the proxy refused %d paths (a URL left the prefix)", atomic_load(&PX.refused));
-    CHECK(atomic_load(&PX.stripped) > 6 && atomic_load(&PX.unchanged) >= 2, "(2) the proxy routed the flow (%d stripped, %d unchanged)",
-          atomic_load(&PX.stripped), atomic_load(&PX.unchanged));
+    CHECK(atomic_load(&PB.refused) == 0, "(2) the proxy refused %d paths (a URL left the prefix)", atomic_load(&PB.refused));
+    CHECK(atomic_load(&PB.stripped) > 6 && atomic_load(&PB.unchanged) >= 2, "(2) the proxy routed the flow (%d stripped, %d unchanged)",
+          atomic_load(&PB.stripped), atomic_load(&PB.unchanged));
 
     /* (3) a wrong password */
     const char *cx3[] = { "--steps", "1-6", NULL };
@@ -347,8 +386,10 @@ int main(int argc, char **argv) {
     rc = run_fake(fake, mcp_a, OWNER, PASSWORD, cx7b, out, sizeof out);
     CHECK(rc == 2, "(7) call arguments that are not a JSON object are a usage error (exit %d)", rc);
 
-    atomic_store(&PX.stop, 1);
-    pthread_join(PX.th, NULL);
+    atomic_store(&PA.stop, 1);
+    atomic_store(&PB.stop, 1);
+    pthread_join(PA.th, NULL);
+    pthread_join(PB.th, NULL);
     server_stop(&a);
     server_stop(&b);
     char cmd[300];

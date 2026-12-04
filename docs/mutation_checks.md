@@ -2756,3 +2756,61 @@ A stub case is named by its mode, `[mode]`, and the assertion is the one on that
 - fc_http.c: a body with no framing not read -> `test_units` (5) "an answer framed by Content-Length" and "a body with no framing runs to the close".
 
 Two attempted mutants were equivalent and are not records: the fake taking the RFC 9728 URL from the MCP URL instead of the challenge (behind `/openloops` both are the same string), and the percent decoder's `i + 2 >= n` loosened (the next byte of a NUL-terminated input is the NUL, which is not a hex digit).
+
+### The review fixes (fake_claude.c, fc_http.c and their tests)
+
+Each mutant is one edit, the build and the named program rerun, the file restored and the suite green again.
+`[mode]` is a `test_stub` case; the assertions are the step it must fail at (or PASS) and the text its output must hold.
+
+- fake_claude.c: `refused()` takes a 401 as well as a 400 -> `test_stub` `[reuse_401_invalid_grant]` refresh and `[revoked_401_invalid_grant]` revoke (exit 0).
+- fake_claude.c: `refused()` takes any `error` member, not only `invalid_grant` -> `test_stub` `[reuse_invalid_request]` refresh and `[revoked_invalid_request]` revoke (exit 0 and the text).
+- fake_claude.c: the dot-segment check of the form action dropped -> `test_stub` `[action_dotdot]`, `[action_dotdot_pct]` and `[action_dot_pct]` the output holds "a form action with no . or .. segment in its path / ORIGIN/stub/...".
+- fake_claude.c: the dot-segment check of the metadata endpoints dropped -> `test_stub` `[ep_dotdot]` and `[ep_dotdot_pct]` asmeta (exit 1 at authorize) and the text "authorization_endpoint with no . or .. segment in its path / ...".
+- fake_claude.c: `%2e` not read as a dot -> `test_stub` `[ep_dotdot_pct]` and `[ep_dot_pct]` asmeta.
+- fake_claude.c: `%2E` (upper case) not read as a dot -> `test_stub` `[ep_dotdot_pct]` and `[ep_dot_pct]` asmeta.
+- fake_claude.c: a single `.` segment not a dot segment -> `test_stub` `[ep_dot_pct]` asmeta and `[action_dot_pct]` the output holds "a form action with no . or .. segment in its path / ORIGIN/stub/%2E/authorize".
+- fake_claude.c: any segment holding a dot flagged -> `test_stub` `[ep_dotted_name]` PASS (exit 1, "authorization_endpoint with no . or .. segment in its path / ORIGIN/stub/a.b").
+- fake_claude.c: `resource` read before the MCP URL is canonicalized (the old order) -> `test_stub` `[no_resource_member]` and `[resource_not_url]` the output holds "FAIL resource: resource equal to the MCP URL ORIGIN/stub/mcp / no resource member" (and "/ nonsense") exactly.
+- fake_claude.c: the registration accepts a 200 -> `test_stub` `[register_200]` register (exit 0) and "201 from ORIGIN/stub/register / 200".
+- fake_claude.c: `notifications/initialized` accepts a 200 -> `test_stub` `[initialized_200]` mcp (exit 0) and "202 for notifications/initialized / 200".
+- fake_claude.c: the Deny redirect's `iss` not required when advertised -> `test_stub` `[deny_no_iss]` the output holds "iss ORIGIN/stub on the denial (RFC 9207) / none".
+- fake_claude.c: the Deny redirect's `iss` not compared with the issuer -> `test_stub` `[deny_bad_iss]` and `[deny_bad_iss_unadv]` the output holds "... on the denial (RFC 9207) / http://evil.example".
+- fake_claude.c: the Deny redirect's `iss` required even when not advertised -> `test_stub` `[iss_unadvertised]` with `--consent deny` the output holds "the person denied".
+- fake_claude.c: a form is posted to the action resolved against the authorization endpoint, not the page's own URL -> `test_stub` `[action_relative_nested]` PASS (exit 1, 404 at consent).
+- fake_claude.c: the consent page's URL not taken from the login post -> `test_stub` `[action_relative_nested]` PASS (exit 1, 404 at consent).
+- fake_claude.c: an event stream's request of the server's own (it has a `method`) taken as the answer -> `test_stub` `[mcp_sse_notify]` PASS (exit 1, "a result for initialize / none").
+- fake_claude.c: any event taken as the answer, whatever its id -> `test_stub` `[mcp_sse_notify]` PASS and `[mcp_sse_bad_id]` the output holds "an event answering initialize with id 1 in the event stream".
+- fake_claude.c: the id of an event not compared with the request's -> `test_stub` `[mcp_sse_bad_id]` the output holds "an event answering initialize with id 1 in the event stream".
+- fake_claude.c: an event's data lines joined with nothing -> `test_stub` `[mcp_sse_split_string]` the output holds "an event answering initialize with id 1 in the event stream" (a newline inside a string is not JSON, a join with nothing makes it one).
+- fake_claude.c: only the last data line of an event kept -> `test_stub` `[mcp_sse_split]` PASS (exit 1).
+- fake_claude.c: only LF ends an event stream line -> `test_stub` `[mcp_sse_split]` PASS (exit 1; its lines end in CRLF).
+- fake_claude.c: the token response's `Cache-Control: no-store` not required -> `test_stub` `[token_no_cache_control]` and `[token_cache_private]` token (exit 0) and the text "Cache-Control: no-store on a token response (RFC 6749 section 5.1) / 200 application/json".
+- fake_claude.c: only the first directive of `Cache-Control` read -> `test_stub` `[token_cache_list]` PASS ("no-cache, No-Store").
+- fake_claude.c: `no-store` matched case-sensitively -> `test_stub` `[token_cache_list]` PASS.
+- fake_claude.c: an empty `scope` of a token response accepted -> `test_stub` `[token_empty_scope]` token (exit 0) and "a scope / an empty one".
+- fake_claude.c: the text of the `code` step's state failure prints the fake's own state where the redirect's belongs -> `test_stub` `[state_mismatch]` the output holds " in the redirect / other-state-other-state".
+- fc_http.c: a quoted auth-param read as a token (quotes not honoured) -> `test_units` (6) "a quoted value is read whole, a comma inside it included", "the next parameter is found after it", "a name inside a quoted value is not a parameter (the real one after it is)", "an escaped-quote string holding `, scope=\"x\"` has no scope parameter", "backslash escapes in a quoted string are undone" and "blanks around the equals sign are allowed".
+- fc_http.c: the text inside a quoted value scanned again for parameters (what the old reader did) -> `test_stub` `[challenge_quoted_scope]` PASS (exit 1, 400 at authorize) and `test_units` (6) "a name inside a quoted value is not a parameter (the real one after it is)".
+- fc_http.c: the auth-param name matched by prefix -> `test_units` (6) "the name is matched whole".
+- fc_http.c: the auth-param name matched case-sensitively -> `test_units` (6) "the name is matched case aside, and a token is a value".
+- fc_http.c: backslash escapes of a quoted value kept -> `test_units` (6) "backslash escapes in a quoted string are undone".
+- fc_http.c: a quoted string that never closes accepted -> `test_units` (6) "a quoted string that never closes is no value".
+- fc_http.c: blanks around the equals sign not skipped -> `test_units` (6) "blanks around the equals sign are allowed".
+- fc_http.c: a token value (not quoted) not read -> `test_units` (6) "the name is matched case aside, and a token is a value".
+- fc_http.c: the output size of an auth-param not checked -> `test_units` (6) "a value that does not fit, and a header with no parameters, are not found".
+- fc_http.c: a body shorter than its Content-Length accepted -> `test_units` (5) "a close before Content-Length bytes arrived is an error".
+- fc_http.c: a body longer than its Content-Length accepted -> `test_units` (5) "bytes past Content-Length are an error".
+- fc_http.c: two different Content-Length headers accepted -> `test_units` (5) "two different Content-Length headers are an error".
+- fc_http.c: junk after the digits of a Content-Length accepted -> `test_units` (5) "a Content-Length that is not all digits is an error".
+- fc_http.c: the CRLF after a chunk's data not verified -> `test_units` (5) "a chunk whose data is not followed by a CRLF is an error".
+- fc_http.c: `Transfer-Encoding` accepted as chunked by its first seven bytes -> `test_units` (5) "Transfer-Encoding that only begins with chunked is an error".
+- fc_http.c: `Transfer-Encoding: chunked` matched case-sensitively -> `test_units` (5) "chunked is the whole token, case aside, blanks around it allowed".
+- fc_http.c: the blanks after the `Transfer-Encoding` value not trimmed -> `test_units` (5) "chunked is the whole token, case aside, blanks around it allowed".
+- fc_http.c: another transfer coding than chunked accepted -> `test_units` (5) "Transfer-Encoding that only begins with chunked is an error" and "a list of codings is an error".
+- fc_http.c: a blank in a request target accepted -> `test_units` (3) "a blank or a control byte in the target is refused (header injection into the request line)".
+- fc_http.c: DEL (0x7f) in a request target accepted -> `test_units` (3) the same assertion.
+- fc_http.c: control bytes below 0x20 in a request target accepted -> `test_units` (3) the same assertion.
+- fc_http.c: the bytes of the fragment (never sent) checked as the target -> `test_units` (3) "an encoded blank or CRLF is fine, and bytes in the fragment (never sent) are not looked at".
+- test_trip.c: the port a server logs not read back -> `test_trip` "the root server did not start".
+- test_trip.c: the root proxy never told where its server listens -> `test_trip` (1) "the whole trip on the root server passes" and the assertions after it.
+- Makefile: not a mutant, a check: after `touch lib/b64/b64.c` the dry run `make -n build/fake_claude_test/test_stub build/fake_claude_test/test_units` rebuilds `test_stub` (whose sources hold it) and leaves `test_units` alone, and the same for lib/sha256.c.
