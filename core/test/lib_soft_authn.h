@@ -20,7 +20,8 @@ typedef struct {
     uint32_t  count;
 } sa_cred;
 
-// A new key for alg, and an id of id_len bytes drawn from `seed` (deterministic). false when OpenSSL fails.
+// A new key for alg and an id of id_len bytes, both a function of `seed` alone (the key from lib/rng.h's stream, never
+// OpenSSL's RNG). false when OpenSSL fails.
 bool sa_new(sa_cred *c, int alg, uint8_t seed, size_t id_len);
 void sa_free(sa_cred *c);
 
@@ -49,6 +50,10 @@ size_t sa_auth_data_write(uint8_t *out, size_t cap, const sa_auth_data *a);
 
 // An attestation object {"fmt": fmt, "attStmt": {}, "authData": ad}, keys in CTAP2's canonical order. The length.
 size_t sa_att_obj(uint8_t *out, size_t cap, const char *fmt, const uint8_t *ad, size_t ad_len);
+
+// true when ES256 signatures are deterministic too (RFC 6979 nonces, OpenSSL 3.2+); EdDSA always is. CI's OpenSSL
+// 3.0 is not, so a test of equal signatures asks first.
+bool sa_deterministic_ecdsa(void);
 
 // The assertion's signature over ad || SHA-256(client data): DER for ES256, 64 bytes for EdDSA. The length, 0 on failure.
 size_t sa_sign(const sa_cred *c, const uint8_t *ad, size_t ad_len, const char *cdj, size_t cdj_len, uint8_t *sig, size_t cap);
