@@ -310,6 +310,11 @@ CB_LIB_SRC := $(CB)lib/b64/b64.c $(CB)lib/hex/hex.c $(CB)lib/sha256.c $(CB)lib/m
 # with APP_TZ_HISTORY := 1, the committed full table with every zone's history (lib/tz/tzhist.c).
 APP_TZ_ZONES ?=
 APP_TZ_HISTORY ?=
+# The rule compiler (tools/tz_rulegen.c, lib/tz/tz.c's own parser): a build tool, so it is defined whatever the
+# product links. tz_zones.c below runs it, and a product with APP_TZ_HISTORY (openloops' test/rec) builds it by name.
+build/gen/tz_rulegen: $(CB)tools/tz_rulegen.c $(CB)lib/tz/tz.c $(CB)lib/tz/tz.h
+	@mkdir -p $(@D)
+	@$(CC) -std=c11 -O1 -Wall -Wextra -Werror -I$(CB)lib -o $@ $(CB)tools/tz_rulegen.c $(CB)lib/tz/tz.c
 ifneq ($(strip $(APP_TZ_HISTORY)),)
 ifneq ($(strip $(APP_TZ_ZONES)),)
   $(error APP_TZ_HISTORY links every zone (lib/tz/tzhist.c, a handle is a position in that table) and APP_TZ_ZONES a list of its own: set one)
@@ -320,9 +325,6 @@ endif
 CB_LIB_SRC += $(CB)lib/tz/tz.c $(CB)lib/tz/tzhist.c $(CB)lib/ics/ics.c $(CB)lib/ics/gcal.c
 endif
 ifneq ($(strip $(APP_TZ_ZONES)),)
-build/gen/tz_rulegen: $(CB)tools/tz_rulegen.c $(CB)lib/tz/tz.c $(CB)lib/tz/tz.h
-	@mkdir -p $(@D)
-	@$(CC) -std=c11 -O1 -Wall -Wextra -Werror -I$(CB)lib -o $@ $(CB)tools/tz_rulegen.c $(CB)lib/tz/tz.c
 build/gen/tz_zones.c: CB_FORCE_TZ $(CB)lib/tz/tzdb.tsv $(CB)tools/tz_zones.awk $(CB)tools/tz_zones.sh build/gen/tz_rulegen
 	@mkdir -p $(@D)
 	@bash $(CB)tools/tz_zones.sh '$(strip $(APP_TZ_ZONES))' $(CB)lib/tz/tzdb.tsv build/gen/tz_rulegen > $@.new \
