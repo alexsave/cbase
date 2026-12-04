@@ -57,8 +57,30 @@ exit 0'
 # caddy: validate answers FAKE_CADDY_RC; anything else (a reload) fails, as nothing under --root may reach Caddy.
 stub caddy 'echo "caddy $*" >> "$FAKE_LOG"; [ "$1" = validate ] && exit "${FAKE_CADDY_RC:-0}"; exit 1'
 stub sleep ':'
-# curl: answers FAKE_CURL_BODY (by default what cbase serve's /health says) and exits FAKE_CURL_RC.
-stub curl 'echo "curl $*" >> "$FAKE_LOG"; printf "%s" "${FAKE_CURL_BODY-ok cbase 0.0.0 mode=local uptime_s=3}"; exit "${FAKE_CURL_RC:-0}"'
+# curl: the app on 127.0.0.1 answers FAKE_CURL_DIRECT_BODY with FAKE_CURL_DIRECT_CODE, the public name
+# answers FAKE_CURL_BODY with FAKE_CURL_CODE (by default both the app's own /health: openloops serves
+# "openloops ok", not cbase's "ok cbase ..."); into -o's file when given, the code for -w; exits FAKE_CURL_RC.
+stub curl 'echo "curl $*" >> "$FAKE_LOG"
+out="" w="" prev="" url=""
+for a in "$@"; do
+    [ "$prev" = -o ] && out=$a
+    [ "$prev" = -w ] && w=1
+    prev=$a
+    url=$a
+done
+case "$url" in
+    http://127.0.0.1:*) body="${FAKE_CURL_DIRECT_BODY-openloops ok}" code="${FAKE_CURL_DIRECT_CODE:-200}" ;;
+    *) body="${FAKE_CURL_BODY-openloops ok}" code="${FAKE_CURL_CODE:-200}"
+        # FAKE_CURL_502_FIRST=N: the first N public answers are 502 (Caddy before the snippet is loaded).
+        if [ -n "${FAKE_CURL_502_FIRST:-}" ]; then
+            k=$(($(cat "$FAKE_DIR/public_calls" 2>/dev/null || echo 0) + 1))
+            echo "$k" > "$FAKE_DIR/public_calls"
+            if [ "$k" -le "$FAKE_CURL_502_FIRST" ]; then body="bad gateway" code=502; fi
+        fi ;;
+esac
+if [ -n "$out" ]; then printf "%s\n" "$body" > "$out"; else printf "%s\n" "$body"; fi
+[ -z "$w" ] || printf "%s" "$code"
+exit "${FAKE_CURL_RC:-0}"'
 
 export MAC_APP_PATH="$tmp/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export MAC_APP_CADDY="$tmp/bin/caddy"
@@ -82,7 +104,7 @@ fresh() {
     sed -e "s|__USER__|$me|g" -e "s|__HOME__|$tmp/home|g" -e "s|__DOMAIN__|$host|g" "$here/mac_caddy.plist" \
         > "$root/Library/LaunchDaemons/com.cbase.mac-caddy.plist"
     touch "$FAKE_LOG"
-    unset FAKE_CURL_RC FAKE_CADDY_RC FAKE_CURL_BODY
+    unset FAKE_CURL_RC FAKE_CADDY_RC FAKE_CURL_BODY FAKE_CURL_CODE FAKE_CURL_DIRECT_BODY FAKE_CURL_DIRECT_CODE
 }
 run() { bash "$app" "$@" --root "$root" > "$tmp/out" 2>&1; echo $?; }
 calls() { grep -c -e "$1" "$FAKE_LOG"; }
@@ -183,12 +205,24 @@ check "upgrade leaves the plist alone" "$(stat -f '%i %Fm' "$root$PLIST")" "$pli
 export FAKE_CURL_RC=22
 check "upgrade fails when the health check does" "$(run upgrade openloops --binary "$tmp/cbase-v1")" "1"
 unset FAKE_CURL_RC
-# The public name's placeholder answers 200 to a path no app serves: a 200 that is not serve's /health is no health.
+# The public name's placeholder (a Caddyfile from before the 404) answers 200 to a path no app serves:
+# a 200 that is not what the app itself answers on 127.0.0.1 is no health.
 export FAKE_CURL_BODY="$host is up"
-check "upgrade fails when a 200 is not cbase serve's health" \
-    "$(run upgrade openloops --binary "$tmp/cbase-v1") $(out_has 'is not cbase serve')" "1 yes"
-check "status reports a 200 that is not cbase serve's health" "$(run status openloops) $(out_has 'is not cbase serve')" "1 yes"
+check "upgrade fails when the public 200 is not the app's own answer" \
+    "$(run upgrade openloops --binary "$tmp/cbase-v1") $(out_has 'is not the app') $(out_has "public 200 \"$host is up")" "1 yes yes"
+check "status reports a public 200 that is not the app's own answer" "$(run status openloops) $(out_has 'is not the app')" "1 yes"
 unset FAKE_CURL_BODY
+# Caddy not routing yet (the snippet's reload, the app's start): a 502 through the public name is no health.
+export FAKE_CURL_CODE=502
+check "upgrade fails on a public 502, naming it" "$(run upgrade openloops --binary "$tmp/cbase-v1") $(out_has 'public 502')" "1 yes"
+unset FAKE_CURL_CODE
+# A public 502 for the first two seconds (the reload, the app's start), then the app: health, once asked again.
+rm -f "$tmp/public_calls"
+export FAKE_CURL_502_FIRST=2
+check "upgrade waits out a public 502 at the start" "$(run upgrade openloops --binary "$tmp/cbase-v1") $(cat "$tmp/public_calls")" "0 3"
+unset FAKE_CURL_502_FIRST
+# An app that serves its own /health (openloops: "openloops ok", no "ok cbase"): the same answer both ways is health.
+check "an app with its own /health body is healthy" "$(run upgrade openloops --binary "$tmp/cbase-v1")" "0"
 check "upgrade of an app that is not installed is refused, saying so" \
     "$(run upgrade nosuch --binary "$tmp/cbase-v1") $(out_has 'nosuch is not installed')" "1 yes"
 
