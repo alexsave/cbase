@@ -248,7 +248,7 @@ $(eval $(call C_VARIANT,build/obj/asan-extra,CC,APP_EXTRA_ASAN_CFLAGS))
 $(eval $(call C_VARIANT,build/obj/asan,CC,ASAN_CB_CFLAGS,,$(SIDE_STAMP)))
 
 # ---- what is embedded, and what is linked ------------------------------------------------------
-# The schema, the admin console and the login page's script, embedded so the binary needs no file beside it at run time;
+# The schema, the admin console and the login page's client, embedded so the binary needs no file beside it at run time;
 # the product's own files (APP_EMBED) the same way.
 build/embed: $(CB)tools/embed.c
 	@mkdir -p $(@D)
@@ -256,7 +256,12 @@ build/embed: $(CB)tools/embed.c
 build/gen/console_html.c: $(CB)core/src/admin/console.html build/embed
 	@mkdir -p $(@D)
 	build/embed $< cbase_console_html > $@.new && mv $@.new $@
-CB_GEN := build/gen/console_html.c
+# The OAuth pages' browser client: two inline scripts, a file of the tree that client/hosts/*/oauth_login builds and
+# `make -C client gen-oauth-client` writes, so this build needs no wasm32 compiler.
+build/gen/oauth_client_html.c: $(CB)core/src/oauth/oauth_client.html build/embed
+	@mkdir -p $(@D)
+	build/embed $< cbase_oauth_client_html > $@.new && mv $@.new $@
+CB_GEN := build/gen/console_html.c build/gen/oauth_client_html.c
 ifneq ($(CB_LOCAL),)
 build/gen/schema_sql.c: $(CB)providers/local/sql/schema.sql build/embed
 	@mkdir -p $(@D)

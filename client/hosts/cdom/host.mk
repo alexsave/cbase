@@ -11,6 +11,10 @@
 #                         runs it (example/minimal/check.sh: make serve, the route over curl, the
 #                         page and its linked module, and the page in Chrome through cdom's
 #                         tools/cdp.mjs, e2e.mjs); in check-host-cdom too
+#   make gen-oauth-client  builds oauth_login/ (the OAuth pages' browser client, login.c) against this cdom
+#                         and writes core/src/oauth/oauth_client.html, the file the server embeds
+#   make check-oauth-client  builds it again from scratch and compares it with that file byte for byte
+#                         (in check-host-cdom too)
 #   make check-cdom-pin-doc   README.md here names CDOM_PIN (pin_doc_check.sh); in `make check` too
 #   make check-cdom-adapter-mk  adapter.mk refuses to be read without cdom.mk, no file is in two
 #                         of the lists an app adds, and every doc shows the four includes in one
@@ -55,7 +59,7 @@ check: check-cdom-pin-doc check-cdom-adapter-mk check-cdom-readme-quotes check-c
 # The rest reads cdom.mk, so it is read only once cdom is here: at the pin (its stamp) when fetched,
 # or a CDOM checkout that has cdom.mk. Before that, each of its goals fetches cdom and runs make
 # again on itself, which then reads this file's second half; nothing else (`make check`) fetches.
-HOST_CDOM_GOALS := test-host-cdom host-cdom-wasm check-host-cdom check-minimal-example \
+HOST_CDOM_GOALS := test-host-cdom host-cdom-wasm check-host-cdom check-minimal-example gen-oauth-client check-oauth-client \
                    build/test/unit_host_cdom build/asan/test/unit_host_cdom build/wasm/host_cdom_link.wasm
 ifeq ($(wildcard $(if $(CDOM_GOT),$(CDOM_GOT),$(CDOM)/cdom.mk)),)
 $(HOST_CDOM_GOALS): $(CDOM_GOT)
@@ -121,6 +125,22 @@ host-cdom-wasm: wasm-cc-check $(HOST_CDOM_WASM_OBJS) build/wasm/host_cdom_link.w
 .PHONY: check-minimal-example
 check-minimal-example: wasm-cc-check
 	WASM_CC='$(WASM_CC)' bash ../example/minimal/check.sh '$(MAKE)' '$(abspath $(CDOM))'
-check-host-cdom: check-cdom-pin-doc check-cdom-adapter-mk check-cdom-readme-quotes check-cdom-readme-code test-host-cdom host-cdom-wasm check-minimal-example
+# THE OAUTH PAGES' BROWSER CLIENT (oauth_login/): a build product the server embeds, kept in the tree
+# (core/src/oauth/oauth_client.html) so the server's own build needs neither a wasm32 compiler nor this cdom.
+# gen-oauth-client writes it; check-oauth-client builds it again from scratch and refuses a file that is not what
+# the sources and this pin make (the policy of the pages that carry it hashes its text, so it is never edited by hand).
+OAUTH_LOGIN       := hosts/cdom/oauth_login
+OAUTH_CLIENT_HTML := ../core/src/oauth/oauth_client.html
+OAUTH_LOGIN_MAKE   = $(MAKE) --no-print-directory -C $(OAUTH_LOGIN) CDOM='$(abspath $(CDOM))' WASM_CC='$(WASM_CC)'
+.PHONY: gen-oauth-client check-oauth-client
+gen-oauth-client: wasm-cc-check
+	$(OAUTH_LOGIN_MAKE) clean page
+	cp $(OAUTH_LOGIN)/build/login.html $(OAUTH_CLIENT_HTML)
+check-oauth-client: wasm-cc-check
+	$(OAUTH_LOGIN_MAKE) clean page
+	@cmp -s $(OAUTH_LOGIN)/build/login.html $(OAUTH_CLIENT_HTML) || { \
+	  echo "check-oauth-client: $(OAUTH_CLIENT_HTML) is not what $(OAUTH_LOGIN) builds at this pin: run make -C client gen-oauth-client" >&2; exit 1; }
+	@echo "check-oauth-client: $(OAUTH_CLIENT_HTML) is what $(OAUTH_LOGIN) builds ($$(wc -c < $(OAUTH_CLIENT_HTML) | tr -d ' ') bytes)"
+check-host-cdom: check-cdom-pin-doc check-cdom-adapter-mk check-cdom-readme-quotes check-cdom-readme-code test-host-cdom host-cdom-wasm check-minimal-example check-oauth-client
 endif
 HOST_CHECKS += check-host-cdom

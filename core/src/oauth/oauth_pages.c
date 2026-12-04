@@ -1,10 +1,14 @@
 // oauth_pages.c - the authorization endpoint's pages (oauth_pages.h).
 #include "oauth/oauth_pages.h"
 
+#include "b64/b64.h"
+
 #include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+
+#include <openssl/sha.h>
 
 // ---- the one escape -------------------------------------------------------------------------
 
@@ -69,6 +73,48 @@ static void head(cb_buf *b, const char *title) {
 
 static void tail(cb_buf *b) { cb_buf_puts(b, "</main></body></html>\n"); }
 
+// ---- the browser client ---------------------------------------------------------------------
+
+// The client: its two inline scripts, one file of the tree (core/src/oauth/oauth_client.html, embedded by cbase.mk, written by
+// the client's own build). It is page text with no placeholder in it, so the bytes written into a page are the bytes the policy
+// hashed.
+extern const char cbase_oauth_client_html[];
+extern const unsigned long cbase_oauth_client_html_len;
+
+// The client goes after </main>, where the form it reads has been parsed before it runs.
+static void tail_client(cb_buf *b) {
+    cb_buf_puts(b, "</main>\n");
+    cb_buf_append(b, cbase_oauth_client_html, (size_t)cbase_oauth_client_html_len);
+    cb_buf_puts(b, "</body></html>\n");
+}
+
+// A CSP source for each <script> element of the client, in order: 'sha256-<base64 of the SHA-256 of the element's text>', the
+// bytes between <script> and </script> exactly as the page carries them. Appends to src; the count, which is 0 (and src
+// untouched past what it held) for a client with no script, and never more than MAX_CLIENT_SCRIPTS.
+#define MAX_CLIENT_SCRIPTS 4
+static int client_script_sources(cb_buf *src) {
+    static const char OPEN[] = "<script>", CLOSE[] = "</script>";
+    int n = 0;
+    const char *p = cbase_oauth_client_html;   // NUL-terminated text (tools/embed.c)
+    for (;;) {
+        const char *a = strstr(p, OPEN);
+        if (!a) break;
+        a += sizeof OPEN - 1;
+        const char *z = strstr(a, CLOSE);
+        if (!z || n == MAX_CLIENT_SCRIPTS) return 0;
+        uint8_t digest[SHA256_DIGEST_LENGTH];
+        char b64[SHA256_DIGEST_LENGTH * 2];
+        SHA256((const uint8_t *)a, (size_t)(z - a), digest);
+        if (b64_encode(digest, sizeof digest, b64, sizeof b64) <= 0) return 0;
+        cb_buf_puts(src, n ? " 'sha256-" : "'sha256-");
+        cb_buf_puts(src, b64);
+        cb_buf_putc(src, '\'');
+        n++;
+        p = z + sizeof CLOSE - 1;
+    }
+    return n;
+}
+
 // <input type="hidden" name="..." value="...">: the name is fixed text, the value goes through the escape.
 static void hidden(cb_buf *b, const char *name, const char *value) {
     cb_buf_puts(b, "<input type=\"hidden\" name=\"");
@@ -86,7 +132,7 @@ static void form_open(cb_buf *b, const cb_page_view *v) {
 }
 
 // A passkey form's opening tag: the same action, `hidden` until the browser's client shows it, and what the ceremony
-// needs as data- attributes (the browser client reads them, U10b): data-passkey (get or create), the challenge and the
+// needs as data- attributes (the browser client reads them: client/hosts/*/oauth_login): data-passkey (get or create), the challenge and the
 // RP ID; to create, the algorithms, the user handle and the name the authenticator shows.
 static void data_attr(cb_buf *b, const char *name, const char *value) {
     cb_buf_puts(b, " data-");
@@ -167,6 +213,8 @@ void cb_page_login(cb_buf *out, const cb_page_view *v) {
                                               "passkey_user_handle" };
         for (size_t i = 0; i < sizeof FIELDS / sizeof FIELDS[0]; i++) hidden(out, FIELDS[i], "");
         cb_buf_puts(out, "<button type=\"submit\" class=\"secondary\">Sign in with a passkey</button>\n</form>\n");
+        tail_client(out);
+        return;
     }
     tail(out);
 }
@@ -241,6 +289,8 @@ void cb_page_consent(cb_buf *out, const cb_page_view *v) {
         hidden(out, "passkey_client_data", "");
         hidden(out, "passkey_attestation", "");
         cb_buf_puts(out, "<button type=\"submit\" class=\"secondary\">Add a passkey for next time</button>\n</form>\n");
+        tail_client(out);
+        return;
     }
     tail(out);
 }
@@ -299,20 +349,33 @@ bool cb_page_csp_source(cb_buf *src, const cb_redirect *r) {
 }
 
 // One path for every refusal: the source is built apart and joins the policy only when it was built whole.
-bool cb_page_csp_for(cb_buf *out, const char *redirect_uri) {
+static bool csp_for(cb_buf *out, const char *redirect_uri, bool client) {
     cb_redirect r;
-    cb_buf src;
+    cb_buf src, scripts;
     cb_buf_init(&src);
-    const bool ok = redirect_uri && cb_redirect_parse(redirect_uri, &r) && cb_page_csp_source(&src, &r) && !src.oom;
-    cb_buf_puts(out, CB_PAGE_CSP_HEAD);
+    cb_buf_init(&scripts);
+    bool ok = redirect_uri && cb_redirect_parse(redirect_uri, &r) && cb_page_csp_source(&src, &r) && !src.oom;
+    // A page that carries the client names its scripts; one whose scripts cannot be named gets the policy with none.
+    if (client && ok && (client_script_sources(&scripts) == 0 || scripts.oom)) ok = false;
+    if (client && ok) {
+        cb_buf_puts(out, CB_PAGE_CSP_BASE "; script-src ");
+        cb_buf_puts(out, cb_buf_cstr(&scripts));
+        cb_buf_puts(out, CB_PAGE_CSP_CLIENT_TAIL CB_PAGE_CSP_FORM);
+    } else {
+        cb_buf_puts(out, CB_PAGE_CSP_HEAD);
+    }
     if (ok) {
         cb_buf_putc(out, ' ');
         cb_buf_puts(out, cb_buf_cstr(&src));
     }
     cb_buf_puts(out, CB_PAGE_CSP_TAIL);
     cb_buf_free(&src);
+    cb_buf_free(&scripts);
     return ok;
 }
+
+bool cb_page_csp_for(cb_buf *out, const char *redirect_uri) { return csp_for(out, redirect_uri, false); }
+bool cb_page_csp_client_for(cb_buf *out, const char *redirect_uri) { return csp_for(out, redirect_uri, true); }
 
 static void send_with(cb_http_res *res, int status, const cb_buf *html, const char *csp) {
     cb_res_send(res, status, "text/html; charset=utf-8", html->p, html->len);
@@ -326,10 +389,18 @@ static void send_with(cb_http_res *res, int status, const cb_buf *html, const ch
 
 void cb_page_send(cb_http_res *res, int status, const cb_buf *html) { send_with(res, status, html, CB_PAGE_CSP); }
 
-void cb_page_send_to(cb_http_res *res, int status, const cb_buf *html, const char *redirect_uri) {
+static void send_to(cb_http_res *res, int status, const cb_buf *html, const char *redirect_uri, bool client) {
     cb_buf csp;
     cb_buf_init(&csp);
-    cb_page_csp_for(&csp, redirect_uri);
+    csp_for(&csp, redirect_uri, client);
     send_with(res, status, html, csp.oom ? CB_PAGE_CSP : cb_buf_cstr(&csp));
     cb_buf_free(&csp);
+}
+
+void cb_page_send_to(cb_http_res *res, int status, const cb_buf *html, const char *redirect_uri) {
+    send_to(res, status, html, redirect_uri, false);
+}
+
+void cb_page_send_client_to(cb_http_res *res, int status, const cb_buf *html, const char *redirect_uri) {
+    send_to(res, status, html, redirect_uri, true);
 }

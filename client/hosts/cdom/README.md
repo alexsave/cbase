@@ -143,8 +143,15 @@ It is a test-only dependency on Node 22 or later and Google Chrome (`CHROME` nam
 ## The dependency
 
 cbase depends on cdom here and nowhere else, and cdom never depends on cbase.
-The repository gate (`tools/repo_gate_test.sh`) allows cdom's name only in this directory, in `client/test/unit_host_cdom.c`, and in the minimal app built on it, `example/minimal/`.
+The repository gate (`tools/repo_gate_test.sh`) allows cdom's name only in this directory, in `client/test/unit_host_cdom.c`, in the minimal app built on it, `example/minimal/`, and in one build product of this directory, `core/src/oauth/oauth_client.html` (below).
 `client/Makefile` includes this directory's `host.mk`, CI runs it through `make check-hosts`, and the mutation check reads `mutants.py` here, all without naming cdom.
+
+## The OAuth pages' client
+
+`oauth_login/` is a cdom app of its own, not an adapter: the browser client of the OAuth login and consent pages (`login.c`, [docs/OAUTH.md](../../../docs/OAUTH.md) section 4.2), which runs the passkey ceremony on the page's passkey form.
+Its `Makefile` builds it with `cdom.mk`'s `APP_WASM` and `APP_PAGE` rules and `client.mk`'s `CBC_B64_SRC`, on `page.html` (the shim and the module, nothing else).
+`make -C client gen-oauth-client` writes the result to `core/src/oauth/oauth_client.html`, the file the server embeds, and `make -C client check-oauth-client` (part of `check-host-cdom`) builds it again and compares.
+The file holds the name of the framework by being made of it, which is why the gate lists it by name.
 
 ## The cdom pin
 
