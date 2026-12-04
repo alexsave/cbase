@@ -226,7 +226,7 @@ done
 # (one_account off) whatever product links the tests: inside a product's build cb_main_app is the product's, and
 # a direct open would take its switches (store.c cb_store_init). unit_store_switches.c alone opens directly, to
 # prove the product's switch still reaches a store.
-sout="$(cd "$ROOT" && grep -nE 'cb_store_open_(sqlite|sql_app|dynamo|dynamo_with)\(' core/test/*.c core/test/*/*.c providers/*/test/*.c 2>/dev/null \
+sout="$(cd "$ROOT" || exit 1; grep -nE 'cb_store_open_(sqlite|sql_app|dynamo|dynamo_with)\(' core/test/*.c core/test/*/*.c providers/*/test/*.c 2>/dev/null \
   | grep -v '^providers/local/test/unit_store_switches\.c:' | grep -vE '^[^:]+:[0-9]+: *//' || true)"
 if [ -n "$sout" ]; then
   echo "$sout"
