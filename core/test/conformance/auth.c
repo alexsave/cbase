@@ -832,6 +832,165 @@ static void oauth_grant_rows(void) {
 
 static void ready_answers(void) { T_EQ_INT(S->ops->ready ? S->ops->ready(S) : CB_E_NOTIMPL, CB_OK); }   // GET /ready's call
 
+// ---- the passkeys (store.h passkey_*; ca_passkey_run) ----------------------------------------
+
+static void new_passkey(cb_passkey_row *p, const cb_user_row *u, int64_t t0) {
+    memset(p, 0, sizeof *p);
+    p->cred_id_len = 24;
+    snprintf((char *)p->cred_id, sizeof p->cred_id, "pk%08x%012x", RUN, ++SEQ);
+    strcpy(p->user_id, u->id);
+    p->public_key_len = 40;
+    memset(p->public_key, 0x5a, p->public_key_len);
+    p->alg = -7;
+    p->sign_count = 3;
+    strcpy(p->fmt, "none");
+    p->created_at = t0;
+}
+
+static void passkey_add_and_find(void) {
+    int64_t t0 = now_ms();
+    cb_user_row a, b;
+    new_user(&a, "pka", t0);
+    new_user(&b, "pkb", t0);
+    cb_passkey_row p, g;
+    new_passkey(&p, &a, t0);
+    int64_t n = -1;
+    T_EQ_INT(CB_STORE_CALL(S, passkey_count, a.id, &n), CB_OK);
+    T_EQ_INT((int)n, 0);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_get, p.cred_id, p.cred_id_len, &g), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_put, &p), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_get, p.cred_id, p.cred_id_len, &g), CB_OK);
+    T_CHECK(g.cred_id_len == p.cred_id_len && memcmp(g.cred_id, p.cred_id, p.cred_id_len) == 0);
+    T_EQ_STR(g.user_id, a.id);
+    T_CHECK(g.public_key_len == 40 && memcmp(g.public_key, p.public_key, 40) == 0);
+    T_EQ_INT(g.alg, -7);
+    T_EQ_INT((int)g.sign_count, 3);
+    T_EQ_STR(g.fmt, "none");
+    // A credential id is registered once, to any account; a malformed row is refused.
+    cb_passkey_row dup = p;
+    strcpy(dup.user_id, b.id);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_put, &dup), CB_E_CONFLICT);
+    cb_passkey_row bad = p;
+    bad.cred_id[0] ^= 1;
+    bad.public_key_len = 0;
+    T_EQ_INT(CB_STORE_CALL(S, passkey_put, &bad), CB_E_INVALID);
+    // The count is the account's own.
+    cb_passkey_row q;
+    new_passkey(&q, &a, t0);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_put, &q), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_count, a.id, &n), CB_OK);
+    T_EQ_INT((int)n, 2);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_count, b.id, &n), CB_OK);
+    T_EQ_INT((int)n, 0);
+}
+
+static void passkey_counter_is_compare_and_set(void) {
+    int64_t t0 = now_ms();
+    cb_user_row a;
+    new_user(&a, "pkc", t0);
+    cb_passkey_row p, g;
+    new_passkey(&p, &a, t0);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_put, &p), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_use, p.cred_id, p.cred_id_len, 3, 4, true, t0 + 10), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_get, p.cred_id, p.cred_id_len, &g), CB_OK);
+    T_EQ_INT((int)g.sign_count, 4);
+    T_CHECK(g.backup_state);
+    T_EQ_INT((int)g.last_used_at, (int)(t0 + 10));
+    // A second sign-in that read the counter before the first moved it loses, and changes nothing.
+    T_EQ_INT(CB_STORE_CALL(S, passkey_use, p.cred_id, p.cred_id_len, 3, 9, false, t0 + 20), CB_E_CONFLICT);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_get, p.cred_id, p.cred_id_len, &g), CB_OK);
+    T_EQ_INT((int)g.sign_count, 4);
+    T_CHECK(g.backup_state);
+    T_EQ_INT((int)g.last_used_at, (int)(t0 + 10));
+    // No passkey at all is not a lost race.
+    cb_passkey_row none;
+    new_passkey(&none, &a, t0);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_use, none.cred_id, none.cred_id_len, 0, 1, false, t0 + 30), CB_E_NOT_FOUND);
+}
+
+static void fill_challenge(cb_passkey_challenge_row *c, int64_t t0, int64_t life) {
+    memset(c, 0, sizeof *c);
+    snprintf((char *)c->challenge_hash, sizeof c->challenge_hash, "ch%08x%012x", RUN, ++SEQ);
+    c->kind = CB_PASSKEY_AUTHENTICATE;
+    memset(c->bind, 0x42, sizeof c->bind);
+    c->created_at = t0;
+    c->expires_at = t0 + life;
+}
+
+static void passkey_challenge_is_taken_once(void) {
+    int64_t t0 = now_ms();
+    cb_passkey_challenge_row c, g;
+    fill_challenge(&c, t0, 300000);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_challenge_put, &c), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_challenge_put, &c), CB_E_CONFLICT);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_challenge_take, c.challenge_hash, t0 + 1, &g), CB_OK);
+    T_EQ_INT(g.kind, CB_PASSKEY_AUTHENTICATE);
+    T_CHECK(memcmp(g.bind, c.bind, 32) == 0);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_challenge_take, c.challenge_hash, t0 + 2, &g), CB_E_NOT_FOUND);   // once
+    // One past its time is gone and stays gone; a register challenge keeps its account.
+    cb_passkey_challenge_row e, r;
+    fill_challenge(&e, t0, 1000);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_challenge_put, &e), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_challenge_take, e.challenge_hash, t0 + 1000, &g), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_challenge_take, e.challenge_hash, t0 + 1, &g), CB_E_NOT_FOUND);
+    cb_user_row a;
+    new_user(&a, "pkh", t0);
+    fill_challenge(&r, t0, 300000);
+    r.kind = CB_PASSKEY_REGISTER;
+    T_EQ_INT(CB_STORE_CALL(S, passkey_challenge_put, &r), CB_E_INVALID);   // a registration names its account
+    strcpy(r.user_id, a.id);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_challenge_put, &r), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_challenge_take, r.challenge_hash, t0 + 1, &g), CB_OK);
+    T_EQ_INT(g.kind, CB_PASSKEY_REGISTER);
+    T_EQ_STR(g.user_id, a.id);
+    // The put sweeps the rows past their time by its own clock: a row that expired is not there for a take made
+    // with an earlier clock.
+    cb_passkey_challenge_row s1, s2;
+    fill_challenge(&s1, t0, 1000);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_challenge_put, &s1), CB_OK);
+    fill_challenge(&s2, t0 + 5000, 300000);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_challenge_put, &s2), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_challenge_take, s1.challenge_hash, t0 + 1, &g), CB_E_NOT_FOUND);
+}
+
+static void passkey_user_delete_removes_them(void) {
+    int64_t t0 = now_ms();
+    cb_user_row a, b;
+    new_user(&a, "pkd", t0);
+    new_user(&b, "pkd", t0);
+    cb_passkey_row pa, pb, g;
+    new_passkey(&pa, &a, t0);
+    new_passkey(&pb, &b, t0);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_put, &pa), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_put, &pb), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(S, user_delete, a.id), CB_OK);
+    int64_t n = -1;
+    T_EQ_INT(CB_STORE_CALL(S, passkey_get, pa.cred_id, pa.cred_id_len, &g), CB_E_NOT_FOUND);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_count, a.id, &n), CB_OK);
+    T_EQ_INT((int)n, 0);
+    T_EQ_INT(CB_STORE_CALL(S, passkey_get, pb.cred_id, pb.cred_id_len, &g), CB_OK);   // another account's stays
+    // The credential id is free again for a new account.
+    T_EQ_INT(CB_STORE_CALL(S, passkey_put, &pa), CB_OK);
+}
+
+int ca_passkey_run(const cs_backend *b, int *checks) {
+    RUN = ((unsigned)getpid() << 8) ^ (unsigned)SEQ ^ 0xcb000000u;
+    S = b->open ? b->open(b->ud) : NULL;
+    T_CHECK(S != NULL);
+    if (S) {
+        fprintf(stderr, "conformance/passkey: %s, run %08x\n", b->name, RUN);
+        T_RUN(passkey_add_and_find);
+        T_RUN(passkey_counter_is_compare_and_set);
+        T_RUN(passkey_challenge_is_taken_once);
+        T_RUN(passkey_user_delete_removes_them);
+        cb_store_close(S);
+        S = NULL;
+    }
+    if (checks) *checks = t_checks;
+    fprintf(stderr, "conformance/passkey: %s, %d cases, %d checks, %d failed\n", b->name, t_tests, t_checks, t_failed);
+    return t_failed;
+}
+
 int ca_auth_run(const cs_backend *b, int *checks) {
     RUN = ((unsigned)getpid() << 8) ^ (unsigned)SEQ ^ 0xca000000u;
     S = b->open ? b->open(b->ud) : NULL;
