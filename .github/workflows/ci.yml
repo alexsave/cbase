@@ -203,7 +203,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-llvm-cache
-          key: ci-llvm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ci_llvm.sh') }}
+          key: ci-llvm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ci_llvm.sh', 'tools/wasm_toolchain') }}
       - name: Toolchain (the pinned clang and libclang)
         run: bash tools/ci_llvm.sh
       # structgen and tools/sgcommon on their own (a project can take them alone): built and tested
@@ -234,7 +234,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-llvm-cache
-          key: ci-llvm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ci_llvm.sh') }}
+          key: ci-llvm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ci_llvm.sh', 'tools/wasm_toolchain') }}
       - name: Toolchain (the pinned clang and libclang)
         run: bash tools/ci_llvm.sh
       # example/minimal/e2e.mjs opens the minimal app's page in the runner's Google Chrome through
@@ -248,6 +248,16 @@ jobs:
           MINIMAL_E2E: 1
           CHROME_ARGS: --no-sandbox
         run: make -C client -j"$(getconf _NPROCESSORS_ONLN)" check-hosts
+      # The OAuth pages' client as the pinned toolchain built it, when check-oauth-client found the
+      # committed one differs: the file to commit, for a machine without the pin (tools/wasm_toolchain).
+      - name: the OAuth pages' client built on the pin
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: oauth-client-on-the-pin
+          path: client/hosts/*/oauth_login/build/login.html
+          if-no-files-found: ignore
+          retention-days: 14
 
   # THE FUZZ STAGE: one job per target, in parallel, each 30 s from its corpus (fuzz_nightly.yml is
   # the same shape at 10 min): every target of cbase's own build (<t>) and the client's

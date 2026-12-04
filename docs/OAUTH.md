@@ -394,7 +394,7 @@ It is a C app (`client/hosts/cdom/oauth_login/login.c`, about 7 KB of WebAssembl
 4. A cancelled prompt leaves the page as it is; a browser that refuses or cannot do the ceremony hides the passkey form, and the password form is what remains.
 
 How the client reaches the page: the page carries two inline scripts just before `</body>`, the string table and then the browser framework's shim with the module bundled into it as a `data:` URL, the one file `core/src/oauth/oauth_client.html`.
-That file is a build product kept in the tree, so the server's own build is C and make alone: `make -C client gen-oauth-client` writes it from `client/hosts/cdom/oauth_login`, and `make -C client check-oauth-client` (in `check-host-cdom`) builds it again and refuses a file that is not what the sources make.
+That file is a build product kept in the tree, so the server's own build is C and make alone: `make -C client gen-oauth-client` writes it from `client/hosts/cdom/oauth_login`, and `make -C client check-oauth-client` (in `check-host-cdom`) builds it again and refuses a file that is not what the sources make on the pinned toolchain (`tools/wasm_toolchain`); every `make check` holds it to its inputs stamp (`core/src/oauth/oauth_client.inputs`) with no toolchain at all (`client/hosts/cdom/README.md`).
 `cbase.mk` embeds it as `cbase_oauth_client_html`.
 A page that offers no passkey (the passkeys setting off, a login page answered `429`, a consent page with nothing to offer) is the page without it, byte for byte, with the policy of section 4.1.
 

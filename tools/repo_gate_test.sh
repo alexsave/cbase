@@ -27,7 +27,8 @@
 # and cdom never names cbase. So the gate also fails when
 #
 #   * a tracked file of any kind (a binary too) outside docs/, the top README.md, client/hosts/cdom/,
-#     client/test/unit_host_cdom.c, example/minimal/ and core/src/oauth/oauth_client.html holds "cdom", in any case.
+#     client/test/unit_host_cdom.c, example/minimal/, core/src/oauth/oauth_client.html and its inputs stamp
+#     (core/src/oauth/oauth_client.inputs, which names the files it is built from) holds "cdom", in any case.
 #     That one file is a build product of client/hosts/cdom/oauth_login (the OAuth pages' browser client: the
 #     framework's shim and the module, which the server embeds as it is and hashes into its policy), so it holds the
 #     name by being made of it; no source file may. The client's Makefile, CI and
@@ -100,7 +101,8 @@ files() {
 # it (example/minimal/) and this file.
 named_list() {
   grep -v -e '^docs/' -e '^README\.md$' -e '^client/hosts/cdom/' -e '^client/test/unit_host_cdom\.c$' \
-          -e '^example/minimal/' -e '^core/src/oauth/oauth_client\.html$' -e "^$SELF\$" || true
+          -e '^example/minimal/' -e '^core/src/oauth/oauth_client\.html$' -e '^core/src/oauth/oauth_client\.inputs$' \
+          -e "^$SELF\$" || true
 }
 
 # named_scan <root> <file>...: prints every line that holds the framework's name, in any case, as
@@ -175,6 +177,8 @@ mkdir -p "$P/n/core/src/oauth/x" "$P/n/.github/workflows"
 printf 'var cdom=1\n' > "$P/n/core/src/oauth/oauth_client.html"                  # the one build product that is made of it
 printf 'var cdom=1\n' > "$P/n/core/src/oauth/oauth_client.htmlx"                 # not a file beside it
 printf 'var cdom=1\n' > "$P/n/core/src/oauth/x/oauth_client.html"                # nor its name, nested
+printf 'x  client/hosts/cdom/a.c\n' > "$P/n/core/src/oauth/oauth_client.inputs"   # its inputs stamp (oauth_client.sh)
+printf 'x  client/hosts/cdom/a.c\n' > "$P/n/core/src/oauth/oauth_client.inputsx"  # not a file beside it
 printf '#include "cdom.h"\n' > "$P/n/core/src/c.c"                          # the platform: never
 printf 'run: make -C client check-host-cdom\n' > "$P/n/.github/workflows/ci.yml"   # CI by its name: no
 # shellcheck disable=SC2046  # one path a word
@@ -183,9 +187,9 @@ got="$(named_scan "$P/n" $(printf '%s\n' client/src/a.c client/Makefile sub/READ
          client/test/x_unit_host_cdom.c providers/x/client/hosts/cdom/y.c providers/x/client/test/unit_host_cdom.c \
          example/minimal/Makefile example/minimal/page/p.c example/minimalx/p.c example/p.c x/example/minimal/p.c \
          core/src/c.c .github/workflows/ci.yml core/src/oauth/oauth_client.html core/src/oauth/oauth_client.htmlx \
-         core/src/oauth/x/oauth_client.html | named_list) \
+         core/src/oauth/x/oauth_client.html core/src/oauth/oauth_client.inputs core/src/oauth/oauth_client.inputsx | named_list) \
        | sed 's/: .*//' | LC_ALL=C sort | tr '\n' ' ')"
-want=".github/workflows/ci.yml:1 client/Makefile:3 client/hosts/cdomx/h.c:1 client/src/a.c:1 client/test/unit_host_cdom.c.orig:1 client/test/x_unit_host_cdom.c:1 core/src/c.c:1 core/src/oauth/oauth_client.htmlx:1 core/src/oauth/x/oauth_client.html:1 example/minimalx/p.c:1 example/p.c:1 providers/x/client/hosts/cdom/y.c:1 providers/x/client/test/unit_host_cdom.c:1 sub/README.md:1 x/example/minimal/p.c:1 "
+want=".github/workflows/ci.yml:1 client/Makefile:3 client/hosts/cdomx/h.c:1 client/src/a.c:1 client/test/unit_host_cdom.c.orig:1 client/test/x_unit_host_cdom.c:1 core/src/c.c:1 core/src/oauth/oauth_client.htmlx:1 core/src/oauth/oauth_client.inputsx:1 core/src/oauth/x/oauth_client.html:1 example/minimalx/p.c:1 example/p.c:1 providers/x/client/hosts/cdom/y.c:1 providers/x/client/test/unit_host_cdom.c:1 sub/README.md:1 x/example/minimal/p.c:1 "
 [ "$got" = "$want" ] || fail "the framework's name over planted files saw [$got], not [$want]"
 
 # ---- the repository ------------------------------------------------------------------------------

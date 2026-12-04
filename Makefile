@@ -113,6 +113,14 @@ offline-build:
 	CHECK_JOBS=$(CHECK_JOBS) bash tools/offline_build_test.sh --check
 check: repo-gate symbol-gate offline-build
 
+# THE OAUTH PAGES' CLIENT against its inputs stamp (the client's check-oauth-client-inputs, declared by the host
+# that builds it): no toolchain and nothing fetched, so every check holds core/src/oauth/oauth_client.html to
+# the sources it was generated from.
+.PHONY: oauth-client-inputs
+oauth-client-inputs:
+	@$(MAKE) --no-print-directory -C client check-oauth-client-inputs
+check: oauth-client-inputs
+
 # THE STORELESS SMOKE: the platform's smokes against a product that keeps no store
 # (example/storeless), so smoke_boot's storeless branch runs here as its stored one does above.
 .PHONY: storeless-smoke
