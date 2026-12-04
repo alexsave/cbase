@@ -584,6 +584,17 @@ test-uring: $(call UNIT_RUNS,build/test) $(call SMOKE_PROGS,build)
 
 smoke: $(call SMOKE_PROGS,build)
 	$(call RUN_ALL,SMOKE,$(call SMOKE_RUNS,build))
+# THE -O1 WARNINGS ON macOS. gcc's -Wformat-truncation and its kin see different ranges at -O1 than at -O2, and
+# macOS sizes some system buffers differently from Linux (a dirent's d_name is 1024 bytes there, 256 on glibc). CI's
+# -O1 and -O0 builds (check-asan, coverage) run on Linux only, so on a Mac `check` also compiles every library
+# object as check-asan does (-O1, the sanitizers, -Werror), without running them: an -O1 warning that only macOS's
+# sizes raise fails here, not first in a product's macOS lane (admin.c's backup path, 2026-12-04). The objects are
+# check-asan's own, so a later check-asan reuses them.
+ifeq ($(UNAME),Darwin)
+.PHONY: darwin-o1-gate
+darwin-o1-gate: $(call c_objs,build/obj/asan,$(LIB_SRC))
+check: darwin-o1-gate
+endif
 # One pool for both, so the smokes and the units share the machine's cores.
 check: compiler-gate libc-gate lib-tests $(call UNIT_RUNS,build/test) $(call SMOKE_PROGS,build) $(CB_CLIENT_CHECK)
 	$(call RUN_ALL,CHECK,$(call SMOKE_RUNS,build) $(call UNIT_RUNS,build/test))
