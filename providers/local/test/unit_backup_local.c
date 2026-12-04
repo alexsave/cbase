@@ -2,6 +2,8 @@
 // place, one daily copy per UTC day and the days kept, the off-site hook, the check-in and the status.
 // The clock is the test's own (cb_backup_opts.now_ms); the hook is a shell script the test writes; the
 // check-in goes to lib_tls's loopback TLS server.
+#include "cbase/backup.h"
+#include "cbase/provider.h"
 #include "store/backup.h"
 #include "store/backup_hook.h"
 #include "store/blob_dir.h"
@@ -226,6 +228,7 @@ static void a_directory_that_is_not_safe_is_refused(void) {
     const int rc_closed = cb_blob_dir_open(p, g_db, &b);
     T_CHECK(dup2(saved_err, 2) == 2);
     close(saved_err);
+    clearerr(stderr);   // the failed write left stderr's error flag set, and macOS's stdio then drops every later line
     T_EQ_INT(rc_closed, CB_E_NOT_FOUND);
     snprintf(p, sizeof p, "%s/afile", g_dir);
     write_file(p, "x", 0600);
@@ -592,6 +595,9 @@ static void the_hook_runs_after_each_daily_with_its_path(void) {
     cb_backup_get_status(r.b, &s);
     T_EQ_INT(s.offsite_ok, 2);
     T_EQ_INT(s.offsite_failed, 0);
+    T_CHECK(s.last_hook_ms == at(2026, 12, 2, 11, 0, 0, 0));   // the last run, and how it ended
+    T_CHECK(s.last_hook_ok);
+    T_EQ_INT(s.last_hook_exit, 0);
     rig_close(&r);
 }
 
@@ -1297,6 +1303,68 @@ static void serve_starts_with_the_defaults_and_says_so(void) {
     clear_settings();
 }
 
+// ---- the app's read (cbase/backup.h) ------------------------------------------------------
+
+// The app reads what the backup serve started last did, through the provider: the time it last finished,
+// the last failure and the off-site hook's last run, the same numbers as the backup's own status.
+static void an_app_reads_the_status_of_the_backup_serve_runs(void) {
+    fresh();
+    clear_settings();
+    cb_backup_status s;
+    memset(&s, 0x5a, sizeof s);
+    T_EQ_INT(cb_backup_read_status(&(cb_ctx){ 0 }, &s), CB_OK);   // no provider: no backup, every field 0
+    T_CHECK(!s.running);
+    T_EQ_INT(s.last_ok_ms, 0);
+    T_EQ_STR(s.last_fail_reason, "");
+    cb_provider none = cb_provider_local;   // a provider that runs no backup (the Lambda's)
+    none.backup_status = NULL;
+    memset(&s, 0x5a, sizeof s);
+    T_EQ_INT(cb_backup_read_status(&(cb_ctx){ .prov = &none }, &s), CB_OK);
+    T_CHECK(!s.running);
+    T_EQ_INT(s.last_hook_ms, 0);
+
+    setenv("CBASE_BACKUP_DIR", g_place, 1);
+    hook_script(3, "the far side is full", "");
+    setenv("CBASE_BACKUP_HOOK", g_hook, 1);
+    cb_store *st = NULL;
+    T_EQ_INT(t_open_sqlite(g_db, &st), CB_OK);
+    cb_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    snprintf(cfg.db_path, sizeof cfg.db_path, "%s", g_db);
+    spawner_up();
+    cb_ctx ctx = { .cfg = &cfg, .store = st, .spawner = g_sp };   // no loop: the test runs the backup itself
+    cb_backup_serve_start(&ctx);
+    cb_backup *b = cb_backup_serving();
+    T_CHECK(b != NULL);
+    const cb_ctx app = { .prov = &cb_provider_local };   // what a handler's ctx carries
+    T_EQ_INT(cb_backup_read_status(&app, &s), CB_OK);
+    T_CHECK(s.running);   // started, nothing done yet
+    T_EQ_INT(s.last_ok_ms, 0);
+    T_EQ_INT(s.last_hook_ms, 0);
+
+    put_item(st, "p0");
+    const int64_t t0 = cb_now_ms();
+    T_EQ_INT(cb_backup_once(b), 1);   // the first backup is the day's daily, and the hook runs after it
+    const int64_t t1 = cb_now_ms();
+    T_EQ_INT(cb_backup_read_status(&app, &s), CB_OK);
+    T_CHECK(s.running);
+    T_CHECK(s.last_ok_ms >= t0 && s.last_ok_ms <= t1);
+    T_CHECK(s.last_daily_ms >= t0 && s.last_daily_ms <= t1);
+    T_CHECK(s.last_hook_ms >= t0 && s.last_hook_ms <= t1);
+    T_CHECK(!s.last_hook_ok);
+    T_EQ_INT(s.last_hook_exit, 3);
+    T_CHECK(s.last_fail_ms >= t0 && s.last_fail_ms <= t1);
+    T_CHECK(strstr(s.last_fail_reason, "off-site hook failed") != NULL);
+    T_EQ_INT(s.ok, 1);
+    T_EQ_INT(s.offsite_failed, 1);
+    cb_backup_status own;
+    cb_backup_get_status(b, &own);
+    T_CHECK(memcmp(&s, &own, sizeof s) == 0);   // the app's read is the backup's own status, field for field
+
+    cb_store_close(st);
+    clear_settings();
+}
+
 int main(void) {
     cb_log_init(CB_LOG_INFO, 0);
     T_RUN(the_directory_blob_round_trips);
@@ -1333,6 +1401,7 @@ int main(void) {
     T_RUN(the_settings_are_refused_when_they_do_not_hold);
     T_RUN(the_interval_and_the_key_are_refused_when_they_do_not_hold);
     T_RUN(a_start_restores_from_the_directory_and_stops_when_it_cannot);
+    T_RUN(an_app_reads_the_status_of_the_backup_serve_runs);
     spawner_down();
     char cmd[300];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);

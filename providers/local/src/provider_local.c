@@ -144,4 +144,5 @@ const cb_provider cb_provider_local = {
     .job_start_after = local_job_start_after,
     .serve_prepare = cb_backup_serve_prepare,
     .serve_start = cb_backup_serve_start,
+    .backup_status = cb_backup_serving_status,
 };

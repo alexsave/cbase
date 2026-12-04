@@ -93,7 +93,7 @@ A check-in that does not get through is logged and never fails a backup.
 The log names the host and never the URL.
 
 The status: every backup writes one INFO line, `backup status: last ok <time>, last daily <time>, ok=N failed=N dailies=N off-site ok=N off-site failed=N; last failure <time>: <reason>` (UTC, `never` before the first).
-The status is `cb_backup_get_status` (`backup.h`) and that INFO line per backup; the admin console's view of it comes later.
+The status is `cb_backup_get_status` (`backup.h`, and `cb_backup_read_status` in `cbase/backup.h` for an app) and that INFO line per backup; the admin console's view of it comes later.
 
 ### An off-site hook for S3
 

@@ -503,6 +503,7 @@ The check-in that told a failure hears from the next successful backup, even whe
 The hook runs on the backup job thread through the child supervisor (`core/src/spawn.h`: an argv, its own process group, SIGTERM then SIGKILL on timeout, every other descriptor closed) with serve's environment minus every name that starts with `CBASE_` and every name that ends with `_SECRET`, `_KEY`, `_TOKEN` or `_PASSWORD`.
 Its exit status and the last lines of its stderr are logged; a failing hook is a failed off-site step, not a failed backup.
 The status is `cb_backup_get_status`: the times of the last good backup, the last daily and the last failure with its reason, and the counts; each backup also logs it as one INFO line.
+An app reads the same status with `cb_backup_read_status(ctx, &st)` (`cbase/backup.h`), which also carries the off-site hook's last run (its time, whether it exited 0, its exit status); it goes through the provider's `backup_status`, so under a provider that runs no backup, or serve with no backup place, it reads `running` false and zeros.
 The platform's metrics rows (`core/src/metrics.h`) stay four: they are read from `ctx->stats`, which the local provider's backup does not feed, so the backup's status is the log line and the getter until the console shows it.
 
 ## Appendix: how cbase came to be

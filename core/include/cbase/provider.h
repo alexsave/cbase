@@ -14,6 +14,7 @@
 #ifndef CB_PROVIDER_H
 #define CB_PROVIDER_H
 
+#include "cbase/backup.h"
 #include "ctx.h"
 #include "util/str.h"
 
@@ -53,6 +54,10 @@ struct cb_provider {
     // own timers on ctx->loop; ctx->store is NULL for a storeless app).
     int  (*serve_prepare)(const cb_config *cfg);
     void (*serve_start)(cb_ctx *ctx);
+    // Optional: what the backup this process runs last did (cbase/backup.h), into *out, which the caller
+    // has zeroed; it sets out->running when a backup runs. Read-only, from any thread. NULL: the provider
+    // runs none (the app's cb_backup_read_status reads running false).
+    void (*backup_status)(cb_backup_status *out);
     // The request header the edge vouches for the viewer's address in
     // (rate_limits.h cb_viewer_key), or NULL: the socket's peer is the viewer.
     const char *viewer_header;
