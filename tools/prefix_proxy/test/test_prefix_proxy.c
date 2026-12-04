@@ -74,7 +74,7 @@ static int req(int port, const char *method, const char *target, const char *bod
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
     if (fd < 0 || connect(fd, (struct sockaddr *)&a, sizeof a)) { if (fd >= 0) close(fd); return -1; }
-    char msg[2048];
+    char msg[8192];
     int m = snprintf(msg, sizeof msg, "%s %s HTTP/1.1\r\nHost: example.test\r\nX-Forwarded-For: 6.6.6.6\r\nContent-Length: %zu\r\n\r\n%s",
                      method, target, body ? strlen(body) : 0, body ? body : "");
     send(fd, msg, (size_t)m, MSG_NOSIGNAL);
@@ -180,6 +180,45 @@ static void test_late_upstream(void) {
     pp_stop(p);
 }
 
+/* A target too long for the proxy is refused whole with 414; one just under the limit still goes upstream. */
+static void test_long_target(void) {
+    pp *p = pp_start("/p", g_uport);
+    CHECK(p != NULL, "start for long targets");
+    if (!p) return;
+    char t[2100], out[8192];
+    memcpy(t, "/p/", 3);
+    memset(t + 3, 'a', 2047 - 3);   /* 2047 bytes: the longest that fits */
+    t[2047] = 0;
+    int st = req(pp_port(p), "GET", t, NULL, out, sizeof out);
+    CHECK(st == 200 && strstr(out, "GET /aaa"), "a 2047-byte target goes upstream (status %d)", st);
+    memset(t + 3, 'a', 2048 - 3);   /* 2048 bytes: one too many */
+    t[2048] = 0;
+    st = req(pp_port(p), "GET", t, NULL, out, sizeof out);
+    CHECK(st == 414, "a 2048-byte target is refused with 414 (got %d)", st);
+    CHECK(!strstr(out, "HTTP/1.1 200"), "a 2048-byte target never reaches the upstream");
+    CHECK(pp_count(p, PP_REFUSED) == 1, "the long target is counted refused (%d)", pp_count(p, PP_REFUSED));
+    pp_stop(p);
+}
+
+/* An upstream that is not listening: the client hears 502, not a silent close. */
+static void test_upstream_down(void) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t l = sizeof a;
+    int dead = 0;
+    if (fd >= 0 && !bind(fd, (struct sockaddr *)&a, sizeof a) && !getsockname(fd, (struct sockaddr *)&a, &l)) dead = ntohs(a.sin_port);
+    if (fd >= 0) close(fd);   /* bound, never listened, closed: nothing answers on it */
+    CHECK(dead > 0, "a free port");
+    pp *p = pp_start("/p", dead);
+    CHECK(p != NULL, "start with a dead upstream");
+    if (!p) return;
+    char out[8192];
+    int st = req(pp_port(p), "GET", "/p/x", NULL, out, sizeof out);
+    CHECK(st == 502, "a dead upstream is answered 502 (got %d)", st);
+    CHECK(pp_count(p, PP_STRIPPED) == 1, "the request was still routed (%d)", pp_count(p, PP_STRIPPED));
+    pp_stop(p);
+}
+
 /* ---- the program ---- */
 static void test_program(const char *bin) {
     char pf[] = "/tmp/prefix_proxy_test_XXXXXX";
@@ -256,6 +295,8 @@ int main(int argc, char **argv) {
     test_rule();
     test_empty_prefix();
     test_late_upstream();
+    test_long_target();
+    test_upstream_down();
     test_program(argv[1]);
     atomic_store(&g_ustop, 1);
     pthread_join(g_uth, NULL);
