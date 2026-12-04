@@ -22,6 +22,8 @@ typedef struct {
     int64_t last_hook_ms;         // the off-site hook's last run (CBASE_BACKUP_HOOK), 0 when it has not run
     bool    last_hook_ok;         // that run exited 0
     int     last_hook_exit;       // its exit status, -1 when it timed out or did not start
+    // The times of the last daily and the hook's last run survive a restart (the local provider keeps them beside
+    // the database); the counts below are this process's own, since it started.
     long    ok, failed;           // backups that finished, and that failed
     long    dailies;              // daily copies kept
     long    offsite_ok, offsite_failed;   // the hook's runs that exited 0, and that did not

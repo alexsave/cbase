@@ -39,11 +39,14 @@ void cb_backup_counts(const cb_backup *b, long *ok, long *failed);
 //              (the blob's del; a place without one keeps them, said once in the log).
 //              Only a day after the last daily gets one (a clock stepped back writes none), the sweep is
 //              skipped when the day is more than two days past the last daily (a clock that jumped), and the
-//              last daily's day is read at the first backup from "<db>.backup-daily" and, for a directory
-//              place, from today's file, so a restart keeps no second daily.
+//              last daily, the hook's last run and the day the hook still owes are read here, at configure,
+//              from "<db>.backup-daily" (backup.c says its lines) and, for a directory place, from today's
+//              file, so a restart keeps no second daily and its status is the history's from the start.
 //   dir        the directory place's root (the hook is handed the copy's path under it), NULL for a bucket
 //              (the hook is handed the key).
-//   hook       an executable run after each daily copy (backup_hook.h), timeout hook_timeout_s.
+//   hook       an executable run after each daily copy (backup_hook.h), timeout hook_timeout_s. The day is
+//              owed in the marker before the run; a run that failed, or that a crash cut short, is tried
+//              again on later ticks (5 minutes, doubled, at most 2 hours, six runs in all), then given up.
 //   ping_url   an https URL: POSTed after a daily copy (and its hook) succeeded, "<url>/fail" after a failure.
 //   now_ms     the clock (NULL: the platform's); a test sets its own.
 typedef struct {
