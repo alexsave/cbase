@@ -18,6 +18,8 @@
 #include "util/err.h"
 #include "util/log.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <stdatomic.h>
 #include <pthread.h>
@@ -25,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -96,6 +99,36 @@ static const cb_route_list *const SLOW_LISTS[] = { &SLOW_LIST };
 static const cb_app SLOW_APP = { .name = "knobs-slow", .routes = SLOW_LISTS, .n_route_lists = 1, .storeless = true,
                                  .serve_close = slow_close };
 
+// THE FD LIMIT. The child runs with KNOBS_NOFILE as its soft and hard fd limit (set in main before
+// serve starts), so serve's cap is clamped to it. GET /t/hog opens fds until the process has none
+// left (the server's own reserve fd is held, so it is not among them), GET /t/free gives them back,
+// GET /t/ping answers 200.
+#define HOG_MAX 4096
+static int g_hog[HOG_MAX];
+static int g_hogged;
+
+static void h_hog(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
+    int fd;
+    while (g_hogged < HOG_MAX && (fd = open("/dev/null", O_RDONLY)) >= 0) g_hog[g_hogged++] = fd;
+    cb_res_text(res, 200, "hogged");
+}
+
+static void h_free(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
+    while (g_hogged > 0) close(g_hog[--g_hogged]);
+    cb_res_text(res, 200, "freed");
+}
+
+static void h_ping(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) { cb_res_text(res, 200, "pong"); }
+
+static const cb_route FD_ROUTES[] = {
+    { .method = "GET", .pattern = "/t/hog", .flags = CB_ROUTE_POOL, .fn = h_hog },
+    { .method = "GET", .pattern = "/t/free", .flags = CB_ROUTE_POOL, .fn = h_free },
+    { .method = "GET", .pattern = "/t/ping", .flags = CB_ROUTE_POOL, .fn = h_ping },
+};
+static const cb_route_list FD_LIST = { FD_ROUTES, 3 };
+static const cb_route_list *const FD_LISTS[] = { &FD_LIST };
+static const cb_app FD_APP = { .name = "knobs-fd", .routes = FD_LISTS, .n_route_lists = 1, .storeless = true };
+
 // ---- the tests ----------------------------------------------------------------------------------
 
 static const char *g_self;
@@ -103,9 +136,10 @@ static const char *g_self;
 #define DEV_ENV "CBASE_DEV=1", "CBASE_LISTEN=127.0.0.1:0", "CBASE_STORE="
 
 // Starts this binary in `mode`; its port from the log's listening line. 0, or -1.
-static int serve(tp_child *c, const char *mode, char **env, int *port) {
+static int serve_after(tp_child *c, const char *mode, char **env, int *port, const char *first, char *first_line, size_t cap) {
     char *argv[] = { (char *)g_self, (char *)mode, NULL };
     if (tp_start(c, argv, env) != 0) return -1;
+    if (first && tp_wait_line(c, first, 20000, first_line, cap) != 0) return -1;
     char line[512] = "";
     if (tp_wait_line(c, "listening on", 20000, line, sizeof line) != 0) return -1;
     const char *colon = strrchr(line, ':');
@@ -114,6 +148,8 @@ static int serve(tp_child *c, const char *mode, char **env, int *port) {
     *port = (int)p;
     return 0;
 }
+
+static int serve(tp_child *c, const char *mode, char **env, int *port) { return serve_after(c, mode, env, port, NULL, NULL, 0); }
 
 typedef struct {
     int       port;
@@ -235,20 +271,100 @@ static void sigint_drains_then_closes(void) {
     T_EQ_INT(tp_stop(&c, 0, 30000), 0);
 }
 
+// 1 when the peer closed fd within timeout_ms (EOF or a reset), 0 when it is still open.
+static int closed_within(int fd, int timeout_ms) {
+    struct pollfd p = { .fd = fd, .events = POLLIN };
+    if (poll(&p, 1, timeout_ms) != 1) return 0;
+    char b[16];
+    ssize_t r = read(fd, b, sizeof b);
+    return r == 0 || (r < 0 && errno == ECONNRESET);
+}
+
+// The fd limit is 200: serve's cap is 200 less 64 (one INFO line says so, where it used to warn
+// the process would run out of fds), and the 137th connection is turned away by the cap.
+static void the_cap_is_the_fd_limit(void) {
+    char *env[] = { DEV_ENV, "KNOBS_NOFILE=200", NULL };
+    tp_child c;
+    int port = 0;
+    char line[512] = "";
+    T_EQ_INT(serve_after(&c, "serve-fd", env, &port, "fd limit", line, sizeof line), 0);
+    T_CHECK(strstr(line, " INFO "));
+    T_CHECK(strstr(line, "connection cap 136 (CBASE_MAX_CONNS 16384 is above the fd limit 200 less 64)"));
+    int fds[136];
+    for (int i = 0; i < 136; i++) {
+        fds[i] = tc_connect(port);
+        T_CHECK(fds[i] >= 0);
+    }
+    tc_response r;
+    T_EQ_INT(tc_request(fds[135], "GET", "/t/ping", NULL, NULL, 0, 10000, &r), 0);   // every earlier one is accepted by now
+    T_EQ_INT(r.status, 200);
+    tc_response_free(&r);
+    int over = tc_connect(port);
+    T_CHECK(over >= 0);
+    T_CHECK(closed_within(over, 5000));
+    T_EQ_INT(tp_wait_line(&c, "connection cap 136 reached", 20000, line, sizeof line), 0);
+    close(over);
+    for (int i = 0; i < 136; i++) if (fds[i] >= 0) close(fds[i]);
+    T_EQ_INT(tp_stop(&c, SIGTERM, 30000), 0);
+}
+
+// The process is out of fds with connections pending: each is accepted and closed (its client sees
+// the close at once, not a hang), the server answers again once fds are free, and the log says so
+// once, not once per connection.
+static void out_of_fds_sheds_and_stays_up(void) {
+    char *env[] = { DEV_ENV, "KNOBS_NOFILE=200", NULL };
+    tp_child c;
+    int port = 0;
+    T_EQ_INT(serve(&c, "serve-fd", env, &port), 0);
+    int a = tc_connect(port);
+    T_CHECK(a >= 0);
+    tc_response r;
+    T_EQ_INT(tc_request(a, "GET", "/t/hog", NULL, NULL, 0, 20000, &r), 0);
+    T_EQ_STR(cb_buf_cstr(&r.body), "hogged");
+    tc_response_free(&r);
+    int w[5];
+    for (int i = 0; i < 5; i++) {
+        w[i] = tc_connect(port);
+        T_CHECK(w[i] >= 0);
+    }
+    for (int i = 0; i < 5; i++) T_CHECK(closed_within(w[i], 5000));
+    for (int i = 0; i < 5; i++) close(w[i]);
+    char line[512] = "";
+    T_EQ_INT(tp_wait_line(&c, "out of fds", 20000, line, sizeof line), 0);
+    T_EQ_INT(tc_request(a, "GET", "/t/free", NULL, NULL, 0, 20000, &r), 0);
+    T_EQ_STR(cb_buf_cstr(&r.body), "freed");
+    tc_response_free(&r);
+    close(a);
+    T_EQ_INT(tc_http(port, "GET", "/t/ping", NULL, NULL, 0, &r), 0);
+    T_EQ_INT(r.status, 200);
+    tc_response_free(&r);
+    kill(c.pid, SIGTERM);
+    T_EQ_INT(tp_wait_line(&c, "out of fds", 20000, line, sizeof line), -1);   // to the end of its stderr: just the one
+    T_EQ_INT(tp_stop(&c, 0, 30000), 0);
+}
+
 int main(int argc, char **argv) {
     g_self = argv[0];
     if (argc == 2 && strncmp(argv[1], "serve-", 6) == 0) {
         const cb_app *app = strcmp(argv[1], "serve-pool") == 0    ? &POOL_APP
                             : strcmp(argv[1], "serve-quiet") == 0 ? &QUIET_APP
                             : strcmp(argv[1], "serve-slow") == 0  ? &SLOW_APP
+                            : strcmp(argv[1], "serve-fd") == 0    ? &FD_APP
                                                                   : NULL;
         if (!app) return 2;
+        const char *nofile = getenv("KNOBS_NOFILE");
+        if (nofile) {
+            struct rlimit rl = { .rlim_cur = (rlim_t)atoi(nofile), .rlim_max = (rlim_t)atoi(nofile) };
+            if (setrlimit(RLIMIT_NOFILE, &rl) != 0) return 2;
+        }
         char *sargv[] = { argv[0], "serve", NULL };
         return cb_process_main(&cb_provider_local, app, 2, sargv);
     }
     T_RUN(the_apps_pool_is_the_pool);
     T_RUN(the_startup_line_at_every_level);
     T_RUN(sigint_drains_then_closes);
+    T_RUN(the_cap_is_the_fd_limit);
+    T_RUN(out_of_fds_sheds_and_stays_up);
     return T_DONE();
 }
 
