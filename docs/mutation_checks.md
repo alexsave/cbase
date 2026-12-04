@@ -2697,3 +2697,27 @@ The CBOR reader's test is lib/cbor/cbor_test.c (its test name "cbor: refusals, o
 - store_sqlite.c: the challenge sweep removes nothing -> `challenges_are_taken_once_and_expire` scalar("SELECT count(*) FROM passkey_challenges") == 2.
 - store_sqlite.c: a taken challenge not removed -> `challenges_are_taken_once_and_expire` passkey_challenge_take(...) == CB_E_NOT_FOUND (the second take).
 - store_sqlite.c: a challenge past its time answered -> `challenges_are_taken_once_and_expire` passkey_challenge_take(c.challenge_hash, 5000, &out) == CB_E_NOT_FOUND.
+
+Review fixes (U10 review, same method): each mutant applied alone, the covering test rebuilt, the named assertion seen red, the source restored and the test seen green.
+The conformance cases are core/test/conformance/auth.c `ca_passkey_run`, run by providers/local/test/unit_conf_auth_local.c (SQLite) and core/test/unit_conf_passkey_fake.c (the tests' in-RAM store).
+
+- core/src/oauth/oauth_authorize.c: GET /authorize takes no bucket when passkeys are on -> `the_login_page_get_is_limited_and_writes_no_row` ok == 19 and limited == 21.
+- core/src/oauth/oauth_authorize.c: a 429 login page offers a ceremony again (the `status != 429` test dropped) -> `the_login_page_get_is_limited_and_writes_no_row` auth_fakestore_challenges(g_ctx.store) == n (a 429 page wrote a row).
+- core/test/lib_soft_authn.c: the P-256 key made by OpenSSL's RNG (EVP_PKEY_Q_keygen) instead of the seed's stream -> `soft_authenticator_is_a_function_of_its_seed` memcmp(ka, kb, na) == 0.
+- core/test/lib_soft_authn.c: the Ed25519 key made by OpenSSL's RNG instead of the seed's stream -> `soft_authenticator_is_a_function_of_its_seed` memcmp(ka, kb, na) == 0 and n1 == n2 && memcmp(s1, s2, n1) == 0 (the signature differs too).
+- core/test/lib_soft_authn.c: ES256 signatures with RFC 6979 nonces need OpenSSL 3.2 (`nonce-type`); this container's and CI's OpenSSL is 3.0.13, so the ES256 signature comparison is skipped there (`sa_deterministic_ecdsa`) and not mutation checked; the EdDSA signature comparison is.
+- core/test/lib_auth_fakestore.c: user_delete keeps the account's passkeys -> `passkey_user_delete_removes_them` passkey_get(pa.cred_id, ...) == CB_E_NOT_FOUND, passkey_count == 0 and the credential id free again (core/test/unit_conf_passkey_fake.c).
+- core/test/lib_auth_fakestore.c: passkey_use without its compare -> `passkey_counter_is_compare_and_set` passkey_use(..., 3, 9, ...) == CB_E_CONFLICT.
+- core/test/lib_auth_fakestore.c: a taken challenge kept (only an expired one removed) -> `passkey_challenge_is_taken_once` the second passkey_challenge_take == CB_E_NOT_FOUND.
+- core/test/lib_auth_fakestore.c: a challenge put twice accepted -> `passkey_challenge_is_taken_once` passkey_challenge_put(&c) == CB_E_CONFLICT.
+- providers/local/src/store/store_sqlite.c: passkey_use's compare dropped -> `passkey_counter_is_compare_and_set` passkey_use(..., 3, 9, ...) == CB_E_CONFLICT (providers/local/test/unit_conf_auth_local.c).
+- providers/local/src/store/store_sqlite.c: user_delete's passkey delete matches no row -> `passkey_user_delete_removes_them` passkey_get(pa.cred_id, ...) == CB_E_NOT_FOUND.
+- providers/local/src/store/store_sqlite.c: the challenge sweep removes nothing -> `passkey_challenge_is_taken_once` passkey_challenge_take(s1.challenge_hash, ...) == CB_E_NOT_FOUND (a row past its time, swept by the next put).
+- core/src/routes.c: the "no oauth_server" warning dropped -> `boot_warns_where_passkeys_cannot_work` logged(seq, "declares no oauth_server").
+- core/src/routes.c: the IP address warning dropped -> `boot_warns_where_passkeys_cannot_work` logged(seq, "CBASE_OAUTH_PASSKEYS=1") == (IPS[i].warn != NULL).
+- core/src/routes.c: the warning not conditioned on CBASE_OAUTH_PASSKEYS -> `boot_warns_where_passkeys_cannot_work` !logged(seq, "CBASE_OAUTH_PASSKEYS=1") (passkeys off).
+- core/src/oauth/oauth.c: cb_oauth_rp_id_is_address does not know an IPv6 literal -> `boot_warns_where_passkeys_cannot_work` logged(seq, "CBASE_OAUTH_PASSKEYS=1") == (IPS[i].warn != NULL) (the [::1] issuer).
+- core/src/oauth/oauth.c: every RP ID with a dot counted as an address -> `boot_warns_where_passkeys_cannot_work` logged(seq, "CBASE_OAUTH_PASSKEYS=1") == (IPS[i].warn != NULL) (api.example and the name that starts like an address).
+- core/src/auth/webauthn.c: an assertion's AT flag not refused (the new check removed, the red seen before the code was written) -> `assertion_refusals` check(&x, &n) == CB_WA_E_AUTH_DATA.
+- core/src/oauth/oauth.c: the issuer's path kept in the origin (cb_oauth_passkey_rp) -> `whole_trip_under_a_path_prefix` add_passkey(&fl, &c, &ok) == 200 (the client data's origin no longer matches the host's).
+- core/src/auth/webauthn.c: cb_wa_signature_ok answers true for any signature -> fz_webauthn mode 4 aborts on `der_r(e, sn, &r, &rn) ...`/`rn == grn && memcmp(r, gr, rn) == 0` (core/fuzz/fz_webauthn.c) on core/fuzz/corpus/webauthn/seed-signature-der, replayed under ASan (build/asan/fuzz/webauthn).
