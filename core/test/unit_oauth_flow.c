@@ -1381,7 +1381,7 @@ static void form_action_names_the_redirect_uri(void) {
     for (size_t i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
         cb_buf b;
         cb_buf_init(&b);
-        T_EQ_INT(cb_page_csp_for(&b, CASES[i].uri), CASES[i].ok);
+        T_EQ_INT(cb_page_csp_for(&b, CASES[i].uri, false), CASES[i].ok);
         char want[512];
         snprintf(want, sizeof want, "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'%s; frame-ancestors 'none'; base-uri 'none'",
                  CASES[i].source);

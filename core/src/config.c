@@ -212,6 +212,8 @@ static int proxies_and_oauth_from_env(cb_config *c, char *err, size_t cap) {
     c->oauth_code_ttl_s = (int)v;
     if (!num("CBASE_OAUTH_REGISTER_BURST", 20, 1, 10000, &v, err, cap)) return CB_E_INVALID;
     c->oauth_register_burst = (int)v;
+    if (!num("CBASE_OAUTH_PASSKEYS", 0, 0, 1, &v, err, cap)) return CB_E_INVALID;
+    c->oauth_passkeys = v == 1;
     return CB_OK;
 }
 
@@ -408,6 +410,7 @@ void cb_config_each(const cb_config *c, cb_config_fn fn, void *ud) {
     fn("CBASE_OAUTH_CODE_TTL_S", b, false, ud);
     snprintf(b, sizeof b, "%d", c->oauth_register_burst);
     fn("CBASE_OAUTH_REGISTER_BURST", b, false, ud);
+    fn("CBASE_OAUTH_PASSKEYS", c->oauth_passkeys ? "1" : "0", false, ud);
     for (int i = 0; i < CB_CONFIG_LIMITS; i++) {
         if (c->limit_burst[i]) snprintf(b, sizeof b, "%d", c->limit_burst[i]);
         else snprintf(b, sizeof b, "(default)");

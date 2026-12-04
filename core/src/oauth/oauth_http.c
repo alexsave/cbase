@@ -170,17 +170,42 @@ static void h_register(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
 // and the authorization server's at WELL_KNOWN_AS and, when the issuer has a path, WELL_KNOWN_AS + issuer path (RFC 8414
 // section 3.1). A proxy that strips the issuer's path prefix forwards the two inserted forms unchanged. Two forms that
 // are the same string (an issuer with no path) are one route.
+// ---- GET /oauth/passkey.js (CBASE_OAUTH_PASSKEYS=1 only) -------------------------------------
+
+extern const char cbase_passkey_js[];   // build/gen/passkey_js.c, from core/src/oauth/passkey.js
+extern const unsigned long cbase_passkey_js_len;
+
+static void h_passkey_js(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
+    (void)ctx;
+    (void)req;
+    cb_res_send(res, 200, "text/javascript; charset=utf-8", cbase_passkey_js, cbase_passkey_js_len);
+    cb_res_header(res, "Cache-Control", "no-store");
+    cb_res_header(res, "X-Content-Type-Options", "nosniff");
+}
+
+// Does the store keep passkeys (store.h, the six passkey entries)? Judged by its entries, never by its name.
+static bool store_keeps_passkeys(const cb_store *s) {
+    const cb_store_ops *o = s ? s->ops : NULL;
+    return o && o->passkey_challenge_put && o->passkey_challenge_take && o->passkey_put && o->passkey_get && o->passkey_use &&
+           o->passkey_count;
+}
+
 static char g_prm_path[sizeof CB_OAUTH_WELL_KNOWN_PRM + 132];
 static char g_prm_inserted[sizeof CB_OAUTH_WELL_KNOWN_PRM + 600 + 132];
 static char g_as_inserted[sizeof CB_OAUTH_WELL_KNOWN_AS + 600];
 
 int cb_oauth_routes(cb_ctx *ctx) {
+    if (ctx->cfg->oauth_passkeys && !store_keeps_passkeys(ctx->store)) {
+        CB_ERROR("oauth", "CBASE_OAUTH_PASSKEYS=1, but the store (%s) keeps no passkeys: set CBASE_OAUTH_PASSKEYS=0, or use a store "
+                          "that keeps them", ctx->store && ctx->store->ops ? ctx->store->ops->name : "none");
+        return CB_E_STATE;
+    }
     char ipath[600];
     if (!cb_oauth_issuer_path(ctx, ipath, sizeof ipath)) ipath[0] = 0;   // no usable issuer: the handlers answer 503
     snprintf(g_prm_path, sizeof g_prm_path, "%s%s", CB_OAUTH_WELL_KNOWN_PRM, ctx->cfg->oauth_resource_path);
     snprintf(g_prm_inserted, sizeof g_prm_inserted, "%s%s%s", CB_OAUTH_WELL_KNOWN_PRM, ipath, ctx->cfg->oauth_resource_path);
     snprintf(g_as_inserted, sizeof g_as_inserted, "%s%s", CB_OAUTH_WELL_KNOWN_AS, ipath);
-    cb_route routes[10];
+    cb_route routes[11];
     int n = 0;
     routes[n++] = (cb_route){ "GET", CB_OAUTH_WELL_KNOWN_PRM, CB_ROUTE_INLINE, h_resource_metadata, 0, 0 };
     routes[n++] = (cb_route){ "GET", g_prm_path, CB_ROUTE_INLINE, h_resource_metadata, 0, 0 };
@@ -194,6 +219,8 @@ int cb_oauth_routes(cb_ctx *ctx) {
     routes[n++] = (cb_route){ "POST", "/authorize", CB_ROUTE_POOL, cb_oauth_h_authorize_post, 0, CB_OAUTH_AUTHORIZE_BODY_MAX };
     routes[n++] = (cb_route){ "POST", "/token", CB_ROUTE_POOL, cb_oauth_h_token, 0, CB_OAUTH_TOKEN_BODY_MAX };
     routes[n++] = (cb_route){ "POST", "/revoke", CB_ROUTE_POOL, cb_oauth_h_revoke, 0, CB_OAUTH_TOKEN_BODY_MAX };
+    // The login page's script, and no route for it at all when passkeys are off (a 404 like any unknown path).
+    if (ctx->cfg->oauth_passkeys) routes[n++] = (cb_route){ "GET", "/oauth/passkey.js", CB_ROUTE_INLINE, h_passkey_js, 0, 0 };
     return cb_router_add_all(ctx->router, routes, n);
 }
 
