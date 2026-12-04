@@ -33,3 +33,13 @@ Each mutant was applied alone to oauth_client.sh and restored from a copy:
 - the invocation line left out of the stamp -> "the invocation in host.mk changed: exit 0, not 1".
 - cdom's makefiles not skipped -> "the build's makefiles: exit 1, not 0".
 - the makefiles check never failing -> "a makefile that is not an input: exit 0, not 1" (tools/wasm_cc.mk).
+
+The environment: cdom.mk's defaults are `?=` (CDOM_OPT -Oz and eleven more), so a CDOM_OPT in the environment, or on the command line of the make above (MAKEFLAGS), reached the build without changing the stamp.
+host.mk now runs the build under `env -i` with PATH, HOME and TMPDIR alone, so only the variables on its `OAUTH_LOGIN_MAKE` line reach it, and that line is stamped.
+`check-oauth-client-env` (in check-host-cdom) runs the build's `make -pn` with CDOM_OPT=-O2 in the environment and on the parent's command line, and wants cdom.mk's own value back.
+Each mutant was applied alone to host.mk and restored from a copy:
+
+- the clean environment removed -> "the build read CDOM_OPT '-O2' from outside, not cdom.mk's own '-Oz'".
+- `env -u CDOM_OPT` in its place, MAKEFLAGS kept -> the same line (the command-line override alone reaches the build).
+
+Built in the clean environment on 23.1.5, login.html is the committed file byte for byte (35018 B).
