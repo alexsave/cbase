@@ -1,5 +1,6 @@
 /* prefix_proxy: what Caddy's handle_path of a prefix does in front of an app, for a test (README.md).
- * Loopback only. One request per connection, one at a time, on a thread of its own. */
+ * Loopback only. One request per connection, one at a time, on a thread of its own. A target of 2048 bytes or more
+ * is answered 414 (refused); an upstream that is down or closes without answering, 502. */
 #ifndef PREFIX_PROXY_H
 #define PREFIX_PROXY_H
 

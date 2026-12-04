@@ -135,7 +135,25 @@ static void serve(pp *p, int cfd) {
     pbuf in = { 0 };
     size_t hl = 0, bl = 0;
     char method[16], target[PP_TARGET_MAX], up[PP_TARGET_MAX + 8];
-    if (read_message(cfd, &in, &hl, &bl) && sscanf(in.p, "%15s %2047s", method, target) == 2) {
+    /* The request line: METHOD SP TARGET SP; a target that does not fit is refused whole (414), never cut short. */
+    size_t ml = 0, tl = 0;
+    int line_ok = read_message(cfd, &in, &hl, &bl);
+    if (line_ok) {
+        ml = strcspn(in.p, " \r\n");
+        tl = in.p[ml] == ' ' ? strcspn(in.p + ml + 1, " \r\n") : 0;
+        line_ok = ml > 0 && ml < sizeof method && tl > 0;
+    }
+    if (line_ok && tl >= sizeof target) {
+        snprintf(target, sizeof target, "%s", in.p + ml + 1);   /* the log keeps the start */
+        target[strcspn(target, " \r\n")] = 0;
+        record(p, PP_REFUSED, target);
+        static const char TL[] = "HTTP/1.1 414 URI Too Long\r\nContent-Length: 17\r\nConnection: close\r\n\r\ntarget too long.\n";
+        send_all(cfd, TL, sizeof TL - 1);
+    } else if (line_ok) {
+        memcpy(method, in.p, ml);
+        method[ml] = 0;
+        memcpy(target, in.p + ml + 1, tl);
+        target[tl] = 0;
         pp_kind k = pp_route(p->prefix, target, up, sizeof up);
         record(p, k, target);
         if (k == PP_REFUSED) {
@@ -158,6 +176,7 @@ static void serve(pp *p, int cfd) {
             static const char TAIL[] = "X-Forwarded-For: 198.51.100.77\r\nConnection: close\r\n\r\n";
             ok = ok && pbuf_add(&out, TAIL, sizeof TAIL - 1) && pbuf_add(&out, in.p + hl, bl);
             int ufd = ok ? connect_loopback(atomic_load(&p->upstream)) : -1;
+            size_t answered = 0;   /* bytes of the upstream's answer passed back */
             if (ufd >= 0) {
                 send_all(ufd, out.p, out.len);
                 /* The upstream answers one request and closes; the answer goes back as it came. */
@@ -168,8 +187,13 @@ static void serve(pp *p, int cfd) {
                     ssize_t r = recv(ufd, tmp, sizeof tmp, 0);
                     if (r <= 0) break;
                     send_all(cfd, tmp, (size_t)r);
+                    answered += (size_t)r;
                 }
                 close(ufd);
+            }
+            if (!answered) {   /* the upstream is down, or closed without a word: say so, as Caddy does */
+                static const char BG[] = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 21\r\nConnection: close\r\n\r\nupstream not reached\n";
+                send_all(cfd, BG, sizeof BG - 1);
             }
             free(out.p);
         }

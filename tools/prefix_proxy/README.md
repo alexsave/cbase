@@ -14,10 +14,12 @@ A request goes one of three ways:
 - The two paths that RFC 9728 and RFC 8414 build by inserting the well-known segment before the prefix go upstream unchanged:
   `/.well-known/oauth-protected-resource<prefix>/...` and `/.well-known/oauth-authorization-server<prefix>`.
 - Every other path is answered `404` by the proxy itself, so a URL of the flow that leaves the prefix fails the test.
+- A target of 2048 bytes or more is answered `414` and counted as refused; it is never cut short and sent on.
 
 An empty prefix forwards every path unchanged.
 
 Upstream gets the client's headers as sent (Host included, as Caddy does), with `X-Forwarded-For: 198.51.100.77` in place of any the client sent, and `Connection: close`.
+When the upstream cannot be reached, or closes without answering, the client gets `502 Bad Gateway` (as Caddy answers), so a test's failure says the server was not there.
 One request per connection, one at a time.
 It listens on 127.0.0.1 only and connects to 127.0.0.1 only.
 It uses no randomness and no JSON.
