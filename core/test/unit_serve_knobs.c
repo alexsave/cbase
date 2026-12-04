@@ -343,6 +343,26 @@ static void out_of_fds_sheds_and_stays_up(void) {
     T_EQ_INT(tp_stop(&c, 0, 30000), 0);
 }
 
+// A soft limit of 200 under a hard limit that allows more, and a cap that asks for 100000: serve
+// raises the soft limit as far as the platform lets it (macOS refuses anything above
+// kern.maxfilesperproc, and a hard limit of "unlimited" does not say so), so the cap follows what
+// it got and not the 200 it started with.
+static void the_raise_is_not_lost(void) {
+    char *env[] = { DEV_ENV, "KNOBS_NOFILE_SOFT=200", "CBASE_MAX_CONNS=100000", NULL };
+    tp_child c;
+    int port = 0;
+    char line[512] = "";
+#ifdef __APPLE__
+    T_EQ_INT(serve_after(&c, "serve-fd", env, &port, "fd limit", line, sizeof line), 0);
+    const char *at = strstr(line, "above the fd limit ");
+    T_CHECK(at != NULL);
+    T_CHECK(at && atoll(at + strlen("above the fd limit ")) > 200);
+#else
+    T_EQ_INT(serve(&c, "serve-fd", env, &port), 0);   // the hard limit may allow the whole cap: no line to read
+#endif
+    T_EQ_INT(tp_stop(&c, SIGTERM, 30000), 0);
+}
+
 int main(int argc, char **argv) {
     g_self = argv[0];
     if (argc == 2 && strncmp(argv[1], "serve-", 6) == 0) {
@@ -352,6 +372,13 @@ int main(int argc, char **argv) {
                             : strcmp(argv[1], "serve-fd") == 0    ? &FD_APP
                                                                   : NULL;
         if (!app) return 2;
+        const char *soft = getenv("KNOBS_NOFILE_SOFT");   // only the soft limit, the hard one as the process has it
+        if (soft) {
+            struct rlimit rl;
+            if (getrlimit(RLIMIT_NOFILE, &rl) != 0) return 2;
+            rl.rlim_cur = (rlim_t)atoi(soft);
+            if (setrlimit(RLIMIT_NOFILE, &rl) != 0) return 2;
+        }
         const char *nofile = getenv("KNOBS_NOFILE");
         if (nofile) {
             struct rlimit rl = { .rlim_cur = (rlim_t)atoi(nofile), .rlim_max = (rlim_t)atoi(nofile) };
@@ -365,6 +392,7 @@ int main(int argc, char **argv) {
     T_RUN(sigint_drains_then_closes);
     T_RUN(the_cap_is_the_fd_limit);
     T_RUN(out_of_fds_sheds_and_stays_up);
+    T_RUN(the_raise_is_not_lost);
     return T_DONE();
 }
 

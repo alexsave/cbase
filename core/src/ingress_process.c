@@ -46,6 +46,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/resource.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 #include <unistd.h>
 #ifdef __APPLE__
 #include <libproc.h>
@@ -218,20 +221,32 @@ int cb_process_main(const cb_provider *prov, const cb_app *app, int argc, char *
     {
         struct rlimit rl;
         rlim_t want = (rlim_t)o.max_conns + 64;
+        rlim_t ceiling = RLIM_INFINITY;   // what the platform gives one process, whatever the limits say
+#ifdef __APPLE__
+        // macOS takes a soft limit up to the hard one (often "unlimited") and still stops a process
+        // at kern.maxfilesperproc, so getrlimit names fds the process never gets.
+        int per_proc = 0;
+        size_t pl = sizeof per_proc;
+        if (sysctlbyname("kern.maxfilesperproc", &per_proc, &pl, NULL, 0) == 0 && per_proc > 0) ceiling = (rlim_t)per_proc;
+#endif
         if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < want) {
-            rl.rlim_cur = want < rl.rlim_max ? want : rl.rlim_max;
-            if (setrlimit(RLIMIT_NOFILE, &rl) != 0) rl.rlim_cur = 0;
+            rlim_t to = want < rl.rlim_max ? want : rl.rlim_max;
+            rl.rlim_cur = to < ceiling ? to : ceiling;
+            setrlimit(RLIMIT_NOFILE, &rl);
         }
-        if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < want) {
-            unsigned long long lim = (unsigned long long)rl.rlim_cur;
-            if (lim <= 65) {
-                CB_ERROR("serve", "the fd limit %llu leaves no room for a connection (serve needs more than 65)", lim);
-                return 1;
+        if (getrlimit(RLIMIT_NOFILE, &rl) == 0) {
+            rlim_t have = rl.rlim_cur < ceiling ? rl.rlim_cur : ceiling;
+            if (have < want) {
+                unsigned long long lim = (unsigned long long)have;
+                if (lim <= 65) {
+                    CB_ERROR("serve", "the fd limit %llu leaves no room for a connection (serve needs more than 65)", lim);
+                    return 1;
+                }
+                int requested = o.max_conns;
+                o.max_conns = (int)(lim - 64);
+                cfg.max_conns = o.max_conns;
+                CB_INFO("serve", "connection cap %d (CBASE_MAX_CONNS %d is above the fd limit %llu less 64)", o.max_conns, requested, lim);
             }
-            int requested = o.max_conns;
-            o.max_conns = (int)(lim - 64);
-            cfg.max_conns = o.max_conns;
-            CB_INFO("serve", "connection cap %d (CBASE_MAX_CONNS %d is above the fd limit %llu less 64)", o.max_conns, requested, lim);
         }
     }
     o.backlog = cfg.listen_backlog;
