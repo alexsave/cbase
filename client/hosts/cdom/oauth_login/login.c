@@ -50,9 +50,13 @@ static int attr_bytes(const char *path, uint8_t *out, uint32_t cap) {
     return k;
 }
 
+/* A text attribute of the clicked form into out, NUL-terminated (cd_get_str writes the bytes alone, so a buffer
+ * that held a longer value before would keep its tail). The length, or 0 for an empty or a too long value. */
 static uint32_t attr_text(const char *path, char *out, uint32_t cap) {
     uint32_t n = cd_get_str(CD_EVENT, cd_tmpz(path), out, cap);
-    return n < cap ? n : 0;
+    if (n >= cap) n = 0;
+    out[n] = 0;
+    return n;
 }
 
 /* Hides the passkey form for good: the browser cannot do what it was offered for. */

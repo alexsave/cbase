@@ -322,10 +322,19 @@ async function walkPasskeys(b, label, prefix) {
     if (!await b.waitFor(shown('form[data-passkey=create] button'), 8000)) return fail(`the consent page never showed "Add a passkey for next time": ${await pageText(b)}`);
     ok('the consent page offers "Add a passkey for next time"');
     await shot(b, 'consent');
+    // A ceremony the browser refuses (a relying party that is not this page's host: SecurityError) takes the passkey form
+    // away and leaves the page as it was served; the form is then put back to make the real one.
+    await b.evaluate("document.querySelector('form[data-passkey=create]').dataset.rpId = 'example.org'");
+    await b.click('form[data-passkey=create] button');
+    if (!await b.waitFor("document.querySelector('form[data-passkey=create]').hidden === true", 8000)) return fail(`a refused ceremony left the passkey form shown: ${await pageText(b)} / ${JSON.stringify((await b.send('WebAuthn.getCredentials', { authenticatorId: auth })).credentials.map((c) => c.rpId))}`);
+    if (!await b.evaluate("!!document.querySelector('button[value=allow]')")) return fail('a refused ceremony changed the page');
+    if ((await b.send('WebAuthn.getCredentials', { authenticatorId: auth })).credentials.length !== 0) return fail('a refused ceremony made a credential');
+    ok('a ceremony the browser refuses hides the passkey form and leaves the consent page as it was');
+    await b.evaluate("(() => { const f = document.querySelector('form[data-passkey=create]'); f.dataset.rpId = 'localhost'; f.hidden = false; })()");
     await b.click('form[data-passkey=create] button');
     let creds = [];
     for (let t = 0; t < 8000 && !creds.length; t += 100) { creds = (await b.send('WebAuthn.getCredentials', { authenticatorId: auth })).credentials; await sleep(100); }
-    if (creds.length !== 1 || !creds[0].isResidentCredential || creds[0].rpId !== 'localhost') return fail(`the authenticator holds ${JSON.stringify(creds.map((c) => [c.rpId, c.isResidentCredential]))}`);
+    if (creds.length !== 1 || !creds[0].isResidentCredential || creds[0].rpId !== 'localhost') return fail(`the authenticator holds ${JSON.stringify(creds.map((c) => [c.rpId, c.isResidentCredential]))}: ${await pageText(b)}`);
     if (!await b.waitFor("!document.querySelector('form[data-passkey]') && !!document.querySelector('button[value=allow]')", 8000)) return fail(`the consent page after adding a passkey: ${await pageText(b)}`);
     if (await b.evaluate('document.scripts.length') !== 0) return fail('the consent page with nothing to offer carries a script');
     ok('a passkey was created by the page, stored by the server, and the consent page is shown again without the offer');
@@ -342,6 +351,14 @@ async function walkPasskeys(b, label, prefix) {
     callback = null;
     await b.send('Page.navigate', { url: authorizeUrl(pub, client.client_id, 'state-2') });
     if (!await b.waitFor(shown('form[data-passkey=get] button'), 8000)) return fail('the second login page never showed the passkey form');
+    // A prompt the person cancels (here: user verification fails, which Chrome answers as NotAllowedError) leaves the page as it is.
+    await b.send('WebAuthn.setUserVerified', { authenticatorId: auth, isUserVerified: false });
+    await b.evaluate('window.stay = 1');
+    await b.click('form[data-passkey=get] button');
+    await sleep(1500);
+    if (!await b.evaluate(`window.stay === 1 && ${shown('form[data-passkey=get] button')} && !document.querySelector('.error')`)) return fail(`a cancelled passkey prompt changed the page: ${await pageText(b)}`);
+    await b.send('WebAuthn.setUserVerified', { authenticatorId: auth, isUserVerified: true });
+    ok('a cancelled passkey prompt leaves the login page as it is');
     // The page's own form.submit is wrapped, so the answer the client wrote is altered (its signature's first character)
     // at the moment it leaves: what an attacker with a stolen page or a broken authenticator could send.
     await b.evaluate(`(() => { const s = HTMLFormElement.prototype.submit; HTMLFormElement.prototype.submit = function () {
