@@ -95,6 +95,18 @@ gen 'Europe/Oslo Asia/Seoul Africa/Cairo America/New_York America/Sao_Paulo Etc/
 $cc -std=c11 -Wall -Wextra -Werror -I"$root/lib" -o "$t/parsed2" "$t/parsed.c" "$t/z2.c" "$root/lib/tz/tz.c"
 "$t/parsed2" > "$t/parsed.out" || fail "the generated table of ten zones, parsed rules: $(cat "$t/parsed.out")"
 
+# The table tools/tz_gen.py writes (lib/tz/tzhist.c's shape) carries the same parsed rules, each row its own.
+python3 -B - "$root/tools" "$t/h.c" <<'HISTPY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import tz_gen
+tsv = tz_gen.read_tsv(sys.argv[1] + "/../lib/tz/tzdb.tsv")
+names = ["Europe/Oslo", "Asia/Seoul", "America/New_York", "Africa/Cairo", "Asia/Tokyo", "Europe/Paris"]
+tz_gen.write_hist(sys.argv[2], "test", [(n, tsv[n], None) for n in sorted(names)])
+HISTPY
+$cc -std=c11 -Wall -Wextra -Werror -I"$root/lib" -o "$t/parsed3" "$t/parsed.c" "$t/h.c" "$root/lib/tz/tz.c"
+"$t/parsed3" > "$t/parsed.out" || fail "the table tz_gen.py writes, parsed rules: $(cat "$t/parsed.out")"
+
 # tz_gen.py's agreement check.
 python3 "$root/tools/tz_gen.py" --self-test > "$t/self" || fail "tz_gen.py --self-test: $(cat "$t/self")"
 
