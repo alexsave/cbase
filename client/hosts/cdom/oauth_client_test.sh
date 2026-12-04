@@ -33,6 +33,7 @@ case "$*" in
     *print-prog-name=wasm-ld*) echo "$(dirname "$0")/wasm-ld";;
 esac
 EOF
+# shellcheck disable=SC2016 # $FAKE_LLD is the fake's to expand, when it runs
 printf '#!/usr/bin/env bash\necho "Homebrew LLD $FAKE_LLD (compatible with GNU linkers)"\n' > "$T/bin/wasm-ld"
 chmod +x "$T/bin/clang" "$T/bin/wasm-ld"
 
