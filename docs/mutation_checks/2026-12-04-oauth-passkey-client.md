@@ -30,3 +30,6 @@ The page file (`make -C client check-oauth-client`):
 - one byte of the embedded module edited by hand in `core/src/oauth/oauth_client.html` -> red: `check-oauth-client: ... is not what hosts/cdom/oauth_login builds at this pin`.
 
 Not covered: the client's 2048-character guard (`fits` and `put`): no authenticator Chrome can simulate answers with a field that long, so no test reaches it; a mutant that drops it survives.
+
+The prefix walk runs behind cbase's own tools/prefix_proxy (replacing a proxy of the harness's own, a third copy of the rule #134 made one).
+Mutant: the harness hands the proxy the prefix with one letter added -> `oauth browser prefix` red (the issuer's pages are the proxy's 404), green again once restored.

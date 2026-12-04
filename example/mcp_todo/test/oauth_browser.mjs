@@ -4,7 +4,8 @@
 // included, on the redirect that follows the form's POST, and runs the pages' own client; the C smoke
 // (smoke_mcp_todo.c) posts the forms itself and cannot see either.
 //
-//   node test/oauth_browser.mjs build/cbase       (make oauth-browser; CHROME names the browser binary)
+//   node test/oauth_browser.mjs build/cbase PROXY   (make oauth-browser; PROXY is cbase's build/prefix_proxy;
+//                                                    CHROME names the browser binary)
 //
 // Three walks, each against a fresh server and database:
 //   password   passkeys off: sign up on the login page, press Allow (the pages carry no script);
@@ -13,8 +14,8 @@
 //              route; then a fresh authorization signed in with the passkey alone; a sign-in whose signature is altered on
 //              its way is refused; the code of the passkey sign-in is exchanged, and the MCP session lists the tools and
 //              calls one (the last legs of tools/fake_claude, which cannot read a page that carries a script);
-//   prefix     the same under an issuer with a path, http://localhost:PORT/openloops, behind a proxy of this file's that
-//              answers nothing outside the prefix.
+//   prefix     the same under an issuer with a path, http://localhost:PORT/openloops, behind cbase's prefix-stripping
+//              proxy (tools/prefix_proxy, Caddy's handle_path and the two well-known rewrites), which refuses the rest.
 // Chrome's virtual authenticator (CDP's WebAuthn domain: ctap2, internal, resident keys, user verification) is the
 // person's device. Every walk fails on a Content-Security-Policy violation, whether Chrome reports it in the log or the
 // page's own `securitypolicyviolation` event does.
@@ -23,13 +24,14 @@
 // 2 only when Chrome or Node's WebSocket is missing (the make target says skip); a Chrome that is there and
 // does not start is a failure, with its exit status and stderr.
 import { spawn } from 'node:child_process';
-import { createServer, request as httpRequest } from 'node:http';
+import { createServer } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 
 const bin = process.argv[2];
+const proxyBin = process.argv[3];
 // The browser: CHROME, else Google Chrome where macOS and Linux install it.
 const CHROME = process.env.CHROME ||
     ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable']
@@ -85,19 +87,22 @@ async function startServer(name, port, pub, extra) {
     return null;
 }
 
-// A proxy that serves the app under a path prefix and nothing else: `/openloops/x` reaches the server as `/x`,
-// every other path is a 404, as a real front would (the smoke's check 17 does the same in C).
+// cbase's prefix-stripping proxy (tools/prefix_proxy/README.md) in front of the server: `/openloops/x` reaches it as `/x`,
+// the two inserted well-known paths go as they are, every other path is the proxy's 404, and a server that is not
+// there is its 502. It writes its port to a file once it listens.
 async function startPrefixProxy(prefix, target) {
-    const px = createServer((req, res) => {
-        if (!req.url.startsWith(`${prefix}/`)) { res.writeHead(404); res.end('not here\n'); return; }
-        const up = httpRequest({ host: '127.0.0.1', port: target, method: req.method, path: req.url.slice(prefix.length),
-                                 headers: req.headers }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
-        up.on('error', () => { res.writeHead(502); res.end(); });
-        req.pipe(up);
-    });
-    await new Promise((r) => px.listen(0, '127.0.0.1', r));
-    closers.push(() => px.close());
-    return px.address().port;
+    const portFile = join(tmp, `proxy-${target}.port`);
+    const px = spawn(proxyBin, ['--upstream', String(target), '--prefix', prefix, '--port-file', portFile],
+                     { stdio: ['ignore', 'ignore', 'inherit'] });
+    kids.push(px);
+    let exit = null;
+    px.on('exit', (code, sig) => { exit = sig ? `signal ${sig}` : `status ${code}`; });
+    for (let i = 0; i < 100 && !exit; i++) {
+        if (existsSync(portFile)) return Number(readFileSync(portFile, 'utf8'));
+        await sleep(50);
+    }
+    fail(`the prefix proxy did not come up (${exit || 'still starting'})`);
+    return 0;
 }
 
 // Chrome, headless, driven over the DevTools protocol, and started the way a cold CI runner needs:
@@ -297,6 +302,7 @@ async function walkPasskeys(b, label, prefix) {
     walk = `oauth browser ${label}`;
     const port = await freePort();
     const front = prefix ? await startPrefixProxy(prefix, port) : port;
+    if (!front) return;
     const pub = `http://localhost:${front}${prefix}`;
     if (!await startServer(label, port, pub, { CBASE_OAUTH_PASSKEYS: '1' })) return;
     if (prefix && (await fetch(`http://localhost:${front}/health`)).status !== 404) return fail('the proxy answers outside its prefix');
