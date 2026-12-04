@@ -5,6 +5,6 @@ bcfc26383637cf05a61fb07d1e400a651eaa822253a3f2ad19cb8a599329b7b7  client/hosts/c
 6c2f8e0a6358f8407ffc9d01b0afd25fedf67894a063139e6121082620c92235  lib/b64/b64.c
 a848325b1e99cd230467c45e6614c182537da5168f3201a935f23403de6cfef3  lib/b64/b64.h
 cdom 2b08f41256f238c5722af4c67a4630d2c802c8a1
-invocation $(MAKE) --no-print-directory -C $(OAUTH_LOGIN) CDOM='$(abspath $(CDOM))' WASM_CC='$(WASM_CC)'
+invocation env -i PATH="$$PATH" HOME="$$HOME" TMPDIR="$${TMPDIR:-/tmp}" $(MAKE) --no-print-directory -C $(OAUTH_LOGIN) CDOM='$(abspath $(CDOM))' WASM_CC='$(WASM_CC)'
 toolchain 23.1.6
 bcfa5f7c3e1e48426b62af58a807419756183ea73918912d3fe50d5d172613b8  core/src/oauth/oauth_client.html

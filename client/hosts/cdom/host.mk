@@ -144,9 +144,12 @@ check-minimal-example: wasm-cc-check
 # policy of the pages that carry it hashes its text, so it is never edited by hand.
 OAUTH_LOGIN       := hosts/cdom/oauth_login
 OAUTH_CLIENT_HTML := ../core/src/oauth/oauth_client.html
+# The build runs in a clean environment (env -i: PATH, HOME and TMPDIR alone), so the variables on this line are
+# all that reach it from outside: a CDOM_OPT or any other of cdom.mk's ?= defaults set in the environment, and
+# the parent make's command-line variables (MAKEFLAGS), are not. This line is a line of the inputs stamp.
 # clean and page are two runs: one run under -j would build the page while clean deletes its build/.
-OAUTH_LOGIN_MAKE   = $(MAKE) --no-print-directory -C $(OAUTH_LOGIN) CDOM='$(abspath $(CDOM))' WASM_CC='$(WASM_CC)'
-.PHONY: gen-oauth-client check-oauth-client
+OAUTH_LOGIN_MAKE   = env -i PATH="$$PATH" HOME="$$HOME" TMPDIR="$${TMPDIR:-/tmp}" $(MAKE) --no-print-directory -C $(OAUTH_LOGIN) CDOM='$(abspath $(CDOM))' WASM_CC='$(WASM_CC)'
+.PHONY: gen-oauth-client check-oauth-client check-oauth-client-env oauth-client-cdom-opt
 gen-oauth-client: wasm-cc-check
 	$(OAUTH_LOGIN_MAKE) clean
 	$(OAUTH_LOGIN_MAKE) page
@@ -158,6 +161,16 @@ check-oauth-client: wasm-cc-check
 	@bash hosts/cdom/oauth_client.sh bytes .. '$(WASM_CC)' $(OAUTH_LOGIN)/build/login.html
 	@bash hosts/cdom/oauth_client.sh makefiles .. '$(abspath $(CDOM))' \
 	    $$($(OAUTH_LOGIN_MAKE) -pn page 2> /dev/null | sed -n 's/^MAKEFILE_LIST := //p')
-check-host-cdom: check-cdom-pin-doc check-cdom-adapter-mk check-cdom-readme-quotes check-cdom-readme-code test-host-cdom host-cdom-wasm check-minimal-example check-oauth-client
+# The clean environment held: CDOM_OPT=-O2 in the environment and on the command line of the make that runs
+# the build, and the build still reads cdom's own default.
+check-oauth-client-env: wasm-cc-check
+	@v="$$(CDOM_OPT=-O2 $(MAKE) --no-print-directory oauth-client-cdom-opt CDOM_OPT=-O2)"; \
+	w="$$(sed -n 's/^CDOM_OPT *?= *//p' '$(abspath $(CDOM))/cdom.mk')"; \
+	if [ -z "$$w" ] || [ "$$v" != "$$w" ]; then \
+	    echo "oauth-client: the build read CDOM_OPT '$$v' from outside, not cdom.mk's own '$$w'" >&2; exit 1; fi; \
+	echo "oauth-client: the build reads cdom.mk's own CDOM_OPT ($$v) with -O2 in the environment and on the command line"
+oauth-client-cdom-opt:
+	@$(OAUTH_LOGIN_MAKE) -pn page 2> /dev/null | sed -n 's/^CDOM_OPT *:*= *//p' | head -1
+check-host-cdom: check-cdom-pin-doc check-cdom-adapter-mk check-cdom-readme-quotes check-cdom-readme-code test-host-cdom host-cdom-wasm check-minimal-example check-oauth-client check-oauth-client-env
 endif
 HOST_CHECKS += check-host-cdom
