@@ -83,7 +83,7 @@ async function main() {
                                     code_challenge: challenge, code_challenge_method: 'S256', scope: 'mcp',
                                     resource: `${pub}/mcp`, state: 'browser-state' });
 
-    // Chrome, headless, driven over the DevTools protocol, launched the way cdom's tools/cdp.mjs launches it:
+    // Chrome, headless, driven over the DevTools protocol, and started the way a cold CI runner needs:
     // port 0, so the OS picks a free one and Chrome writes it to DevToolsActivePort in its own profile; one
     // deadline for the whole start (a cold CI runner's first Chrome can take well over 10 s; OAUTH_BROWSER_START_MS
     // overrides it); Chrome's stderr kept in the profile, so a start that fails says why, with its exit status.
