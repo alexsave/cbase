@@ -454,7 +454,7 @@ static void the_apps_log_level_under_the_environment(void) {
 // cb_config_each shows. A refusal names the variable and, for the list, the entry.
 static const char *const PROXY_OAUTH_VARS[] = {
     "CBASE_TRUSTED_PROXIES", "CBASE_OAUTH_RESOURCE_PATH", "CBASE_OAUTH_REDIRECT_ALLOW", "CBASE_OAUTH_SCOPES",
-    "CBASE_OAUTH_ALLOW_SIGNUP", "CBASE_OAUTH_CODE_TTL_S", "CBASE_OAUTH_REGISTER_BURST",
+    "CBASE_OAUTH_ALLOW_SIGNUP", "CBASE_OAUTH_CODE_TTL_S", "CBASE_OAUTH_REGISTER_BURST", "CBASE_OAUTH_PASSKEYS",
 };
 static void clear_proxy_oauth(void) {
     for (size_t i = 0; i < sizeof PROXY_OAUTH_VARS / sizeof PROXY_OAUTH_VARS[0]; i++) unsetenv(PROXY_OAUTH_VARS[i]);
@@ -477,6 +477,27 @@ static void refuses_with(const char *name, const char *v, const char *words) {
         if (rc != CB_OK) fprintf(stderr, "     %s=%s refused: %s\n", name, v, err);
         T_EQ_INT(rc, CB_OK);
     }
+    clear_proxy_oauth();
+}
+
+// CBASE_OAUTH_PASSKEYS: off unless 1, and nothing but 0 or 1 (docs/OAUTH.md section 4).
+static void oauth_passkeys_setting(void) {
+    cb_config c;
+    char err[300];
+    clear_env();
+    clear_proxy_oauth();
+    T_EQ_INT(cb_config_from_env(&c, err, sizeof err), CB_OK);
+    T_CHECK(!c.oauth_passkeys);
+    T_EQ_STR(shown(&c, "CBASE_OAUTH_PASSKEYS"), "0");
+    setenv("CBASE_OAUTH_PASSKEYS", "1", 1);
+    T_EQ_INT(cb_config_from_env(&c, err, sizeof err), CB_OK);
+    T_CHECK(c.oauth_passkeys);
+    T_EQ_STR(shown(&c, "CBASE_OAUTH_PASSKEYS"), "1");
+    setenv("CBASE_OAUTH_PASSKEYS", "0", 1);
+    T_EQ_INT(cb_config_from_env(&c, err, sizeof err), CB_OK);
+    T_CHECK(!c.oauth_passkeys);
+    refuses_with("CBASE_OAUTH_PASSKEYS", "2", "0..1");
+    refuses_with("CBASE_OAUTH_PASSKEYS", "on", "0..1");
     clear_proxy_oauth();
 }
 
@@ -679,6 +700,7 @@ int main(void) {
     T_RUN(the_apps_slow_pool_under_the_environment);
     T_RUN(the_apps_log_level_under_the_environment);
     T_RUN(proxy_and_oauth_settings);
+    T_RUN(oauth_passkeys_setting);
     T_RUN(oauth_server_boot_rules);
     T_RUN(issuer_url_rule);
     T_RUN(oauth_server_boot_needs_https);
