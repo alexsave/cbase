@@ -19,4 +19,5 @@ Each mutant was applied alone to oauth_client.sh, the test run, and the file res
 - the toolchain held by clang's version alone, wasm-ld's ignored -> "wasm-ld alone off the pin under CI: exit 0, not 1".
 
 The same cases by hand on the real tree: login.c edited without a regeneration, and one byte of oauth_client.html edited, each make `make oauth-client-inputs` exit 1 naming the file.
-CI's half (the tarball install, and the byte check on 23.1.6 from that tarball) is proved by this PR's own client hosts job.
+CI's half (the tarball install, and the byte check on 23.1.6 from that tarball) has not run: CI is off until one final run, which is the first to do the byte check.
+Its failure branch under CI=true is held here by the fake toolchain (the first and fifth mutants above).
