@@ -1,8 +1,6 @@
 // oauth_pages.c - the authorization endpoint's pages (oauth_pages.h).
 #include "oauth/oauth_pages.h"
 
-#include "oauth/redirect.h"
-
 #include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -215,50 +213,54 @@ static bool csp_path_byte(unsigned char c) {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || strchr("-._~!$&'()*+=:@/", c) != NULL;
 }
 
-bool cb_page_csp_for(cb_buf *out, const char *redirect_uri) {
+// Every check comes first and nothing is written until all have passed, so a refusal leaves src as it was.
+bool cb_page_csp_source(cb_buf *src, const cb_redirect *r) {
     static const char HEX[] = "0123456789ABCDEF";
-    cb_redirect r;
-    cb_buf_puts(out, CB_PAGE_CSP_HEAD);
-    if (!redirect_uri || !cb_redirect_parse(redirect_uri, &r)) {
-        cb_buf_puts(out, CB_PAGE_CSP_TAIL);
-        return false;
-    }
+    if (!r || (strcmp(r->scheme, "http") != 0 && strcmp(r->scheme, "https") != 0) || !r->host[0]) return false;
     // The host as parsed: a name or an address, IPv6 in its brackets; redirect.h refused anything else.
-    for (const char *h = r.host; *h; h++) {
+    for (const char *h = r->host; *h; h++) {
         unsigned char c = (unsigned char)*h;
-        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || strchr("-.[]:", c))) {
-            cb_buf_puts(out, CB_PAGE_CSP_TAIL);
-            return false;
-        }
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || strchr("-.[]:", c))) return false;
     }
-    cb_buf_putc(out, ' ');
-    cb_buf_puts(out, r.scheme);
-    cb_buf_puts(out, "://");
-    cb_buf_puts(out, r.host);
-    // The port: redirect.h gives 1..65535 or -1 (none); anything else is refused here, so the value is a uint16_t
+    // The port: redirect.h gives 1..65535 or -1 (none); anything else is refused, so the value fits a uint16_t
     // and the buffer holds ":65535" and its NUL, which the compiler can see.
-    if (r.port > 65535) {
-        cb_buf_puts(out, CB_PAGE_CSP_TAIL);
-        return false;
-    }
-    if (r.port > 0) {
-        const uint16_t port = (uint16_t)r.port;
+    if (r->port == 0 || r->port < -1 || r->port > 65535) return false;
+    cb_buf_puts(src, r->scheme);
+    cb_buf_puts(src, "://");
+    cb_buf_puts(src, r->host);
+    if (r->port > 0) {
+        const uint16_t port = (uint16_t)r->port;
         char p[sizeof ":65535"];
         snprintf(p, sizeof p, ":%u", (unsigned)port);
-        cb_buf_puts(out, p);
+        cb_buf_puts(src, p);
     }
-    for (const char *p = r.path; *p; p++) {
+    for (const char *p = r->path; *p; p++) {
         unsigned char c = (unsigned char)*p;
         if (csp_path_byte(c) || (c == '%' && isxdigit((unsigned char)p[1]) && isxdigit((unsigned char)p[2]))) {
-            cb_buf_putc(out, (char)c);
+            cb_buf_putc(src, (char)c);
         } else {
-            cb_buf_putc(out, '%');
-            cb_buf_putc(out, HEX[c >> 4]);
-            cb_buf_putc(out, HEX[c & 15]);
+            cb_buf_putc(src, '%');
+            cb_buf_putc(src, HEX[c >> 4]);
+            cb_buf_putc(src, HEX[c & 15]);
         }
     }
-    cb_buf_puts(out, CB_PAGE_CSP_TAIL);
     return true;
+}
+
+// One path for every refusal: the source is built apart and joins the policy only when it was built whole.
+bool cb_page_csp_for(cb_buf *out, const char *redirect_uri) {
+    cb_redirect r;
+    cb_buf src;
+    cb_buf_init(&src);
+    const bool ok = redirect_uri && cb_redirect_parse(redirect_uri, &r) && cb_page_csp_source(&src, &r) && !src.oom;
+    cb_buf_puts(out, CB_PAGE_CSP_HEAD);
+    if (ok) {
+        cb_buf_putc(out, ' ');
+        cb_buf_puts(out, cb_buf_cstr(&src));
+    }
+    cb_buf_puts(out, CB_PAGE_CSP_TAIL);
+    cb_buf_free(&src);
+    return ok;
 }
 
 static void send_with(cb_http_res *res, int status, const cb_buf *html, const char *csp) {

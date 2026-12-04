@@ -15,6 +15,7 @@
 #define CB_OAUTH_PAGES_H
 
 #include "net/http.h"
+#include "oauth/redirect.h"
 #include "util/str.h"
 
 #include <stdbool.h>
@@ -33,6 +34,10 @@
 // percent-encoded, and ';' and ',' (CSP's separators) with them. false, and CB_PAGE_CSP alone, when the
 // URI does not parse as a redirect URI (oauth/redirect.h): nothing unparsed reaches the header.
 bool cb_page_csp_for(cb_buf *out, const char *redirect_uri);
+// The CSP source for an already parsed redirect URI, appended to src: true when written, false (src untouched)
+// when r is not an http or https URI with a plain host and a port of 1..65535 or none. cb_page_csp_for's one
+// step after the parse, apart so a test can hand it parts the parse would never give.
+bool cb_page_csp_source(cb_buf *src, const cb_redirect *r);
 
 // `s` appended to b with & < > " ' written as character references (NULL is empty).
 void cb_page_escape(cb_buf *b, const char *s);
