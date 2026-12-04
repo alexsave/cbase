@@ -2,6 +2,9 @@
  * The upstream is a stub of this process that echoes the request line and the forwarding headers it got. */
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE   /* Darwin hides INADDR_LOOPBACK and strcasestr behind this */
+#endif
 #include "../prefix_proxy.h"
 
 #include <arpa/inet.h>
