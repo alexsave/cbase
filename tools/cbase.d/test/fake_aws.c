@@ -36,6 +36,8 @@
 //     condition (403 AccessDenied "Invalid according to Policy: ..."); the file's size in the range
 //     (400 EntityTooLarge or EntityTooSmall). Success stores the object with its Content-Type: 204
 //     and the log line "POST /<bucket> UPLOAD <key> 204".
+//   * --verify-sigv4 1 (with --secret): the Authorization header of every signed S3 call is recomputed from the request
+//     and --secret, and a call that does not match is 403 SignatureDoesNotMatch (the log line says so).
 //   * GET and HEAD of a key under _media/ need no signature (the CDN's /m/* is public) and add the headers the CDN's /m/* behaviour adds (Cache-Control
 //     public, max-age=31536000, immutable; X-Content-Type-Options nosniff; a sandboxing
 //     Content-Security-Policy), so a local page sees what the CDN would send.
@@ -182,6 +184,7 @@ static char g_cs_fail[256];
 static char g_secret[256], g_secret2[256];
 // The SSM SecureString /cbase/<app>/CBASE_ORIGIN_SECRET (origin-secret=V; empty: ParameterNotFound).
 static char g_form_secret[256];   // --secret: what a POST form's signature is verified with
+static bool g_verify_sigv4;       // --verify-sigv4 1: an S3 call's Authorization header is verified with --secret too
 static char g_cors[8][256];       // --cors-origin
 static int g_ncors;
 static char g_data_dir[512];      // --data
@@ -838,6 +841,71 @@ static void hmac_sha256(const void *key, size_t klen, const void *msg, size_t ml
     sha256_update(&c, opad, sizeof opad);
     sha256_update(&c, inner, sizeof inner);
     sha256_final(&c, out);
+}
+
+// ---- the SigV4 header check (--verify-sigv4 1) ---------------------------------------------------
+//
+// A signed S3 call's Authorization is recomputed from the request as it arrived and --secret, with this
+// file's own SHA-256 and HMAC: true when it matches. Without the flag no call is checked (every other test of
+// this fake sends dummy keys of its own). The canonical request is the one AWS documents: the method, the path
+// percent-encoded, the query as sent, each signed header lowercase with its value, the signed names, and the
+// hex SHA-256 of the body. Written for the calls cbase makes (an S3 key of unreserved characters and slashes,
+// no query on a PUT or GET), not for every form SigV4 allows.
+static void uri_encode(char *dst, size_t cap, const char *s) {
+    size_t n = 0;
+    for (; *s && n + 4 < cap; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~' || c == '/') dst[n++] = (char)c;
+        else n += (size_t)snprintf(dst + n, 4, "%%%02X", c);
+    }
+    dst[n] = 0;
+}
+
+static bool sigv4_header_ok(const request *r) {
+    const char *auth = header(r, "Authorization"), *date = header(r, "x-amz-date");
+    if (!auth || !date || strlen(date) < 8) return false;
+    const char *cr = strstr(auth, "Credential="), *sh = strstr(auth, "SignedHeaders="), *sg = strstr(auth, "Signature=");
+    if (!cr || !sh || !sg) return false;
+    char scope[128], names[256], sig[80];
+    if (sscanf(cr, "Credential=%*[^/]/%127[^,]", scope) != 1 || sscanf(sh, "SignedHeaders=%255[^,]", names) != 1 ||
+        sscanf(sg, "Signature=%79s", sig) != 1)
+        return false;
+    char cdate[16], region[32], service[16];
+    if (sscanf(scope, "%15[^/]/%31[^/]/%15[^/]/", cdate, region, service) != 3) return false;
+    static char canon[8192];
+    char path[1100];
+    uri_encode(path, sizeof path, r->path);
+    int n = snprintf(canon, sizeof canon, "%s\n%s\n%s\n", r->method, path, r->query);
+    char list[256];
+    snprintf(list, sizeof list, "%s", names);
+    for (char *save = NULL, *nm = strtok_r(list, ";", &save); nm; nm = strtok_r(NULL, ";", &save)) {
+        const char *v = header(r, nm);
+        if (!v) return false;
+        while (*v == ' ') v++;
+        n += snprintf(canon + n, sizeof canon - (size_t)n, "%s:%s\n", nm, v);
+    }
+    uint8_t body[SHA256_DIGEST_LEN];
+    sha256(r->body ? r->body : "", r->len, body);
+    char bhex[2 * SHA256_DIGEST_LEN + 1];
+    for (int i = 0; i < SHA256_DIGEST_LEN; i++) snprintf(bhex + 2 * i, 3, "%02x", body[i]);
+    n += snprintf(canon + n, sizeof canon - (size_t)n, "\n%s\n%s", names, bhex);
+    if (n < 0 || (size_t)n >= sizeof canon) return false;
+    uint8_t ch[SHA256_DIGEST_LEN];
+    sha256(canon, (size_t)n, ch);
+    char chex[2 * SHA256_DIGEST_LEN + 1], sts[512];
+    for (int i = 0; i < SHA256_DIGEST_LEN; i++) snprintf(chex + 2 * i, 3, "%02x", ch[i]);
+    snprintf(sts, sizeof sts, "AWS4-HMAC-SHA256\n%s\n%s\n%s", date, scope, chex);
+    char k0[300];
+    snprintf(k0, sizeof k0, "AWS4%s", g_form_secret);
+    uint8_t kd[SHA256_DIGEST_LEN], kr[SHA256_DIGEST_LEN], ks[SHA256_DIGEST_LEN], kk[SHA256_DIGEST_LEN], mac[SHA256_DIGEST_LEN];
+    hmac_sha256(k0, strlen(k0), cdate, strlen(cdate), kd);
+    hmac_sha256(kd, sizeof kd, region, strlen(region), kr);
+    hmac_sha256(kr, sizeof kr, service, strlen(service), ks);
+    hmac_sha256(ks, sizeof ks, "aws4_request", 12, kk);
+    hmac_sha256(kk, sizeof kk, sts, strlen(sts), mac);
+    char want[2 * SHA256_DIGEST_LEN + 1];
+    for (int i = 0; i < SHA256_DIGEST_LEN; i++) snprintf(want + 2 * i, 3, "%02x", mac[i]);
+    return strcasecmp(want, sig) == 0;
 }
 
 // Standard base64, padded or not, into a new string and its length; NULL for a character outside it.
@@ -2574,6 +2642,12 @@ static void handle(int fd, request *r) {
     } else if (strcmp(service, "ssm") == 0 && target && strncmp(target, "AmazonSSM.", 10) == 0) {
         ssm(fd, r, target + 10);
     } else if (strcmp(service, "s3") == 0) {
+        if (g_verify_sigv4 && !sigv4_header_ok(r)) {
+            logf_("%s %s 403 SignatureDoesNotMatch", r->method, r->path);
+            s3_error(fd, 403, "Forbidden", "SignatureDoesNotMatch",
+                     "The request signature we calculated does not match the signature you provided. Check your key and signing method.");
+            return;
+        }
         // The key as stored: the path decoded.
         char *dec = urldec(r->path, strlen(r->path), false);
         copy(r->path, sizeof r->path, dec);
@@ -2618,6 +2692,7 @@ int main(int argc, char **argv) {
         else if (strcmp(a, "--log") == 0) log_path = v;
         else if (strcmp(a, "--account") == 0) snprintf(g_account, sizeof g_account, "%s", v);
         else if (strcmp(a, "--secret") == 0) snprintf(g_form_secret, sizeof g_form_secret, "%s", v);
+        else if (strcmp(a, "--verify-sigv4") == 0) g_verify_sigv4 = strcmp(v, "1") == 0;
         else if (strcmp(a, "--data") == 0) snprintf(g_data_dir, sizeof g_data_dir, "%s", v);
         else if (strcmp(a, "--cors-origin") == 0) {
             if (g_ncors == 8) die("too many --cors-origin");
