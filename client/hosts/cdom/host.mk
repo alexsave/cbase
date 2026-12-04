@@ -156,6 +156,8 @@ check-oauth-client: wasm-cc-check
 	$(OAUTH_LOGIN_MAKE) clean
 	$(OAUTH_LOGIN_MAKE) page
 	@bash hosts/cdom/oauth_client.sh bytes .. '$(WASM_CC)' $(OAUTH_LOGIN)/build/login.html
+	@bash hosts/cdom/oauth_client.sh makefiles .. '$(abspath $(CDOM))' \
+	    $$($(OAUTH_LOGIN_MAKE) -pn page 2> /dev/null | sed -n 's/^MAKEFILE_LIST := //p')
 check-host-cdom: check-cdom-pin-doc check-cdom-adapter-mk check-cdom-readme-quotes check-cdom-readme-code test-host-cdom host-cdom-wasm check-minimal-example check-oauth-client
 endif
 HOST_CHECKS += check-host-cdom

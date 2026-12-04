@@ -24,3 +24,12 @@ Its failure branch under CI=true is held here by the fake toolchain (the first a
 
 check-oauth-client ran `make clean page` as one run, which under -j4 built the page while clean deleted its build/ ("page.html: cannot read the string table build/login.wasm.lits").
 `make -j4 -C client check-oauth-client`, five times each: the old recipe failed once, the two runs (clean, then page) never.
+
+The makefiles: the build's MAKEFILE_LIST (`make -pn page` in oauth_login/) is its Makefile, cdom's cdom.mk (under the pin) and client/client.mk, so client.mk is an input, and the variables host.mk gives the build (its `OAUTH_LOGIN_MAKE` line) are a line of the stamp.
+`check-oauth-client` holds the list (`oauth_client.sh makefiles`): a makefile that is neither cdom's nor an input fails it.
+Each mutant was applied alone to oauth_client.sh and restored from a copy:
+
+- client/client.mk left out of INPUTS -> "a flag in client.mk changed: exit 0, not 1" and "the build's makefiles: exit 1, not 0" (the build reads client/client.mk).
+- the invocation line left out of the stamp -> "the invocation in host.mk changed: exit 0, not 1".
+- cdom's makefiles not skipped -> "the build's makefiles: exit 1, not 0".
+- the makefiles check never failing -> "a makefile that is not an input: exit 0, not 1" (tools/wasm_cc.mk).
