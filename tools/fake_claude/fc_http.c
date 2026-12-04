@@ -156,6 +156,14 @@ bool fc_url_parse(const char *url, fc_url *u, char *err, size_t err_cap) {
         snprintf(err, err_cap, "the URL is too long");
         return false;
     }
+    /* The target goes into the request line as it stands, so a server-supplied URL holding a blank, a CR, an LF or
+     * another control byte could end the line and add headers of its own. */
+    for (size_t i = 0; i < tn; i++) {
+        if ((unsigned char)p[i] <= 0x20 || (unsigned char)p[i] == 0x7f) {
+            snprintf(err, err_cap, "a blank or control byte in the URL %.60s", url);
+            return false;
+        }
+    }
     if (lead) u->target[0] = '/';
     memcpy(u->target + lead, p, tn);
     u->target[lead + tn] = 0;
@@ -208,6 +216,7 @@ static bool dechunk(const char *raw, size_t n, fc_buf *out, bool *complete) {
         i += ls + 2;
         if (sz == 0) { *complete = true; return true; }
         if (i + sz + 2 > n) return true;
+        if (raw[i + sz] != '\r' || raw[i + sz + 1] != '\n') return false;   /* each chunk's data ends in a CRLF */
         if (!fc_buf_add(out, raw + i, sz)) return false;
         i += sz + 2;
     }
@@ -252,19 +261,7 @@ bool fc_http(const char *method, const char *url, const char *const *headers, co
         if (n == 0) break;
         if (raw.len + (size_t)n > ANSWER_MAX) { snprintf(err, err_cap, "the answer is over 4 MiB"); fc_buf_free(&raw); close(fd); return false; }
         fc_buf_add(&raw, tmp, (size_t)n);
-        /* Content-Length framing lets us stop without waiting for the peer to close. */
-        char *he = raw.p ? strstr(raw.p, "\r\n\r\n") : NULL;
-        if (he) {
-            size_t hl = (size_t)(he - raw.p) + 4;
-            for (char *line = strstr(raw.p, "\r\n"); line && line < he; line = strstr(line + 2, "\r\n")) {
-                const char *v = header_value(line + 2, "Content-Length");
-                int64_t cl;
-                size_t dn = v ? strspn(v, "0123456789") : 0;
-                if (v && dn && num_parse_i64(v, dn, 0, ANSWER_MAX, &cl) && raw.len >= hl + (size_t)cl) goto done;
-            }
-        }
     }
-done:
     close(fd);
     if (!raw.p) { snprintf(err, err_cap, "%s:%d closed without an answer", u.host, u.port); return false; }
     char *he = strstr(raw.p, "\r\n\r\n");
@@ -278,10 +275,33 @@ done:
     r->status = (int)status;
     fc_buf_add(&r->head, sl + 2, (size_t)(he - sl));   /* up to and with the last header's CRLF */
     size_t hl = (size_t)(he - raw.p) + 4;
-    bool chunked = false;
+    bool chunked = false, have_cl = false, bad_te = false, bad_cl = false;
+    int64_t cl = 0;
     for (const char *line = r->head.p; line && *line; line = strstr(line, "\r\n") ? strstr(line, "\r\n") + 2 : NULL) {
         const char *v = header_value(line, "Transfer-Encoding");
-        if (v && strncasecmp(v, "chunked", 7) == 0) chunked = true;
+        if (v) {
+            /* Only the whole token: "chunkedx" or "gzip, chunked" is a coding this client does not undo. */
+            size_t vn = strcspn(v, "\r");
+            while (vn && (v[vn - 1] == ' ' || v[vn - 1] == '\t')) vn--;
+            if (vn == 7 && strncasecmp(v, "chunked", 7) == 0) chunked = true;
+            else bad_te = true;
+        }
+        v = header_value(line, "Content-Length");
+        if (v) {
+            size_t dn = strspn(v, "0123456789");
+            int64_t one;
+            size_t after = dn;
+            while (v[after] == ' ' || v[after] == '\t') after++;
+            if (!dn || (v[after] != '\r' && v[after] != 0) || !num_parse_i64(v, dn, 0, ANSWER_MAX, &one)) bad_cl = true;
+            else if (have_cl && one != cl) bad_cl = true;   /* two different lengths: which one frames the body? */
+            else { have_cl = true; cl = one; }
+        }
+    }
+    if (bad_te || bad_cl) {
+        snprintf(err, err_cap, "%s from %s:%d", bad_te ? "a Transfer-Encoding other than chunked" : "a bad or conflicting Content-Length", u.host, u.port);
+        fc_buf_free(&raw);
+        fc_resp_free(r);
+        return false;
     }
     if (chunked) {
         bool complete;
@@ -291,6 +311,11 @@ done:
             fc_resp_free(r);
             return false;
         }
+    } else if (have_cl && raw.len - hl != (size_t)cl) {
+        snprintf(err, err_cap, "a body of %zu bytes after Content-Length: %lld from %s:%d", raw.len - hl, (long long)cl, u.host, u.port);
+        fc_buf_free(&raw);
+        fc_resp_free(r);
+        return false;
     } else {
         fc_buf_add(&r->body, raw.p + hl, raw.len - hl);
     }
@@ -324,3 +349,45 @@ bool fc_header_nth(const fc_resp *r, const char *name, int nth, char *out, size_
 }
 
 bool fc_header(const fc_resp *r, const char *name, char *out, size_t cap) { return fc_header_nth(r, name, 0, out, cap); }
+
+bool fc_auth_param(const char *h, const char *name, char *out, size_t cap) {
+    size_t nl = strlen(name);
+    const char *p = h + strcspn(h, " \t");   /* the scheme */
+    while (*p) {
+        p += strspn(p, " \t,");
+        const char *key = p;
+        size_t kn = strcspn(p, " \t,=\"");
+        p += kn;
+        p += strspn(p, " \t");
+        if (*p != '=') {
+            if (kn == 0 && *p) p++;   /* a stray quote or equals sign: step over it */
+            continue;                 /* a token68 or a bare word has no value */
+        }
+        p++;
+        p += strspn(p, " \t");
+        char val[2048];
+        size_t vn = 0;
+        if (*p == '"') {
+            for (p++; *p != '"'; p++) {
+                if (*p == '\\' && p[1]) p++;
+                if (!*p) return false;   /* a quoted string that never ends */
+                if (vn + 1 >= sizeof val) return false;
+                val[vn++] = *p;
+            }
+            p++;
+        } else {
+            size_t tn = strcspn(p, " \t,");
+            if (tn + 1 > sizeof val) return false;
+            memcpy(val, p, tn);
+            vn = tn;
+            p += tn;
+        }
+        val[vn] = 0;
+        if (kn == nl && strncasecmp(key, name, nl) == 0) {
+            if (vn + 1 > cap) return false;
+            memcpy(out, val, vn + 1);
+            return true;
+        }
+    }
+    return false;
+}

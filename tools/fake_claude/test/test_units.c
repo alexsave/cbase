@@ -7,7 +7,8 @@
  *   (2) json: the string quoter
  *   (3) urls: loopback http only, ports, targets
  *   (4) coding: form encoding and percent decoding
- *   (5) the client: an answer framed by length, by chunks and by the close; a header found by name, case aside */
+ *   (5) the client: an answer framed by length, by chunks and by the close; a header found by name, case aside
+ *   (6) WWW-Authenticate parameters: quoted strings read as a unit */
 #define _POSIX_C_SOURCE 200809L
 #include "harness.h"
 
@@ -95,6 +96,15 @@ static void test_urls(void) {
     char far[2300];
     snprintf(far, sizeof far, "http://127.0.0.1/%02100d", 1);
     CHECK(!fc_url_parse(far, &u, err, sizeof err), "(3) a target past its buffer is refused");
+    CHECK(!fc_url_parse("http://127.0.0.1/a b", &u, err, sizeof err) && !fc_url_parse("http://127.0.0.1/a\r\nX-Evil: 1", &u, err, sizeof err) &&
+              !fc_url_parse("http://127.0.0.1/a\x01", &u, err, sizeof err) && !fc_url_parse("http://127.0.0.1/a\x7f", &u, err, sizeof err) &&
+              !fc_url_parse("http://127.0.0.1/?q=a\tb", &u, err, sizeof err),
+          "(3) a blank or a control byte in the target is refused (header injection into the request line)");
+    CHECK(fc_url_parse("http://127.0.0.1/a%20b%0d%0a?q=%7f#frag ment", &u, err, sizeof err) && strcmp(u.target, "/a%20b%0d%0a?q=%7f") == 0,
+          "(3) an encoded blank or CRLF is fine, and bytes in the fragment (never sent) are not looked at");
+    fc_resp r;
+    CHECK(!fc_http("GET", "http://127.0.0.1:1/a\r\nX: y", NULL, NULL, 0, 1000, &r, err, sizeof err) && strstr(err, "control byte"),
+          "(3) fc_http refuses such a URL before it connects");
 }
 
 static void test_coding(void) {
@@ -159,6 +169,24 @@ static void test_client(void) {
     CHECK(!fetch("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nab", &r, err, sizeof err), "(5) a chunked body cut short is an error");
     CHECK(!fetch("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3x\r\nabc\r\n0\r\n\r\n", &r, err, sizeof err), "(5) a chunk size with trailing junk is an error");
     CHECK(!fetch("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\r\nabc\r\n0\r\n\r\n", &r, err, sizeof err), "(5) an empty chunk size is an error");
+    CHECK(!fetch("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc", &r, err, sizeof err) && strstr(err, "after Content-Length"),
+          "(5) a close before Content-Length bytes arrived is an error (%s)", err);
+    CHECK(!fetch("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcdef", &r, err, sizeof err) && strstr(err, "after Content-Length"),
+          "(5) bytes past Content-Length are an error (%s)", err);
+    CHECK(!fetch("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabcd", &r, err, sizeof err) && strstr(err, "conflicting Content-Length"),
+          "(5) two different Content-Length headers are an error (%s)", err);
+    CHECK(fetch("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\nabc", &r, err, sizeof err) && r.body.len == 3,
+          "(5) two equal Content-Length headers are one length: %s", err);
+    fc_resp_free(&r);
+    CHECK(!fetch("HTTP/1.1 200 OK\r\nContent-Length: 3x\r\n\r\nabc", &r, err, sizeof err), "(5) a Content-Length that is not all digits is an error");
+    CHECK(!fetch("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcXX0\r\n\r\n", &r, err, sizeof err) && strstr(err, "chunked"),
+          "(5) a chunk whose data is not followed by a CRLF is an error (%s)", err);
+    CHECK(!fetch("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunkedx\r\n\r\n3\r\nabc\r\n0\r\n\r\n", &r, err, sizeof err) && strstr(err, "Transfer-Encoding"),
+          "(5) Transfer-Encoding that only begins with chunked is an error (%s)", err);
+    CHECK(!fetch("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n", &r, err, sizeof err), "(5) a list of codings is an error");
+    CHECK(fetch("HTTP/1.1 200 OK\r\nTransfer-Encoding: CHUNKED \r\n\r\n3\r\nabc\r\n0\r\n\r\n", &r, err, sizeof err) && r.body.len == 3,
+          "(5) chunked is the whole token, case aside, blanks around it allowed: %s", err);
+    fc_resp_free(&r);
     CHECK(fetch("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nuntil the close", &r, err, sizeof err) && r.body.len == 15, "(5) a body with no framing runs to the close");
     fc_resp_free(&r);
     CHECK(!fetch("garbage\r\n\r\n", &r, err, sizeof err) && strstr(err, "malformed"), "(5) a malformed status line is an error");
@@ -167,11 +195,29 @@ static void test_client(void) {
     CHECK(!fc_http("GET", "http://127.0.0.1:1/", NULL, NULL, 0, 1000, &r, err, sizeof err) && strstr(err, "connect"), "(5) a refused connection is an error");
 }
 
+static void test_auth_param(void) {
+    char v[100];
+    const char *h = "Bearer realm=\"x\", resource_metadata=\"http://h/p?a=b, c\", scope=\"mcp other\"";
+    CHECK(fc_auth_param(h, "resource_metadata", v, sizeof v) && strcmp(v, "http://h/p?a=b, c") == 0, "(6) a quoted value is read whole, a comma inside it included");
+    CHECK(fc_auth_param(h, "scope", v, sizeof v) && strcmp(v, "mcp other") == 0, "(6) the next parameter is found after it");
+    CHECK(fc_auth_param("Bearer realm=\"x, scope=\", scope=\"mcp\"", "scope", v, sizeof v) && strcmp(v, "mcp") == 0,
+          "(6) a name inside a quoted value is not a parameter (the real one after it is)");
+    CHECK(!fc_auth_param("Bearer error_description=\"a, scope=\\\"x\\\"\"", "scope", v, sizeof v), "(6) an escaped-quote string holding `, scope=\"x\"` has no scope parameter");
+    CHECK(fc_auth_param("Bearer realm=\"a\\\"b\\\\c\"", "realm", v, sizeof v) && strcmp(v, "a\"b\\c") == 0, "(6) backslash escapes in a quoted string are undone");
+    CHECK(!fc_auth_param("Bearer xscope=\"y\"", "scope", v, sizeof v) && !fc_auth_param("Bearer scopes=\"y\"", "scope", v, sizeof v), "(6) the name is matched whole");
+    CHECK(fc_auth_param("Bearer SCOPE=mcp, a=b", "scope", v, sizeof v) && strcmp(v, "mcp") == 0, "(6) the name is matched case aside, and a token is a value");
+    CHECK(fc_auth_param("Bearer scope = \"m\"", "scope", v, sizeof v) && strcmp(v, "m") == 0, "(6) blanks around the equals sign are allowed");
+    CHECK(!fc_auth_param("Bearer scope=\"never closed", "scope", v, sizeof v), "(6) a quoted string that never closes is no value");
+    CHECK(!fc_auth_param("Bearer scope=\"mcp\"", "scope", v, 3) && !fc_auth_param("Bearer", "scope", v, sizeof v) && !fc_auth_param("", "scope", v, sizeof v),
+          "(6) a value that does not fit, and a header with no parameters, are not found");
+}
+
 int main(void) {
     test_json();
     test_urls();
     test_coding();
     test_client();
+    test_auth_param();
     printf(fails ? "test_units: %d FAILED\n" : "test_units: ok (%d failed)\n", fails);
     return fails ? 1 : 0;
 }

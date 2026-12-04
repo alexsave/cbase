@@ -91,6 +91,8 @@ typedef struct {
     char cookie[8][160];   /* name=value of each cookie the pages set */
     int n_cookie;
     page *pg;
+    char page_url[URL_MAX * 2];   /* where the page in pg came from: a relative form action resolves against it */
+    char post_url[URL_MAX];       /* the URL the last form post went to */
     char location[2048];
     char code[512];
     char access[2048], refresh[512], granted[256];
@@ -210,6 +212,32 @@ static bool canon(const char *url, char *out, size_t cap) {
 static bool inside(const char *url, const char *issuer) {
     size_t n = strlen(issuer);
     return strncmp(url, issuer, n) == 0 && (url[n] == '/' || url[n] == '?' || url[n] == 0);
+}
+
+/* Does the path of url hold a `.` or `..` segment, plain or percent-encoded (%2e in any case)? A browser removes
+ * those before it sends, so the URL the server meant and the one it would be asked for differ, and a textual
+ * "inside the issuer" test would say yes to a path that leaves it. */
+static bool has_dot_segment(const char *url) {
+    const char *p = strstr(url, "://");
+    if (!p) return false;
+    p += 3;
+    p += strcspn(p, "/?#");
+    size_t plen = strcspn(p, "?#");
+    for (size_t i = 0; i < plen;) {
+        if (p[i] == '/') {
+            i++;
+            continue;
+        }
+        size_t dots = 0;
+        bool only_dots = true;
+        while (i < plen && p[i] != '/') {
+            if (p[i] == '.') { dots++; i++; }
+            else if (i + 2 < plen && p[i] == '%' && p[i + 1] == '2' && (p[i + 2] == 'e' || p[i + 2] == 'E')) { dots++; i += 3; }
+            else { only_dots = false; i++; }
+        }
+        if (only_dots && (dots == 1 || dots == 2)) return true;
+    }
+    return false;
 }
 
 /* url resolved against base, for the shapes a form action takes. false for what a browser would take elsewhere. */
@@ -404,22 +432,6 @@ static const char INIT_BODY[] =
     "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"" PROTOCOL_VERSION "\","
     "\"capabilities\":{},\"clientInfo\":{\"name\":\"claude-ai\",\"version\":\"0.1.0\"}}}";
 
-/* The value of a quoted auth-param (RFC 9110 section 11.2) in a WWW-Authenticate value. */
-static bool auth_param(const char *h, const char *name, char *out, size_t cap) {
-    size_t nl = strlen(name);
-    for (const char *p = h; *p; p++) {
-        bool at_start = p == h || p[-1] == ' ' || p[-1] == ',';
-        if (!at_start || strncasecmp(p, name, nl) != 0 || p[nl] != '=' || p[nl + 1] != '"') continue;
-        const char *v = p + nl + 2;
-        size_t n = strcspn(v, "\"");
-        if (v[n] != '"' || n + 1 > cap) return false;
-        memcpy(out, v, n);
-        out[n] = 0;
-        return true;
-    }
-    return false;
-}
-
 /* 1. The first call, with no token: 401 and a challenge naming the resource metadata. */
 static int step_challenge(void) {
     fc_resp r;
@@ -430,10 +442,10 @@ static int step_challenge(void) {
     if (r.status != 401) rc = fail(S_CHALLENGE, "401 for an initialize with no token / %s", got(&r, b, sizeof b));
     else if (!fc_header(&r, "WWW-Authenticate", w, sizeof w) || strncasecmp(w, "Bearer", 6) != 0)
         rc = fail(S_CHALLENGE, "WWW-Authenticate: Bearer ... on the 401 / %s", fc_header(&r, "WWW-Authenticate", w, sizeof w) ? w : "no such header");
-    else if (!auth_param(w, "resource_metadata", S.rm_url, sizeof S.rm_url))
+    else if (!fc_auth_param(w, "resource_metadata", S.rm_url, sizeof S.rm_url))
         rc = fail(S_CHALLENGE, "resource_metadata=\"...\" in the challenge (RFC 9728 section 5.1) / %s", w);
     else {
-        S.have_challenge_scope = auth_param(w, "scope", S.challenge_scope, sizeof S.challenge_scope);
+        S.have_challenge_scope = fc_auth_param(w, "scope", S.challenge_scope, sizeof S.challenge_scope);
         say("ok challenge: 401, resource_metadata %s, scope %s", S.rm_url, S.have_challenge_scope ? S.challenge_scope : "(none)");
     }
     fc_resp_free(&r);
@@ -481,10 +493,11 @@ static int step_resource(void) {
     if (!d) return 1;
     int rc = 0;
     const char *res = fcj_get_str(d, "resource");
-    char want[URL_MAX], have[URL_MAX];
+    char want[URL_MAX] = "", have[URL_MAX] = "";
     const fcj *as = fcj_get(d, "authorization_servers");
     const char *iss = fcj_str(fcj_at(as, 0));
-    if (!res || !canon(res, have, sizeof have) || !canon(O.mcp_url, want, sizeof want) || strcmp(have, want) != 0)
+    if (!canon(O.mcp_url, want, sizeof want)) rc = fail(S_RESOURCE, "an MCP URL with a scheme and a host / %s", O.mcp_url);
+    else if (!res || !canon(res, have, sizeof have) || strcmp(have, want) != 0)
         rc = fail(S_RESOURCE, "resource equal to the MCP URL %s / %s", want, res ? res : "no resource member");
     else if (!iss || !iss[0])
         rc = fail(S_RESOURCE, "authorization_servers with a first entry / none");
@@ -538,6 +551,8 @@ static int step_asmeta(void) {
         if (!ep[i]) {
             if (i == 3) continue;   /* a server may leave out revocation; the revoke step then says so */
             rc = fail(S_ASMETA, "%s / not in the document", EPN[i]);
+        } else if (has_dot_segment(ep[i])) {
+            rc = fail(S_ASMETA, "%s with no . or .. segment in its path / %s", EPN[i], ep[i]);
         } else if (!inside(ep[i], S.issuer)) {
             rc = fail(S_ASMETA, "%s inside the issuer %s / %s", EPN[i], S.issuer, ep[i]);
         } else if (strlen(ep[i]) >= URL_MAX) {
@@ -571,13 +586,13 @@ static int step_register(void) {
     fc_resp r;
     if (!call(S_REGISTER, "POST", S.reg, hdr, body, strlen(body), &r)) return 1;
     int rc = 0;
-    if (r.status != 201 && r.status != 200) {
+    if (r.status != 201) {   /* RFC 7591 section 3.2.1: 201 Created, not 200 */
         char b[300];
         rc = fail(S_REGISTER, "201 from %s / %s", S.reg, got(&r, b, sizeof b));
         fc_resp_free(&r);
         return rc;
     }
-    fcj *d = json_doc(S_REGISTER, S.reg, &r, r.status);
+    fcj *d = json_doc(S_REGISTER, S.reg, &r, 201);
     fc_resp_free(&r);
     if (!d) return 1;
     const char *id = fcj_get_str(d, "client_id");
@@ -655,7 +670,10 @@ static int step_authorize(void) {
         if (!S.pg->form) rc = fail(S_AUTHORIZE, "a page with a post form / %s", got(&r, b, sizeof b));
         else if (S.pg->bad) rc = fail(S_AUTHORIZE, "a login page of ordinary size / a tag, a value or the field count is over what is read");
         else if (S.pg->has_script) rc = fail(S_AUTHORIZE, "a login page with no script (the CSP forbids it) / a script tag");
-        else say("ok authorize: state %s, login page with %d hidden fields, form action %s", S.state, S.pg->n_in, S.pg->action);
+        else {
+            snprintf(S.page_url, sizeof S.page_url, "%s", url);
+            say("ok authorize: state %s, login page with %d hidden fields, form action %s", S.state, S.pg->n_in, S.pg->action);
+        }
     }
     fc_resp_free(&r);
     return rc;
@@ -665,6 +683,10 @@ static int step_authorize(void) {
 static bool form_target(step_id s, const char *page_url, char *out, size_t cap) {
     if (!resolve(page_url, S.pg->action, out, cap)) {
         fail(s, "a form action that resolves to an http URL / %s", S.pg->action);
+        return false;
+    }
+    if (has_dot_segment(out)) {
+        fail(s, "a form action with no . or .. segment in its path / %s", out);
         return false;
     }
     if (!inside(out, S.issuer)) {
@@ -677,7 +699,7 @@ static bool form_target(step_id s, const char *page_url, char *out, size_t cap) 
 /* A post of the page's form the way a browser sends it. */
 static bool post_form(step_id s, fc_buf *form, fc_resp *r) {
     char target[URL_MAX], origin[URL_MAX], ohdr[URL_MAX + 16], ck[1500];
-    if (!form_target(s, S.authz, target, sizeof target)) return false;
+    if (!form_target(s, S.page_url, target, sizeof target)) return false;
     if (!origin_of(S.issuer, origin, sizeof origin) || !fmt(ohdr, sizeof ohdr, "Origin: %s", origin) || !cookie_header(ck, sizeof ck)) {
         fail(s, "an origin that fits / %s", S.issuer);
         return false;
@@ -685,6 +707,7 @@ static bool post_form(step_id s, fc_buf *form, fc_resp *r) {
     const char *hdr[] = { "Content-Type: application/x-www-form-urlencoded", ohdr, "Accept: text/html", ck[0] ? ck : NULL, NULL };
     if (!call(s, "POST", target, hdr, form->p, form->len, r)) return false;
     jar_take(r);
+    snprintf(S.post_url, sizeof S.post_url, "%s", target);
     return true;
 }
 
@@ -718,6 +741,7 @@ static int step_login(void) {
     } else {
         free(S.pg);
         S.pg = np;
+        snprintf(S.page_url, sizeof S.page_url, "%s", S.post_url);   /* the consent page came from the login post's URL */
         say("ok login: signed in as %s, consent page with %d hidden fields", O.user, np->n_in);
     }
     fc_resp_free(&r);
@@ -741,7 +765,7 @@ static int step_consent(void) {
     } else {
         const char *qs = strchr(S.location, '?');
         size_t base = qs ? (size_t)(qs - S.location) : strlen(S.location);
-        char err[200], st[64];
+        char err[200], st[64], iss[URL_MAX];
         if (base != strlen(O.redirect_uri) || strncmp(S.location, O.redirect_uri, base) != 0) {
             rc = fail(S_CONSENT, "a redirect to %s / %s", O.redirect_uri, S.location);
         } else if (O.deny) {
@@ -749,7 +773,10 @@ static int step_consent(void) {
                 rc = fail(S_CONSENT, "error=access_denied after Deny / %s", S.location);
             else if (!qparam(qs + 1, "state", st, sizeof st) || strcmp(st, S.state) != 0)
                 rc = fail(S_CONSENT, "the same state on the denial / %s", st);
-            else {
+            else if ((S.iss_param && !qparam(qs + 1, "iss", iss, sizeof iss)) || (qparam(qs + 1, "iss", iss, sizeof iss) && strcmp(iss, S.issuer) != 0)) {
+                /* RFC 9207 section 2: an error response carries iss too, and an iss that is there must be the issuer's. */
+                rc = fail(S_CONSENT, "iss %s on the denial (RFC 9207) / %s", S.issuer, qparam(qs + 1, "iss", iss, sizeof iss) ? iss : "none");
+            } else {
                 say("ok consent: Deny came back as error=access_denied with the same state");
                 rc = fail(S_CONSENT, "a code (Allow) / the person denied, so there is none");
             }
@@ -778,8 +805,26 @@ static int step_code(void) {
     return 0;
 }
 
+/* Does a Cache-Control header of the answer list the directive no-store (a whole token of the comma list)? */
+static bool has_no_store(const fc_resp *r) {
+    char v[300];
+    for (int i = 0; fc_header_nth(r, "Cache-Control", i, v, sizeof v); i++) {
+        for (const char *p = v; *p;) {
+            p += strspn(p, " \t,");
+            size_t n = strcspn(p, " \t,");
+            if (n == 8 && strncasecmp(p, "no-store", 8) == 0) return true;
+            p += n;
+        }
+    }
+    return false;
+}
+
 /* The tokens of a token endpoint answer: Bearer, an access token, expires_in, and (when asked) a refresh token and scope. */
 static int take_tokens(step_id s, const fc_resp *r, bool need_refresh, char *access, size_t acap, char *refresh, size_t rcap) {
+    if (!has_no_store(r)) {
+        char b[300];
+        return fail(s, "Cache-Control: no-store on a token response (RFC 6749 section 5.1) / %s", got(r, b, sizeof b));
+    }
     fcj *d = json_doc(s, S.token, r, 200);
     if (!d) return 1;
     int rc = 0;
@@ -790,7 +835,7 @@ static int take_tokens(step_id s, const fc_resp *r, bool need_refresh, char *acc
     else if (!at || !at[0] || strlen(at) >= acap) rc = fail(s, "an access_token / %s", at ? "one that does not fit" : "none");
     else if (!fcj_int(fcj_get(d, "expires_in"), &exp) || exp <= 0) rc = fail(s, "expires_in a positive integer / %s", fcj_get(d, "expires_in") ? "another value" : "none");
     else if (need_refresh && (!rt || !rt[0] || strlen(rt) >= rcap)) rc = fail(s, "a refresh_token / %s", rt ? "one that does not fit" : "none");
-    else if (!sc || strlen(sc) >= sizeof S.granted) rc = fail(s, "a scope / %s", sc ? "one that does not fit" : "none");
+    else if (!sc || !sc[0] || strlen(sc) >= sizeof S.granted) rc = fail(s, "a scope / %s", !sc ? "none" : !sc[0] ? "an empty one" : "one that does not fit");
     else {
         strcpy(access, at);
         if (rt) strcpy(refresh, rt);
@@ -829,29 +874,63 @@ static int step_token(void) {
 
 /* ---- the MCP endpoint ---- */
 
-/* The JSON of a JSON-RPC answer: the body, or the last `data:` event of an event stream. */
+/* Is d the JSON-RPC response to request `id`? A notification (no id) and a request of the server's own (it has a
+ * method) are not. */
+static bool is_response(const fcj *d, int64_t id) {
+    int64_t got_id;
+    return fcj_kind_of(d) == FCJ_OBJ && !fcj_get(d, "method") && fcj_int(fcj_get(d, "id"), &got_id) && got_id == id;
+}
+
+/* The response to `id` in an event stream (the WHATWG SSE rules): an event is its `data:` lines joined with a newline,
+ * ended by a blank line; comments and the other fields are skipped; an event cut off by the end of the stream is
+ * dropped. The first event that is the response wins. NULL when there is none. */
+static fcj *sse_response(const char *text, size_t n, int64_t id) {
+    fc_buf data = { 0 };
+    bool pending = false;
+    fcj *found = NULL;
+    for (size_t i = 0; i <= n && !found;) {
+        size_t e = i;
+        while (e < n && text[e] != '\r' && text[e] != '\n') e++;
+        if (i == n) break;
+        if (e == i) {   /* a blank line ends the event */
+            if (pending) {
+                char err[120];
+                fcj *d = fcj_parse(fc_buf_cstr(&data), data.len, err, sizeof err);
+                if (d && is_response(d, id)) found = d;
+                else fcj_free(d);
+            }
+            data.len = 0;
+            pending = false;
+        } else if (strncmp(text + i, "data:", 5) == 0) {
+            const char *v = text + i + 5 + (text[i + 5] == ' ');
+            if (pending) fc_buf_add(&data, "\n", 1);
+            fc_buf_add(&data, v, (size_t)(text + e - v));
+            pending = true;
+        }
+        /* One terminator: CRLF, a lone CR or a lone LF. */
+        i = e;
+        if (i < n && text[i] == '\r' && i + 1 < n && text[i + 1] == '\n') i++;
+        if (i < n) i++;
+    }
+    fc_buf_free(&data);
+    return found;
+}
+
+/* The JSON of a JSON-RPC answer: the body, or the event of an event stream that answers request `id`. */
 static fcj *rpc_doc(step_id s, const char *what, const fc_resp *r, int64_t id) {
     char ct[120] = "", b[300], err[120];
     fc_header(r, "Content-Type", ct, sizeof ct);
-    fc_buf data = { 0 };
     const char *text = r->body.p ? r->body.p : "";
-    size_t n = r->body.len;
+    fcj *d;
     if (ci_contains(ct, "text/event-stream")) {
-        for (const char *line = text; *line;) {
-            size_t ln = strcspn(line, "\r\n");
-            if (strncmp(line, "data:", 5) == 0) {
-                data.len = 0;
-                const char *v = line + 5 + (line[5] == ' ');
-                fc_buf_add(&data, v, ln - (size_t)(v - line));
-            }
-            line += ln;
-            line += strspn(line, "\r\n");
+        d = sse_response(text, r->body.len, id);
+        if (!d) {
+            fail(s, "an event answering %s with id %lld in the event stream / %s", what, (long long)id, got(r, b, sizeof b));
+            return NULL;
         }
-        text = fc_buf_cstr(&data);
-        n = data.len;
+    } else {
+        d = fcj_parse(text, r->body.len, err, sizeof err);
     }
-    fcj *d = fcj_parse(text, n, err, sizeof err);
-    fc_buf_free(&data);
     if (!d || fcj_kind_of(d) != FCJ_OBJ) {
         fail(s, "a JSON-RPC answer to %s / %s", what, got(r, b, sizeof b));
         fcj_free(d);
@@ -927,7 +1006,7 @@ static int step_mcp(void) {
     if (rc) return rc;
 
     if (!mcp_post(S_MCP, S.access, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", &r)) return 1;
-    if (r.status != 202 && r.status != 200) { rc = fail(S_MCP, "202 for notifications/initialized / %s", got(&r, b, sizeof b)); fc_resp_free(&r); return rc; }
+    if (r.status != 202) { rc = fail(S_MCP, "202 for notifications/initialized / %s", got(&r, b, sizeof b)); fc_resp_free(&r); return rc; }
     fc_resp_free(&r);
 
     if (!mcp_post(S_MCP, S.access, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", &r)) return 1;
@@ -1006,13 +1085,15 @@ static bool refresh_grant(step_id s, const char *token, fc_resp *r) {
     return ok;
 }
 
-/* A refusal at the token endpoint: 400 (or 401) with an OAuth error member. The error code into out. */
+/* The refusal of a refresh token that is spent or revoked: 400 and error invalid_grant (RFC 6749 section 5.2; a 401
+ * invalid_client says the client failed to authenticate, which it did not, and invalid_request says the request was
+ * malformed, which it was not; docs/OAUTH.md section 8). The error code into out. */
 static bool refused(const fc_resp *r, char *out, size_t cap) {
-    if (r->status != 400 && r->status != 401) return false;
+    if (r->status != 400) return false;
     char err[100];
     fcj *d = fcj_parse(r->body.p ? r->body.p : "", r->body.len, err, sizeof err);
     const char *e = fcj_get_str(d, "error");
-    bool ok = e && strlen(e) < cap;
+    bool ok = e && strcmp(e, "invalid_grant") == 0 && strlen(e) < cap;
     if (ok) strcpy(out, e);
     fcj_free(d);
     return ok;

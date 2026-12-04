@@ -25,7 +25,8 @@ typedef struct {
     char target[2048];   /* the path and query as sent */
 } fc_url;
 
-/* http://127.0.0.1[:port]/path or http://localhost[:port]/path. A sentence in err otherwise. */
+/* http://127.0.0.1[:port]/path or http://localhost[:port]/path. A sentence in err otherwise (a byte of the
+ * target that is a blank or a control byte included: the target is written into the request line as it stands). */
 bool fc_url_parse(const char *url, fc_url *u, char *err, size_t err_cap);
 
 typedef struct {
@@ -37,12 +38,20 @@ void fc_resp_free(fc_resp *r);
 
 /* headers: NULL-terminated "Name: value" strings (Host, Content-Length and Connection are written here).
  * timeout_ms bounds each wait for the peer. The answer is capped at 4 MiB. false and a sentence in err on
- * a refused URL, a connect or I/O failure, a timeout or a malformed answer; a 4xx or 5xx is a true. */
+ * a refused URL, a connect or I/O failure, a timeout or a malformed answer; a 4xx or 5xx is a true.
+ * The answer is read to the close (the request says Connection: close). With a Content-Length the body must be
+ * exactly that long (a short or a longer one, or two different lengths, is an error); Transfer-Encoding must be
+ * exactly chunked, each chunk's data followed by its CRLF. */
 bool fc_http(const char *method, const char *url, const char *const *headers, const void *body, size_t body_len,
              int timeout_ms, fc_resp *r, char *err, size_t err_cap);
 
 /* The nth (from 0) header called name, value trimmed; false when there is none or it does not fit. */
 bool fc_header_nth(const fc_resp *r, const char *name, int nth, char *out, size_t cap);
 bool fc_header(const fc_resp *r, const char *name, char *out, size_t cap);
+
+/* The value of the auth-param `name` in a WWW-Authenticate value (RFC 9110 section 11.2): a token or a quoted string
+ * (backslash escapes undone), the name matched whole and case aside, a quoted value skipped as a unit so a
+ * `, scope="x"` inside one is not a parameter. false when there is none, it does not fit, or a quote never closes. */
+bool fc_auth_param(const char *h, const char *name, char *out, size_t cap);
 
 #endif

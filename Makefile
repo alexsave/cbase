@@ -214,8 +214,14 @@ build/fake_claude_test$(1)/%: $$(FC_DIR)/test/%.c $$(FC_HDRS) $$(FC_DIR)/fc_http
 	@echo "  CC   $$@"
 	@$$(CC) $$(FC_CFLAGS) $(2) -o $$@ $$< $$(FC_TEST_SRC_$$*)
 endef
+# Each test's own extra sources (lib/sha256.c, lib/b64/b64.c) are prerequisites too: a change there rebuilds the binary.
+define FC_TEST_DEPS
+build/fake_claude_test$(1)/$(2): $$(FC_TEST_SRC_$(2))
+endef
 $(eval $(call FC_RULES,,))
 $(eval $(call FC_RULES,_asan,$(FC_ASAN_FLAGS)))
+$(foreach t,$(FC_TESTS),$(eval $(call FC_TEST_DEPS,,$(t))))
+$(foreach t,$(FC_TESTS),$(eval $(call FC_TEST_DEPS,_asan,$(t))))
 # The example server is built by its own Makefile, unchanged. Under check the example's smoke builds it too, so this waits
 # for that one (two makes in one build directory would race).
 .PHONY: fake-claude-server fake-claude-test fake-claude-asan
