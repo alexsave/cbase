@@ -75,13 +75,6 @@ typedef struct {
     const tz_type *types;
 } tz_hist;
 
-// A zone: what build/gen/tz_zones.c (no history) or lib/tz/tzhist.c (APP_TZ_HISTORY) holds.
-typedef struct {
-    const char    *name;   // the IANA name
-    const char    *rule;   // the POSIX rule
-    const tz_hist *hist;   // its history, or NULL: the rule at every instant
-} tz_zone;
-
 // One end of a DST period.
 typedef struct {
     char kind;          // 'M' (m, w, d), 'J' (n: 1..365) or 'N' (n: 0..365)
@@ -96,6 +89,15 @@ typedef struct {
     int     has_dst;
     tz_date start, end;   // the DST period begins at start and ends at end
 } tz_rule;
+
+// A zone: what build/gen/tz_zones.c (no history) or lib/tz/tzhist.c (APP_TZ_HISTORY) holds.
+typedef struct {
+    const char    *name;   // the IANA name
+    const char    *rule;   // the POSIX rule
+    const tz_hist *hist;   // its history, or NULL: the rule at every instant
+    const tz_rule *parsed; // the rule parsed at generation time by tools/tz_rulegen.c, or NULL: tz.c parses `rule` on each
+                           // call (a hand-written table, as the tests have, and the oracle of the generated ones)
+} tz_zone;
 
 // THE SUPPORTED RANGE. Days (since 1970-01-01) within +-TZ_DAY_LIMIT, about +-5.47 million years: the
 // calendar works in 32 bits, and every intermediate of a lookup (a day, a year, a rule's transition, an

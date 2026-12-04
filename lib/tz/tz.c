@@ -533,39 +533,50 @@ static const tz_zone *zone_at(int zone) { return zone >= 0 && zone < tz_zone_cou
 const char *tz_zone_name(int zone) { return zone_at(zone) ? tz_zones[zone].name : 0; }
 const char *tz_zone_rule(int zone) { return zone_at(zone) ? tz_zones[zone].rule : 0; }
 
+// The zone's rule: its generated parse when it has one, else the text parsed into buf; NULL for text that is not a rule.
+static const tz_rule *zone_rule(const tz_zone *z, tz_rule *buf)
+{
+    if (z->parsed) return z->parsed;
+    return tz_rule_parse(z->rule, buf) ? 0 : buf;
+}
+
 int tz_utc_ms(int zone, int32_t day, int minute, int64_t *utc_ms)
 {
-    tz_rule r;
+    tz_rule buf;
     const tz_zone *z = zone_at(zone);
-    if (!z || !utc_ms || minute < 0 || minute > 1439 || day > TZ_DAY_LIMIT || day < -TZ_DAY_LIMIT || tz_rule_parse(z->rule, &r)) return TZ_ERR;
-    if (!has_hist(z->hist)) return tz_rule_utc_ms(&r, day, minute, utc_ms);
-    return hist_utc_ms(z->hist, &r, day, minute, utc_ms);
+    const tz_rule *r;
+    if (!z || !utc_ms || minute < 0 || minute > 1439 || day > TZ_DAY_LIMIT || day < -TZ_DAY_LIMIT || !(r = zone_rule(z, &buf))) return TZ_ERR;
+    if (!has_hist(z->hist)) return tz_rule_utc_ms(r, day, minute, utc_ms);
+    return hist_utc_ms(z->hist, r, day, minute, utc_ms);
 }
 
 int tz_local(int zone, int64_t utc_ms, int32_t *day, int *minute, char *abbr, int *offset_min)
 {
-    tz_rule r;
+    tz_rule buf;
     const tz_zone *z = zone_at(zone);
-    if (!z || !in_range(utc_ms) || tz_rule_parse(z->rule, &r)) return -1;
+    const tz_rule *r;
+    if (!z || !in_range(utc_ms) || !(r = zone_rule(z, &buf))) return -1;
     int64_t t = fdiv(utc_ms, 1000);
-    zstate s = state_at(z->hist, &r, t);
+    zstate s = state_at(z->hist, r, t);
     local_parts(t, s.off, s.abbr, day, minute, abbr, offset_min);
     return 0;
 }
 
 int tz_offset_s(int zone, int64_t utc_ms, int *offset_s)
 {
-    tz_rule r;
+    tz_rule buf;
     const tz_zone *z = zone_at(zone);
-    if (!z || !offset_s || !in_range(utc_ms) || tz_rule_parse(z->rule, &r)) return -1;
-    *offset_s = state_at(z->hist, &r, fdiv(utc_ms, 1000)).off;
+    const tz_rule *r;
+    if (!z || !offset_s || !in_range(utc_ms) || !(r = zone_rule(z, &buf))) return -1;
+    *offset_s = state_at(z->hist, r, fdiv(utc_ms, 1000)).off;
     return 0;
 }
 
 int tz_isdst(int zone, int64_t utc_ms)
 {
-    tz_rule r;
+    tz_rule buf;
     const tz_zone *z = zone_at(zone);
-    if (!z || !in_range(utc_ms) || tz_rule_parse(z->rule, &r)) return -1;
-    return state_at(z->hist, &r, fdiv(utc_ms, 1000)).dst;
+    const tz_rule *r;
+    if (!z || !in_range(utc_ms) || !(r = zone_rule(z, &buf))) return -1;
+    return state_at(z->hist, r, fdiv(utc_ms, 1000)).dst;
 }

@@ -496,8 +496,34 @@ static void zones_random(void)
     CHECK(bad_utc == 0, "every random local minute's tz_utc_ms answers as the old conversion");
 }
 
+/* Every zone of the generated table carries its rule parsed (tools/tz_rulegen.c), equal to what tz_rule_parse reads of
+ * its text, field by field; zone_rule hands that one out. A zone without one is parsed from its text on the call. */
+static void parsed_rules(void)
+{
+    TEST("parsed rules");
+    int missing = 0, differ = 0, not_used = 0;
+    for (int i = 0; i < tz_zone_count; i++) {
+        const tz_zone *z = &tz_zones[i];
+        tz_rule r, buf;
+        if (tz_rule_parse(z->rule, &r)) { differ++; continue; }
+        const tz_rule *p = z->parsed;
+        if (!p) { missing++; continue; }
+        if (strcmp(p->std, r.std) || strcmp(p->dst, r.dst) || p->std_off != r.std_off || p->dst_off != r.dst_off || p->has_dst != r.has_dst
+            || !same_date(&p->start, &r.start) || !same_date(&p->end, &r.end)) differ++;
+        if (zone_rule(z, &buf) != p) not_used++;
+    }
+    CHECK(missing == 0, "every zone of the table has a parsed rule (%d have none)", missing);
+    CHECK(differ == 0, "every parsed rule equals tz_rule_parse of its text (%d differ)", differ);
+    CHECK(not_used == 0, "zone_rule hands out the parsed rule (%d zones parsed again)", not_used);
+    tz_zone bare = { "Test/Bare", "EST5EDT,M3.2.0,M11.1.0", 0, 0 }, junk = { "Test/Junk", "not a rule", 0, 0 };
+    tz_rule buf;
+    CHECK(zone_rule(&bare, &buf) == &buf && buf.std_off == -18000 && buf.dst_off == -14400 && buf.has_dst, "a zone with no parsed rule is parsed from its text");
+    CHECK(zone_rule(&junk, &buf) == NULL, "a zone whose text is not a rule has none");
+}
+
 int main(void)
 {
+    parsed_rules();
     signal(SIGALRM, find_hung);
     alarm(20);
     find_index();

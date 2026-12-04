@@ -55,6 +55,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import zoneinfo
 from datetime import datetime, timedelta, timezone
 
@@ -338,6 +339,27 @@ def zone_order(names):
     return sorted(range(len(names)), key=lambda i: names[i].encode())
 
 
+def rule_initializers(rules):
+    """The C initializer of each rule text, from tools/tz_rulegen.c: lib/tz/tz.c's own parser says what a rule means."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    lib = os.path.join(here, "..", "lib")
+    cc = os.environ.get("CC", "cc").split()
+    with tempfile.TemporaryDirectory() as work:
+        exe = os.path.join(work, "tz_rulegen")
+        cmd = cc + ["-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-I" + lib, "-o", exe,
+                    os.path.join(here, "tz_rulegen.c"), os.path.join(lib, "tz", "tz.c")]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode:
+            die("tz_rulegen does not build: %s\n%s" % (" ".join(cmd), r.stderr))
+        r = subprocess.run([exe], input="".join(x + "\n" for x in rules), capture_output=True, text=True)
+        if r.returncode:
+            die("tz_rulegen: %s" % r.stderr.strip())
+    out = r.stdout.splitlines()
+    if len(out) != len(rules):
+        die("tz_rulegen wrote %d initializers for %d rules" % (len(out), len(rules)))
+    return out
+
+
 def write_hist(path, ver, table):
     """table: [(name, rule, hist or None)], sorted by name."""
     ids = {}
@@ -353,12 +375,17 @@ def write_hist(path, ver, table):
         out.append("static const uint8_t ix%d[] = { %s };" % (i, ", ".join("%d" % x for x in idx)))
         out.append("static const tz_type ty%d[] = { %s };" % (i, ", ".join('{ %d, %d, "%s" }' % ty for ty in types)))
         out.append("static const tz_hist h%d = { %d, %d, at%d, ix%d, ty%d };" % (i, len(at), len(types), i, i, i))
-    out.append("")
-    out.append("const tz_zone tz_zones[] = {")
     for name, rule, h in table:
         if '"' in name + rule or "\\" in name + rule:
             die("%s: a quote or backslash cannot go in a C string" % name)
-        out.append('    { "%s", "%s", %s },' % (name, rule, "&h%d" % ids[h] if h is not None else "0"))
+    rules = list(dict.fromkeys(rule for _, rule, _ in table))
+    kix = {r: k for k, r in enumerate(rules)}
+    for k, init in enumerate(rule_initializers(rules)):
+        out.append("static const tz_rule tz_r%d = %s;" % (k, init))
+    out.append("")
+    out.append("const tz_zone tz_zones[] = {")
+    for name, rule, h in table:
+        out.append('    { "%s", "%s", %s, &tz_r%d },' % (name, rule, "&h%d" % ids[h] if h is not None else "0", kix[rule]))
     out.append("};")
     out.append("const int tz_zone_count = %d;" % len(table))
     out.append("const uint16_t tz_zone_order[] = { %s };" % ", ".join("%d" % i for i in zone_order([z[0] for z in table])))

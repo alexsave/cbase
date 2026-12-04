@@ -47,17 +47,17 @@ static const tz_hist h_many = { 17, 18, at_many, ix_many, ty_many };
 
 /* The zones this test links, as an app names its own (Makefile: APP_TZ_ZONES). */
 const tz_zone tz_zones[] = {
-    { "America/New_York", "EST5EDT,M3.2.0,M11.1.0", 0 },
-    { "America/Los_Angeles", "PST8PDT,M3.2.0,M11.1.0", 0 },
-    { "Europe/Oslo", "CET-1CEST,M3.5.0,M10.5.0/3", 0 },
-    { "Asia/Seoul", "KST-9", 0 },
-    { "Asia/Singapore", "<+08>-8", 0 },
-    { "Test/Up", "CCC-2", &h_up },
-    { "Test/Two", "CCC-1:30", &h_two },
-    { "Test/OverlapGap", "CCC-2", &h_od },
-    { "Test/UpDst", "EST5EDT,M3.2.0,M11.1.0", &h_up },
-    { "Test/Sixteen", "CCC-0:15", &h_sixteen },
-    { "Test/Many", "CCC-0:17", &h_many },
+    { "America/New_York", "EST5EDT,M3.2.0,M11.1.0", 0, 0 },
+    { "America/Los_Angeles", "PST8PDT,M3.2.0,M11.1.0", 0, 0 },
+    { "Europe/Oslo", "CET-1CEST,M3.5.0,M10.5.0/3", 0, 0 },
+    { "Asia/Seoul", "KST-9", 0, 0 },
+    { "Asia/Singapore", "<+08>-8", 0, 0 },
+    { "Test/Up", "CCC-2", &h_up, 0 },
+    { "Test/Two", "CCC-1:30", &h_two, 0 },
+    { "Test/OverlapGap", "CCC-2", &h_od, 0 },
+    { "Test/UpDst", "EST5EDT,M3.2.0,M11.1.0", &h_up, 0 },
+    { "Test/Sixteen", "CCC-0:15", &h_sixteen, 0 },
+    { "Test/Many", "CCC-0:17", &h_many, 0 },
 };
 const int tz_zone_count = 11;
 /* tz_find's index (tz.h): the positions above in strcmp's order of the names, as the generators write it. */
@@ -406,6 +406,19 @@ static void extremes(void)
     }
 }
 
+/* This file's table is hand written: no zone has a parsed rule, so every call parses the zone's text (tz.c's zone_rule).
+ * The generated tables take the other path (tz_fast_test.c checks them). */
+static void text_path(void)
+{
+    TEST("hand table: no zone has a parsed rule, and the text is parsed per call");
+    int all_null = 1;
+    for (int i = 0; i < tz_zone_count; i++) all_null &= tz_zones[i].parsed == NULL;
+    CHECK(all_null, "every zone of this table has parsed == NULL");
+    int ny = tz_find("America/New_York"), off = 0;
+    int64_t summer = 1719835200000LL;   /* 2024-07-01T12:00:00Z */
+    CHECK(ny >= 0 && tz_offset_s(ny, summer, &off) == 0 && off == -14400 && tz_isdst(ny, summer) == 1, "New York in July: offset %d", off);
+}
+
 /* A window that holds more distinct offsets than tz.c keeps is an error, not a silently wrong answer: the generator
  * proves no zone's does (tools/tz_gen.py), and a test build with one finds out here. */
 static void many_offsets(void)
@@ -425,6 +438,7 @@ static void many_offsets(void)
 
 int main(void)
 {
+    text_path();
     many_offsets();
     extremes();
     hist_gaps();
