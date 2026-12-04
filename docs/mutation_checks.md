@@ -2625,3 +2625,11 @@ The test rig runs a loop and a spawner on their own thread, as serve does.
 - backup.c: '#' allowed in the check-in URL -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
 - backup.c: control bytes below 0x1f allowed in the check-in URL -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
 - backup.c: only CR, LF, blank, DEL and '#' refused -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID` (tab, 0x01, 0x1f).
+
+## MCP strict top-level arguments
+
+Each was run on core/test/unit_mcp.c, restored by editing back, and the file touched a second later, because make compares whole seconds.
+
+- core/src/mcp/mcp.c: the CB_MCP_STRICT flag ignored (valid_object's strict argument `false`) -> `a_strict_tool_refuses_an_unknown_argument` red (the -32602 code, the message `arguments: has an unknown member "extra"`, and the function not called).
+- core/src/core_json.c: cb_js_mcp_input_schema not emitting `additionalProperties:false` for a strict tool -> `a_strict_tool_refuses_an_unknown_argument` red (the tools/list schema of the strict tool).
+- core/src/mcp/mcp.c: CB_MCP_STRICT left out of MCP_FLAGS_ALL -> `boot_refuses_a_malformed_table` red (a table with the flag refused) and `a_strict_tool_refuses_an_unknown_argument` red (boot refused).
