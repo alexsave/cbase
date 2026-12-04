@@ -692,6 +692,43 @@ static void oauth_server_boot_needs_https(void) {
     T_CHECK(strstr(err, "account domain") != NULL && strstr(err, "HTTPS") == NULL);
 }
 
+// The public URL's origin is worked out once, when the configuration is loaded, after the app's own
+// settings, and kept with it (config.h public_origin): the host's under a path prefix, the default
+// port dropped, nothing for a URL that is not http(s).
+static int app_public_url(cb_config *c, char *err, size_t cap) {
+    (void)err;
+    (void)cap;
+    if (getenv("CBASE_TEST_APP_URL")) cb_strlcpy(c->public_url, getenv("CBASE_TEST_APP_URL"), sizeof c->public_url);
+    return CB_OK;
+}
+static void public_origin_at_load(void) {
+    clear_env();
+    static const cb_app APP = { .name = "own-url", .config = app_public_url };
+    cb_config c;
+    char err[256] = "";
+    setenv("CBASE_PUBLIC_URL", "https://us-east-3.example.com/prefix", 1);
+    T_EQ_INT(cb_config_load(&c, NULL, err, sizeof err), CB_OK);
+    T_EQ_STR(c.public_origin, "https://us-east-3.example.com");
+    T_CHECK(cb_config_origin_allowed(&c, "https://us-east-3.example.com"));
+    T_CHECK(!cb_config_origin_allowed(&c, "https://evil.example"));
+    setenv("CBASE_PUBLIC_URL", "https://us-east-3.example.com:443/prefix", 1);
+    T_EQ_INT(cb_config_load(&c, NULL, err, sizeof err), CB_OK);
+    T_EQ_STR(c.public_origin, "https://us-east-3.example.com");
+    setenv("CBASE_PUBLIC_URL", "http://h.example:8642", 1);
+    T_EQ_INT(cb_config_load(&c, NULL, err, sizeof err), CB_OK);
+    T_EQ_STR(c.public_origin, "http://h.example:8642");
+    // The app's own setting of the public URL comes last, and the origin follows it.
+    setenv("CBASE_TEST_APP_URL", "https://app.example/x", 1);
+    T_EQ_INT(cb_config_load(&c, &APP, err, sizeof err), CB_OK);
+    T_EQ_STR(c.public_origin, "https://app.example");
+    unsetenv("CBASE_TEST_APP_URL");
+    setenv("CBASE_PUBLIC_URL", "ftp://h.example", 1);
+    T_EQ_INT(cb_config_load(&c, NULL, err, sizeof err), CB_OK);
+    T_EQ_STR(c.public_origin, "");
+    unsetenv("CBASE_PUBLIC_URL");
+    clear_env();
+}
+
 int main(void) {
     T_RUN(secrets_rule);
     T_RUN(storeless_needs_no_token_secrets);
@@ -709,5 +746,6 @@ int main(void) {
     T_RUN(the_cpu_knob);
     T_RUN(one_instance_per_database);
     T_RUN(serve_close_runs_first);
+    T_RUN(public_origin_at_load);
     return T_DONE();
 }

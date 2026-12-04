@@ -204,7 +204,8 @@ struct cb_app {
     // exactly as a browser sends it in Origin ("https://app.example.com", "http://localhost:5173":
     // scheme, host and any port, no path, no trailing slash). The platform answers a cross-origin
     // request with Access-Control-* headers only when its Origin is listed here or in the
-    // deployment's CBASE_ALLOWED_ORIGINS (config.h); every other origin gets none, and its
+    // deployment's CBASE_ALLOWED_ORIGINS (config.h), or is CBASE_PUBLIC_URL's own origin (a page the
+    // deployment serves, under any path prefix); every other origin gets none, and its
     // preflight is refused (403). NULL / 0: no origin, the default: a page on another site cannot
     // read the app's answers, which matters most for a server on the user's own machine.
     // "*" is any origin, answered "Access-Control-Allow-Origin: *": for an API with no cookies

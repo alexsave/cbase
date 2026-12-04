@@ -2,6 +2,7 @@
 #include "oauth/oauth.h"
 
 #include "auth/auth.h"
+#include "config.h"
 #include "b64/b64.h"
 #include "hex/hex.h"
 #include "num_parse.h"
@@ -78,9 +79,8 @@ bool cb_oauth_passkey_rp(const cb_ctx *ctx, char *rp_id, size_t rp_cap, char *or
     if (origin_cap) origin[0] = 0;
     char issuer[600];
     if (!rp_cap || !origin_cap || !cb_oauth_issuer(ctx, issuer, sizeof issuer)) return false;
-    issuer[origin_len(issuer)] = 0;   // scheme://authority
-    // The canonical form of the resource rules is an origin's serialization when there is no path.
-    if (!cb_oauth_canonical_resource(issuer, origin, origin_cap)) return false;
+    // The issuer's origin, by the one rule that also gives the public URL's (config.h cb_config_url_origin).
+    if (!cb_config_url_origin(issuer, origin, origin_cap)) return false;
     const char *host = strstr(origin, "://") + 3;
     size_t n = host[0] == '[' ? strcspn(host, "]") + 1 : strcspn(host, ":");
     if (n == 0 || n >= rp_cap) {

@@ -421,6 +421,7 @@ static void boot(const char *path, const char *origins) {
     strcpy(g_cfg.jwt_secret, "unit-mcp-secret-with-enough-bytes-in-it");
     cb_strlcpy(g_cfg.allowed_origins, origins, sizeof g_cfg.allowed_origins);
     cb_strlcpy(g_cfg.public_url, "https://api.example/", sizeof g_cfg.public_url);
+    cb_config_public_origin_set(&g_cfg);   // as cb_config_load does
     cb_strlcpy(g_cfg.oauth_resource_path, path, sizeof g_cfg.oauth_resource_path);
     cb_strlcpy(g_cfg.oauth_scopes, "mcp", sizeof g_cfg.oauth_scopes);
     g_cfg.jwt_ttl_s = 3600;
@@ -995,6 +996,13 @@ static void the_origin_rule_comes_first(void) {
     T_EQ_INT(send_rq((rq){ .origin = "https://good.example", .bearer = g_token, .body = INIT }), 200);
     T_CHECK(has_header("Access-Control-Allow-Origin", "https://good.example"));
     T_EQ_INT(send_rq((rq){ .bearer = g_token, .body = INIT }), 200);
+    // The public URL's own origin is allowed with nothing listed (config.h cb_config_origin_allowed),
+    // its default port written or not; a near miss of it is still refused before the token.
+    T_EQ_INT(send_rq((rq){ .origin = "https://api.example", .bearer = g_token, .body = INIT }), 200);
+    T_CHECK(has_header("Access-Control-Allow-Origin", "https://api.example"));
+    T_EQ_INT(send_rq((rq){ .origin = "https://api.example:443", .bearer = g_token, .body = INIT }), 200);
+    T_EQ_INT(send_rq((rq){ .origin = "http://api.example", .bearer = g_token, .body = INIT }), 403);
+    T_EQ_INT(send_rq((rq){ .origin = "https://api.example.evil", .bearer = g_token, .body = INIT }), 403);
     // Then the token.
     T_EQ_INT(send_rq((rq){ .body = INIT }), 401);
     T_CHECK(strstr(g_a.headers, "WWW-Authenticate: Bearer resource_metadata=") != NULL);
@@ -1014,6 +1022,7 @@ static void the_origin_rule_comes_first(void) {
     sign_in();
     T_EQ_INT(send_rq((rq){ .origin = "https://mine.example", .bearer = g_token, .body = INIT }), 200);
     T_EQ_INT(send_rq((rq){ .origin = "https://good.example", .bearer = g_token, .body = INIT }), 403);
+    T_EQ_INT(send_rq((rq){ .origin = "https://api.example", .bearer = g_token, .body = INIT }), 200);   // beside the app's list too
     teardown();
 }
 
