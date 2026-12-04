@@ -184,6 +184,56 @@ fake-stripe-asan: build/fake_stripe_asan $(addprefix $(FS_OUT)/,$(FS_TESTS))
 	@for t in $(FS_TESTS); do echo "== fake_stripe (asan) $$t"; $(FS_OUT)/$$t build/fake_stripe_asan || exit 1; done
 check: fake-stripe-test
 
+# THE FAKE CLAUDE CONNECTOR'S TESTS (tools/fake_claude, tools/fake_claude/README.md): build/fake_claude plays a Claude
+# custom connector's whole OAuth trip (discovery, registration, PKCE, the login and consent pages, tokens, the MCP
+# calls, refresh rotation, revoke) over loopback, with nothing of cbase linked in: libc, lib/sha256.c and lib/b64.
+# Three programs drive it: test_units (the strict JSON reader, the loopback-only URL rule, the HTTP client's framing),
+# test_stub (a stub server that is right in one case and wrong in one thing in each of the others, so each step's
+# refusal is held), and test_trip (the real example/mcp_todo server, at the root of an origin and behind a path prefix
+# through a prefix-stripping proxy, with the wrong-password and consent-deny cases). Seconds, except the 10 s the
+# refresh rotation waits out; no network beyond loopback, no npm; part of check. `make fake-claude-asan` is the same
+# with the fake and the tests built under AddressSanitizer and UBSan.
+FC_DIR := tools/fake_claude
+FC_SRC := $(FC_DIR)/fake_claude.c $(FC_DIR)/fc_json.c $(FC_DIR)/fc_http.c lib/sha256.c lib/b64/b64.c
+FC_HDRS := $(wildcard $(FC_DIR)/*.h $(FC_DIR)/test/harness.h) lib/num_parse.h lib/rng.h lib/fnv.h lib/sha256.h lib/b64/b64.h
+FC_CFLAGS := -std=c11 -O1 -g -Wall -Wextra -Werror -pthread -Ilib
+FC_ASAN_FLAGS := -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer
+FC_TESTS := test_units test_stub test_trip
+FC_TEST_SRC_test_units := $(FC_DIR)/fc_http.c $(FC_DIR)/fc_json.c
+FC_TEST_SRC_test_stub := $(FC_DIR)/fc_http.c lib/sha256.c lib/b64/b64.c
+FC_TEST_SRC_test_trip := $(FC_DIR)/fc_http.c
+FC_SERVER := example/mcp_todo/build/cbase
+# $(call FC_RULES,<suffix>,<extra flags>): build/fake_claude<suffix> and the three tests in build/fake_claude_test<suffix>.
+define FC_RULES
+build/fake_claude$(1): $$(FC_SRC) $$(FC_HDRS)
+	@mkdir -p $$(@D)
+	@echo "  CC   $$@"
+	@$$(CC) $$(FC_CFLAGS) $(2) -o $$@ $$(FC_SRC)
+build/fake_claude_test$(1)/%: $$(FC_DIR)/test/%.c $$(FC_HDRS) $$(FC_DIR)/fc_http.c $$(FC_DIR)/fc_json.c
+	@mkdir -p $$(@D)
+	@echo "  CC   $$@"
+	@$$(CC) $$(FC_CFLAGS) $(2) -o $$@ $$< $$(FC_TEST_SRC_$$*)
+endef
+$(eval $(call FC_RULES,,))
+$(eval $(call FC_RULES,_asan,$(FC_ASAN_FLAGS)))
+# The example server is built by its own Makefile, unchanged. Under check the example's smoke builds it too, so this waits
+# for that one (two makes in one build directory would race).
+.PHONY: fake-claude-server fake-claude-test fake-claude-asan
+fake-claude-server:
+	@$(MAKE) -C example/mcp_todo build/cbase
+ifneq ($(filter check,$(MAKECMDGOALS)),)
+fake-claude-server: | mcp-todo-smoke
+endif
+fake-claude-test: build/fake_claude fake-claude-server $(addprefix build/fake_claude_test/,$(FC_TESTS))
+	@echo "== fake_claude test_units"; build/fake_claude_test/test_units
+	@echo "== fake_claude test_stub"; build/fake_claude_test/test_stub build/fake_claude
+	@echo "== fake_claude test_trip"; build/fake_claude_test/test_trip build/fake_claude $(FC_SERVER)
+fake-claude-asan: build/fake_claude_asan fake-claude-server $(addprefix build/fake_claude_test_asan/,$(FC_TESTS))
+	@echo "== fake_claude (asan) test_units"; build/fake_claude_test_asan/test_units
+	@echo "== fake_claude (asan) test_stub"; build/fake_claude_test_asan/test_stub build/fake_claude_asan
+	@echo "== fake_claude (asan) test_trip"; build/fake_claude_test_asan/test_trip build/fake_claude_asan $(FC_SERVER)
+check: fake-claude-test
+
 # THE DEPLOY TOOL (tools/cbase, README.md "./cbase deploy tool"): tools/cbase is a launcher for the Python
 # program in tools/cbase_cli (its README.md). The oracles run it as an app does, through the real AWS CLI,
 # against tools/cbase.d/test/fake_aws.c on loopback (built by each test itself); vm_render_test.sh holds the
