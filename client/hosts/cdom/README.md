@@ -165,8 +165,8 @@ A new pin is that one line, moved once the adapter passes against the newer cdom
 
 `make -C client check-host-cdom` (or `make -C client check-hosts`, every adapter that needs its platform) runs:
 
-- the shared host suite on this adapter (`client/test/unit_host_cdom.c` is cdom, as far as the adapter reaches it), natively and under ASan + UBSan, every case with socket ids from 1 and from 0 and on an http: and an https: page;
-- the adapter's own cases: a stop and a new start, a stop from inside a callback, late answers dropped, the key, a page that is not http: or https:, a host past 256 bytes, a socket the browser refuses to make, the early call that waits for the load;
+- the shared host suite on this adapter (`client/test/unit_host_cdom.c` is cdom, as far as the adapter reaches it), natively and under ASan + UBSan, every case with socket ids from 1 and from 0 and on an http: and an https: page, and a third time on a page at `/openloops/index.html` behind a fake proxy that requires `/openloops` on every request and the socket and strips it, as Caddy's `handle_path` does;
+- the adapter's own cases: a stop and a new start, a stop from inside a callback, late answers dropped, the key, a page that is not http: or https:, a host past 256 bytes, a socket the browser refuses to make, the early call that waits for the load, the base path of five pathnames, a pathname past `CBC_PATH_MAX`, a request path past it;
 - the adapter, the shared host, the core and `lib/b64` compiled for wasm32 with `cdom.mk`'s flags (`CDOM_CFLAGS`: cdom's own `string.h`), the libc gate over them, and a module linked from them and `link_app.c` by `cdom.mk`'s `APP_WASM` rule, with the modules `CBC_CDOM_MODULES` names;
 - the minimal app (`example/minimal/check.sh`, also `make -C client check-minimal-example`): its one Makefile builds the server and the page against this cdom, and `make serve`, run outside dev mode with no setting but a free port, answers the route over curl and serves cdom's default page with the linked module bundled into it, as one file, which headless Chrome then opens and shows the answer in (`e2e.mjs`, skipped and said without Node 22 or Chrome, a failure under CI's `MINIMAL_E2E=1`);
 - `quote_check.sh` (also in `make -C client check`, nothing fetched): every block this file marks as quoted is a run of lines of the file it names;
@@ -208,7 +208,7 @@ include $(CDOM)/cdom.mk
 include $(CBASE)/client/client.mk
 include $(CBASE)/client/hosts/cdom/adapter.mk
 UI_SRC    := ui/src/app.c $(CBC_SRC) $(CBC_B64_SRC) $(CBC_CDOM_SRC) \
-             $(CDOM_SRC) $(CDOM_NET_SRC) $(CDOM_STORE_SRC) $(CDOM_RANDOM_SRC)
+             $(CDOM_SRC) $(CDOM_NET_SRC) $(CDOM_STORE_SRC) $(CDOM_RANDOM_SRC) $(CDOM_URL_SRC)
 UI_CFLAGS := -Oz $(CDOM_CFLAGS) $(CBC_INC) $(CBC_CDOM_CFLAGS)
 ui/out/app.wasm: $(UI_SRC)
 	$(WASM_CC) $(UI_CFLAGS) $(CDOM_LDFLAGS) -o $@ $(UI_SRC)
@@ -216,7 +216,7 @@ ui/out/app.wasm: $(UI_SRC)
 
 `CBC_CDOM_SRC` is the adapter and the shared host (`CBC_HOST_SRC`).
 `CBC_CDOM_CFLAGS` is cbase's include flags for it, the shared host's and this directory's; cdom's are in `CDOM_CFLAGS`.
-`CBC_CDOM_MODULES` is the cdom modules the adapter calls, `net store random`, as `APP_MODULES` names them.
+`CBC_CDOM_MODULES` is the cdom modules the adapter calls, `net store random url`, as `APP_MODULES` names them.
 `lib/b64/b64.c`, which the adapter needs for the session, is `client.mk`'s `CBC_B64_SRC` and in no other list, so an app that also builds the provider sign-in adds `CBC_OIDC_SRC` and has nothing to dedupe.
 `host.mk` builds and links the adapter from these same variables, through `cdom.mk`'s `APP_WASM` rule, so the list an app compiles is the one cbase tests.
 The page's origin comes from `cd_page_origin` (cdom's net module).
@@ -245,6 +245,16 @@ cdom cannot cancel a request or a store get, so each sits in a slot of the handl
 The handle must be zeroed before its first start (static storage is), and starting a live handle traps.
 The handle lives for the page: never free it, stopped or not, and keep it static.
 Every context the adapter hands cdom points into it, and cdom may call back after a stop, a request's answer up to its `wait_ms` later, or with no limit when `http_wait_ms` is 0.
+
+## A page under a path prefix
+
+A page served under a prefix (a proxy's `handle_path /openloops/*`, which strips `/openloops` before the app) reaches its server under that prefix: the adapter sends every request and opens the socket under the page's directory, its base path (`cbc_cdom.h`, THE BASE PATH).
+The base is `location.pathname` up to its last `/`, read once by `cbc_cdom_start` through cdom's url module: `/openloops/` and `/openloops/index.html` are `/openloops`, and `/` is the empty base, so a page at the root sends the client's paths as they are.
+The app's own paths stay absolute (`/api/hello`, `/v1/auth/signin`), and the adapter alone adds the base.
+A pathname longer than `CBC_PATH_MAX` makes `cbc_cdom_start` return -1, and nothing starts: the base is never cut short.
+The base is the directory of the address the page was opened at, so the page is served at its directory (`/openloops/` or `/openloops/index.html`).
+A page opened at a deep route of its own (`/openloops/cards/7`) or at the prefix with no trailing slash (`/openloops`, whose directory is `/`) gets the wrong base.
+`example/minimal/check.sh` runs the minimal app behind `tools/prefix_proxy` at `/openloops`: the route over curl, and the page in Chrome showing the server's answer.
 
 ## What cdom cannot say
 

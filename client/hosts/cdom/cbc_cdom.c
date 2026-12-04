@@ -9,6 +9,7 @@
 #include "cdom_net.h"
 #include "cdom_random.h"
 #include "cdom_store.h"
+#include "cdom_url.h"
 
 int64_t cbc_cdom_now(void) { return (int64_t)cd_epoch_ms(); }
 cbc *cbc_cdom_client(cbc_cdom *h) { return cbc_host_client(&h->host); }
@@ -34,6 +35,13 @@ static void on_late(void *ctx) {
     }
 }
 
+// An answer given from on_late (tag: the shared host's, NULL for the load). At most every request of
+// this start and its load are out (CBC_HOST_PEND_MAX + 1), each in a slot or here, so it fits.
+static void owe_late(cbc_cdom *h, void *tag) {
+    h->late[h->n_late++] = tag;
+    if (!h->late_timer) h->late_timer = cd_timer_cb(0, on_late, h);
+}
+
 // A free slot for an answer of this start (tag: the shared host's, NULL for the load), or NULL when
 // the table is full, and then the answer is owed from on_late.
 static cbc_cdom_owed *owe(cbc_cdom *h, void *tag) {
@@ -46,9 +54,7 @@ static cbc_cdom_owed *owe(cbc_cdom *h, void *tag) {
         o->used = 1;
         return o;
     }
-    // At most every request of this start and its load are out (CBC_HOST_PEND_MAX + 1), so it fits.
-    h->late[h->n_late++] = tag;
-    if (!h->late_timer) h->late_timer = cd_timer_cb(0, on_late, h);
+    owe_late(h, tag);
     return NULL;
 }
 
@@ -99,12 +105,35 @@ static void on_ws(void *ctx, uint32_t id, uint32_t ev, const uint8_t *p, uint32_
     else cbc_host_ws_closed(&h->host, id);   // a close before the open is the shared host's failure
 }
 
-// ws:// or wss:// as the page is http: or https:, the page's host, the client's path: the page's origin
-// (cd_page_origin, "http://<host>" or "https://<host>") with its "http" made "ws".
+// ---- the base path: every request and the socket under the page's directory ---------------------
+// The directory of location.pathname, without its last '/': "/openloops/" and "/openloops/index.html"
+// are "/openloops", "/" (or a pathname with no '/') is "". Read once, at the start, into h->base:
+// -1 when the pathname is longer than CBC_PATH_MAX (nothing started, never a base cut short).
+static int read_base(cbc_cdom *h) {
+    uint32_t n = cd_url_read(CD_URL_PATH, h->base, sizeof h->base);   // its whole length, even past the room
+    if (n > sizeof h->base) return -1;
+    while (n && h->base[n - 1] != '/') n--;
+    h->blen = n ? n - 1 : 0;
+    return 0;
+}
+
+// The base then path (k bytes) into url (room: CBC_CDOM_URL_MAX bytes); its length, or 0 when the path
+// is past CBC_PATH_MAX. The core never hands one (a call's path is at most CBC_PATH_MAX, cbc_call), and
+// the base is at most CBC_PATH_MAX, so the URL always fits: refused, never cut short, if it did not.
+#define CBC_CDOM_URL_MAX (2 * CBC_PATH_MAX)
+static uint32_t under_base(const cbc_cdom *h, char *url, const char *path, size_t k) {
+    if (k > CBC_PATH_MAX) return 0;
+    memcpy(url, h->base, h->blen);
+    memcpy(url + h->blen, path, k);
+    return h->blen + (uint32_t)k;
+}
+
+// ws:// or wss:// as the page is http: or https:, the page's host, the base, the client's path: the
+// page's origin (cd_page_origin, "http://<host>" or "https://<host>") with its "http" made "ws".
 #define ORIGIN_MAX (sizeof "https://" - 1 + 256)   // no host name is longer than 256 bytes
 static int env_ws_open(void *ud, const char *path, uint32_t *id) {
     cbc_cdom *h = ud;
-    char origin[ORIGIN_MAX], url[ORIGIN_MAX + CBC_PATH_MAX];
+    char origin[ORIGIN_MAX], url[ORIGIN_MAX + CBC_CDOM_URL_MAX];
     uint32_t on = cd_page_origin(origin, sizeof origin);   // its whole length, even past the room
     uint32_t sl = on > 8 && memcmp(origin, "https://", 8) == 0 ? 8 : on > 7 && memcmp(origin, "http://", 7) == 0 ? 7 : 0;
     if (!sl) return CBC_SOCK_UNSUPPORTED;   // file:, blob:, an extension's page: no server to reach
@@ -112,8 +141,8 @@ static int env_ws_open(void *ud, const char *path, uint32_t *id) {
     memcpy(url, "ws", 2);
     memcpy(url + 2, origin + 4, on - 4);   // "s://<host>" or "://<host>"
     uint32_t n = 2 + on - 4;
-    uint32_t k = (uint32_t)strlen(path);
-    memcpy(url + n, path, k);
+    uint32_t k = under_base(h, url + n, path, strlen(path));
+    if (!k) return CBC_SOCK_UNSUPPORTED;   // a stream path past CBC_PATH_MAX: never cut short
     *id = cd_ws_open_cb(on_ws, h, url, n + k);
     return 0;
 }
@@ -135,6 +164,9 @@ static void on_http(void *ctx, uint32_t status, const uint8_t *p, uint32_t len) 
 
 static void env_http(void *ud, const cbc_host_req *r, void *tag) {
     cbc_cdom *h = ud;
+    char url[CBC_CDOM_URL_MAX];
+    uint32_t ul = under_base(h, url, r->path, r->path_len);
+    if (!ul) { owe_late(h, tag); return; }   // answered status 0 from on_late, never sent cut short
     static const char AU[] = "Authorization: ", CT[] = "Content-Type: application/octet-stream\n";
     uint32_t hl = 0;
     if (r->auth) {   // "Bearer <access>": within CBC_CDOM_HDR_CAP with the type line
@@ -148,7 +180,7 @@ static void env_http(void *ud, const cbc_host_req *r, void *tag) {
     cbc_cdom_owed *o = owe(h, tag);
     if (!o) return;   // answered status 0 from on_late
     // The body is read during the call: a borrowed one (cbc_call_ref) from the caller's buffer.
-    cd_http_cb(on_http, o, r->method, (uint32_t)strlen(r->method), r->path, (uint32_t)r->path_len, h->hdr, hl, r->body,
+    cd_http_cb(on_http, o, r->method, (uint32_t)strlen(r->method), url, ul, h->hdr, hl, r->body,
                (uint32_t)r->body_len, r->wait_ms);
 }
 
@@ -197,6 +229,7 @@ int cbc_cdom_start(cbc_cdom *h, const cbc_cfg *cfg, const char *session_key, cbc
     size_t kl = session_key && !k.anonymous ? strlen(session_key) : 0;
     if (kl > CBC_CDOM_KEY_MAX) return -1;
     if (cd_random_bytes(&k.seed, sizeof k.seed) != CD_RANDOM_OK) return -1;
+    if (read_base(h) != 0) return -1;
     h->gen++;   // every answer cdom still owes an older start is dropped from here on
     h->live = 1;
     h->ready = ready;
