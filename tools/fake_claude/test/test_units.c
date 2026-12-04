@@ -157,6 +157,8 @@ static void test_client(void) {
           "(5) a chunked body is decoded: %s", err);
     fc_resp_free(&r);
     CHECK(!fetch("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nab", &r, err, sizeof err), "(5) a chunked body cut short is an error");
+    CHECK(!fetch("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3x\r\nabc\r\n0\r\n\r\n", &r, err, sizeof err), "(5) a chunk size with trailing junk is an error");
+    CHECK(!fetch("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\r\nabc\r\n0\r\n\r\n", &r, err, sizeof err), "(5) an empty chunk size is an error");
     CHECK(fetch("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nuntil the close", &r, err, sizeof err) && r.body.len == 15, "(5) a body with no framing runs to the close");
     fc_resp_free(&r);
     CHECK(!fetch("garbage\r\n\r\n", &r, err, sizeof err) && strstr(err, "malformed"), "(5) a malformed status line is an error");

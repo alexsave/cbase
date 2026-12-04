@@ -110,7 +110,7 @@ static void answer_prm(int fd) {
     snprintf(b, sizeof b, "{\"resource\":\"%s/%s\",\"authorization_servers\":[%s%s%s],\"scopes_supported\":[\"mcp\"%s]}", G.issuer,
              m("bad_resource") ? "other" : "mcp", m("no_as") ? "" : "\"", m("no_as") ? "" : G.issuer, m("no_as") ? "" : "\"",
              m("prm_has_more") || m("prm_scopes_only") ? ",\"other\"" : "");
-    json(fd, 200, b);
+    respond(fd, 200, m("prm_text_plain") ? "text/plain" : "application/json", NULL, b);
 }
 
 static void answer_as(int fd) {
@@ -144,7 +144,7 @@ static void answer_register(int fd, const char *head, const char *body) {
     if (!ok || m("register_400")) { json(fd, m("register_400") ? 400 : 400, "{\"error\":\"invalid_client_metadata\"}"); return; }
     char b[500];
     snprintf(b, sizeof b, "{%s\"client_name\":\"Claude\",\"redirect_uris\":[%s],\"token_endpoint_auth_method\":\"%s\"}",
-             m("register_no_id") ? "" : "\"client_id\":\"c_stub\",", m("register_no_redirect_echo") ? "" : "\"" REDIRECT "\"",
+             m("register_no_id") ? "" : m("register_empty_id") ? "\"client_id\":\"\"," : "\"client_id\":\"c_stub\",", m("register_no_redirect_echo") ? "" : "\"" REDIRECT "\"",
              m("register_auth_basic") ? "client_secret_basic" : "none");
     json(fd, 201, b);
 }
@@ -162,8 +162,8 @@ static void send_page(int fd, int status, const char *action, bool consent, cons
         respond(fd, status, "text/html; charset=utf-8", extra, body);
         return;
     }
-    /* A commented-out form comes first: it must not be read. */
-    n += (size_t)snprintf(body + n, sizeof body - n, "<!-- <form method=\"post\" action=\"/never\"> -->\n<form method=\"post\" action=\"%s\">\n", action);
+    /* A commented-out form comes first (with a '>' before it, so a reader that skips the comment's tag only is caught): it must not be read. */
+    n += (size_t)snprintf(body + n, sizeof body - n, "<!-- a > b <form method=\"post\" action=\"/never\"><input type=\"hidden\" name=\"evil\" value=\"1\"> -->\n<form method=\"post\" action=\"%s\">\n", action);
     n += (size_t)snprintf(body + n, sizeof body - n,
                           "<input type=\"hidden\" name=\"client_id\" value=\"c_stub\">\n"
                           "<input type=\"hidden\" name=\"csrf\" value=\"" CSRF_ESC "\">\n"
@@ -222,6 +222,7 @@ static void answer_authorize_post(int fd, const char *head, const char *body) {
     if (!hdr_get(head, "Origin", origin, sizeof origin) || strcmp(origin, G.origin) != 0) { respond(fd, 403, "text/plain", NULL, "bad origin"); return; }
     if (!hdr_get(head, "Cookie", cookie, sizeof cookie) || strstr(cookie, "sid=abc123") == NULL) { respond(fd, 403, "text/plain", NULL, "no cookie"); return; }
     if (!form_get(body, "csrf", v, sizeof v) || strcmp(v, CSRF_RAW) != 0) { respond(fd, 403, "text/plain", NULL, "bad csrf"); return; }
+    if (strstr(body, "evil=")) { respond(fd, 400, "text/plain", NULL, "a field of the commented-out form"); return; }
     char st[64], step[32], decision[32];
     if (!form_get(body, "state", st, sizeof st) || strcmp(st, G.state) != 0) { respond(fd, 400, "text/plain", NULL, "state"); return; }
     form_get(body, "step", step, sizeof step);
@@ -261,7 +262,7 @@ static void answer_authorize_post(int fd, const char *head, const char *body) {
 static void token_json(int fd, const char *at, const char *rt) {
     char b[700];
     snprintf(b, sizeof b, "{\"access_token\":\"%s\",\"token_type\":\"%s\",%s%s\"scope\":\"mcp\"%s}", at, m("token_type_mac") ? "mac" : "Bearer",
-             m("no_expires") ? "" : "\"expires_in\":3600,", m("no_refresh_token") ? "" : "\"refresh_token\":\"", "");
+             m("no_expires") ? "" : m("expires_zero") ? "\"expires_in\":0," : "\"expires_in\":3600,", m("no_refresh_token") ? "" : "\"refresh_token\":\"", "");
     if (!m("no_refresh_token")) {
         char fix[800];
         const char *k = strstr(b, "\"refresh_token\":\"");
@@ -468,6 +469,8 @@ static const stub_case CASES[] = {
     { "ok", NULL, PASS, "ok refresh: the spent refresh token is refused (invalid_grant)" },
     { "ok", NULL, PASS, "ok revoke: 200, and a refresh with the revoked token is refused (invalid_grant)" },
     { "ok", NULL, PASS, "ok asmeta: ORIGIN/.well-known/oauth-authorization-server/stub," },
+    { "ok", NULL, PASS, "ok revoke: the refresh step spent this session, signing in again for a live one" },
+    { "ok", NULL, PASS, "ok login: signed in as stubby" },
     { "no_inserted", NULL, PASS, "ok asmeta: ORIGIN/stub/.well-known/oauth-authorization-server," },
     { "action_relative", NULL, PASS, "form action authorize" },
     { "mcp_sse", NULL, PASS, "ok mcp: call echo: echoed line" },
@@ -483,6 +486,7 @@ static const stub_case CASES[] = {
     { "no_challenge_header", NULL, "challenge", "no such header" },
     /* 2 resource */
     { "bad_resource", NULL, "resource", "resource equal to the MCP URL" },
+    { "prm_text_plain", NULL, "resource", "a JSON content type" },
     { "no_as", NULL, "resource", "authorization_servers with a first entry" },
     /* 3 asmeta */
     { "as_issuer", NULL, "asmeta", "issuer ORIGIN/stub / ORIGIN" },
@@ -492,6 +496,7 @@ static const stub_case CASES[] = {
     /* 4 register */
     { "register_400", NULL, "register", "201 from" },
     { "register_no_id", NULL, "register", "a client_id / none" },
+    { "register_empty_id", NULL, "register", "a client_id / an empty one" },
     { "register_no_redirect_echo", NULL, "register", "redirect_uris holding" },
     { "register_auth_basic", NULL, "register", "token_endpoint_auth_method none / client_secret_basic" },
     /* 5 authorize */
@@ -499,7 +504,7 @@ static const stub_case CASES[] = {
     { "page_noform", NULL, "authorize", "a page with a post form" },
     /* 6 login */
     { "action_root", NULL, "login", "a form action inside the issuer ORIGIN/stub / ORIGIN/authorize" },
-    { "action_sibling", NULL, "login", "ORIGIN/stubby/authorize" },
+    { "action_sibling", NULL, "login", "a form action inside the issuer ORIGIN/stub / ORIGIN/stubby/authorize" },
     { "action_other_host", NULL, "login", "a form action that resolves to an http URL" },
     { "login_200", NULL, "login", "200 and the consent page / 200" },
     /* 7 consent */
@@ -518,6 +523,7 @@ static const stub_case CASES[] = {
     /* 9 token */
     { "token_type_mac", NULL, "token", "token_type Bearer / mac" },
     { "no_expires", NULL, "token", "expires_in a positive integer" },
+    { "expires_zero", NULL, "token", "expires_in a positive integer" },
     { "no_refresh_token", NULL, "token", "a refresh_token / none" },
     { "token_400", NULL, "token", "200 from" },
     /* 10 mcp */
