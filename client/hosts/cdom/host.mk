@@ -144,14 +144,17 @@ check-minimal-example: wasm-cc-check
 # policy of the pages that carry it hashes its text, so it is never edited by hand.
 OAUTH_LOGIN       := hosts/cdom/oauth_login
 OAUTH_CLIENT_HTML := ../core/src/oauth/oauth_client.html
+# clean and page are two runs: one run under -j would build the page while clean deletes its build/.
 OAUTH_LOGIN_MAKE   = $(MAKE) --no-print-directory -C $(OAUTH_LOGIN) CDOM='$(abspath $(CDOM))' WASM_CC='$(WASM_CC)'
 .PHONY: gen-oauth-client check-oauth-client
 gen-oauth-client: wasm-cc-check
-	$(OAUTH_LOGIN_MAKE) clean page
+	$(OAUTH_LOGIN_MAKE) clean
+	$(OAUTH_LOGIN_MAKE) page
 	cp $(OAUTH_LOGIN)/build/login.html $(OAUTH_CLIENT_HTML)
 	@bash hosts/cdom/oauth_client.sh stamp .. '$(WASM_CC)'
 check-oauth-client: wasm-cc-check
-	$(OAUTH_LOGIN_MAKE) clean page
+	$(OAUTH_LOGIN_MAKE) clean
+	$(OAUTH_LOGIN_MAKE) page
 	@bash hosts/cdom/oauth_client.sh bytes .. '$(WASM_CC)' $(OAUTH_LOGIN)/build/login.html
 check-host-cdom: check-cdom-pin-doc check-cdom-adapter-mk check-cdom-readme-quotes check-cdom-readme-code test-host-cdom host-cdom-wasm check-minimal-example check-oauth-client
 endif
