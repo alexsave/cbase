@@ -2625,3 +2625,10 @@ The test rig runs a loop and a spawner on their own thread, as serve does.
 - backup.c: '#' allowed in the check-in URL -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
 - backup.c: control bytes below 0x1f allowed in the check-in URL -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
 - backup.c: only CR, LF, blank, DEL and '#' refused -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID` (tab, 0x01, 0x1f).
+
+## The Mac app health check compares with the app's own answer (2026-12-03: mac-app-health-app-body)
+
+providers/local/ops/mac_app.sh health(); the test is providers/local/ops/test/mac_app_test.sh, whose stub curl answers the app on 127.0.0.1 and the public name apart.
+- The repro first: on us-east-3 openloops serves its own /health ("openloops ok"), and the check that wanted "ok cbase " failed a good install. With the stub answering like openloops, the old health() -> red at `install succeeds`, `upgrade succeeds`, `an app with its own /health body is healthy` and 11 more (96 assertions, 14 failed).
+- The body comparison dropped (any two 200s pass) -> red at `upgrade fails when the public 200 is not the app's own answer` and `status reports a public 200 that is not the app's own answer`.
+- The retry dropped (one try) -> red at `upgrade waits out a public 502 at the start` (got `1 1`, want `0 3`).
