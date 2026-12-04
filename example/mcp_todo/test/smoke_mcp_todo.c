@@ -38,6 +38,7 @@
 #include "lib_proc.h"
 
 #include "num_parse.h"
+#include "../../../tools/prefix_proxy/prefix_proxy.h"
 #include "util/clock.h"
 #include "util/json.h"
 #include "util/str.h"
@@ -973,145 +974,12 @@ static void the_whole_trip(void) {
 
 // ---- the prefix-stripping proxy of (17) -----------------------------------------------------------------------
 //
-// What a Caddy `handle_path /openloops/*` in front of the app does, and nothing more: a path under PREFIX goes to the
-// server with the prefix removed; the two well-known paths RFC 9728 and RFC 8414 insert the prefix into go unchanged;
-// every other path is answered 404 here (so a URL of the flow that leaves the prefix fails the test). It sets
-// X-Forwarded-For, as the server's CBASE_TRUSTED_PROXIES expects. One request per connection, one at a time.
+// tools/prefix_proxy (README.md there): what a Caddy `handle_path /openloops/*` in front of the app does. It sets
+// X-Forwarded-For, as the server's CBASE_TRUSTED_PROXIES expects.
 
 #define PREFIX "/openloops"
-#define WK_PRM "/.well-known/oauth-protected-resource" PREFIX "/"
-#define WK_AS  "/.well-known/oauth-authorization-server" PREFIX
 
-static struct {
-    int         lfd;
-    atomic_int  stop;
-    pthread_t   th;
-    atomic_int  stripped, unchanged, refused;
-    char        refused_path[4][112];   // the method (15), a blank, 80 bytes of the target
-} g_px;
-
-// Reads one HTTP message (head and its Content-Length body) from fd into `in`.
-static bool px_read(int fd, cb_buf *in, size_t *head_len, size_t *body_len) {
-    for (;;) {
-        char *he = strstr((char *)cb_buf_cstr(in), "\r\n\r\n");
-        if (he) {
-            *head_len = (size_t)(he - (char *)in->p) + 4;
-            char *cl = strcasestr((char *)in->p, "\r\ncontent-length:");
-            size_t want = 0;
-            if (cl && cl < he) want = (size_t)strtoul(cl + strlen("\r\ncontent-length:"), NULL, 10);
-            *body_len = want;
-            if (in->len >= *head_len + want) return true;
-        }
-        struct pollfd p = { fd, POLLIN, 0 };
-        if (poll(&p, 1, 10000) <= 0) return false;
-        if (!cb_buf_reserve(in, 8192)) return false;
-        ssize_t n = recv(fd, in->p + in->len, in->cap - in->len - 1, 0);
-        if (n <= 0) return false;
-        in->len += (size_t)n;
-        in->p[in->len] = 0;
-    }
-}
-
-static void px_send_all(int fd, const void *p, size_t n) {
-    const char *b = p;
-    while (n) {
-        ssize_t w = send(fd, b, n, 0);
-        if (w <= 0) return;
-        b += w;
-        n -= (size_t)w;
-    }
-}
-
-// Where the proxy sends a client's target: the path and query for the server, or NULL for a 404 here.
-static const char *px_route(const char *target, char *up, size_t cap) {
-    const char *q = strchr(target, '?');
-    size_t pl = q ? (size_t)(q - target) : strlen(target);
-    size_t plen = strlen(PREFIX);
-    if (pl >= plen && strncmp(target, PREFIX, plen) == 0 && (pl == plen || target[plen] == '/')) {
-        if (pl == plen) snprintf(up, cap, "/%s", q ? q : "");
-        else snprintf(up, cap, "%s", target + plen);
-        atomic_fetch_add(&g_px.stripped, 1);
-        return up;
-    }
-    if ((pl > strlen(WK_PRM) && strncmp(target, WK_PRM, strlen(WK_PRM)) == 0) ||
-        (pl == strlen(WK_AS) && strncmp(target, WK_AS, pl) == 0)) {
-        atomic_fetch_add(&g_px.unchanged, 1);
-        return target;
-    }
-    return NULL;
-}
-
-static void px_serve(int cfd) {
-    cb_buf in;
-    cb_buf_init(&in);
-    size_t head_len = 0, body_len = 0;
-    char method[16], target[2048], up[2100];
-    if (px_read(cfd, &in, &head_len, &body_len) && sscanf((char *)in.p, "%15s %2047s", method, target) == 2) {
-        const char *fwd = px_route(target, up, sizeof up);
-        if (!fwd) {
-            int k = atomic_fetch_add(&g_px.refused, 1);
-            if (k < 4) snprintf(g_px.refused_path[k], sizeof g_px.refused_path[0], "%s %.80s", method, target);
-            static const char NF[] = "HTTP/1.1 404 Not Found\r\nContent-Length: 10\r\nConnection: close\r\n\r\nnot found\n";
-            px_send_all(cfd, NF, sizeof NF - 1);
-        } else {
-            // The request with the new target, and Connection and X-Forwarded-For replaced.
-            cb_buf out;
-            cb_buf_init(&out);
-            cb_buf_printf(&out, "%s %s HTTP/1.1\r\n", method, fwd);
-            const char *line = strstr((char *)in.p, "\r\n") + 2;
-            const char *end = (char *)in.p + head_len - 2;
-            while (line < end) {
-                const char *e = strstr(line, "\r\n");
-                size_t n = (size_t)(e - line) + 2;
-                if (strncasecmp(line, "x-forwarded-for:", 16) != 0 && strncasecmp(line, "connection:", 11) != 0)
-                    cb_buf_append(&out, line, n);
-                line += n;
-            }
-            cb_buf_puts(&out, "X-Forwarded-For: 198.51.100.77\r\nConnection: close\r\n\r\n");
-            cb_buf_append(&out, in.p + head_len, body_len);
-            int ufd = tc_connect(g_srv_port);
-            if (ufd >= 0) {
-                px_send_all(ufd, out.p, out.len);
-                cb_buf rs;
-                cb_buf_init(&rs);
-                size_t rh = 0, rb = 0;
-                if (px_read(ufd, &rs, &rh, &rb)) px_send_all(cfd, rs.p, rh + rb);
-                cb_buf_free(&rs);
-                close(ufd);
-            }
-            cb_buf_free(&out);
-        }
-    }
-    cb_buf_free(&in);
-    close(cfd);
-}
-
-static void *px_run(void *arg) {
-    (void)arg;
-    while (!atomic_load(&g_px.stop)) {
-        struct pollfd p = { g_px.lfd, POLLIN, 0 };
-        if (poll(&p, 1, 100) <= 0) continue;
-        int cfd = accept(g_px.lfd, NULL, NULL);
-        if (cfd >= 0) px_serve(cfd);
-    }
-    return NULL;
-}
-
-static bool px_start(int port) {
-    memset(&g_px, 0, sizeof g_px);
-    g_px.lfd = socket(AF_INET, SOCK_STREAM, 0);
-    int one = 1;
-    setsockopt(g_px.lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
-    if (g_px.lfd < 0 || bind(g_px.lfd, (struct sockaddr *)&a, sizeof a) != 0 || listen(g_px.lfd, 16) != 0) return false;
-    return pthread_create(&g_px.th, NULL, px_run, NULL) == 0;
-}
-
-static void px_stop(void) {
-    atomic_store(&g_px.stop, 1);
-    pthread_join(g_px.th, NULL);
-    close(g_px.lfd);
-}
+static pp *g_px;
 
 // ---- (17) the trip behind a path prefix -----------------------------------------------------------------------
 
@@ -1163,12 +1031,13 @@ static void the_trip_behind_a_prefix(void) {
     char v[2300], url[700];
     A(0, tp_tempdir(g_dbdir, sizeof g_dbdir) == 0);
     g_srv_port = free_port();
-    g_port = free_port();
-    A(0, g_srv_port > 0 && g_port > 0 && g_srv_port != g_port);
+    A(0, g_srv_port > 0);
+    g_px = pp_start(PREFIX, g_srv_port);
+    A(0, g_px != NULL);
+    g_port = pp_port(g_px);
     snprintf(g_origin, sizeof g_origin, "http://127.0.0.1:%d", g_port);
     const int pn = snprintf(g_pub, sizeof g_pub, "%s" PREFIX, g_origin);
     A(0, pn > 0 && (size_t)pn < sizeof g_pub);
-    A(0, px_start(g_port));
     server_start("CBASE_TRUSTED_PROXIES=127.0.0.1");
 
     first_party owner;
@@ -1180,8 +1049,10 @@ static void the_trip_behind_a_prefix(void) {
     tc_response_free(&r);
     A(17, rq("GET", "/.well-known/oauth-authorization-server", NULL, NULL, &r) == 404);
     tc_response_free(&r);
-    A(17, atomic_load(&g_px.refused) == 2);
-    atomic_store(&g_px.refused, 0);
+    A(17, pp_count(g_px, PP_REFUSED) == 2);
+    pp_kind pk;
+    char pe[300];
+    A(17, pp_entry(g_px, 0, &pk, pe, sizeof pe) && pk == PP_REFUSED);
 
     // The 401: its resource_metadata is RFC 9728 section 3.1's, the well-known segment inserted after the host.
     const char *INIT =
@@ -1355,13 +1226,15 @@ static void the_trip_behind_a_prefix(void) {
 
     // The proxy saw only what a deployment forwards: no URL left the prefix, and the two inserted well-known paths
     // went through unchanged.
-    for (int i = 0; i < 4 && i < atomic_load(&g_px.refused); i++) fprintf(stderr, "(17) refused by the proxy: %s\n", g_px.refused_path[i]);
-    A(17, atomic_load(&g_px.refused) == 0);
-    A(17, atomic_load(&g_px.unchanged) == 2);
-    A(17, atomic_load(&g_px.stripped) == 11);
+    // (The two 404s above are the first two entries and the only refusals so far.)
+    for (size_t i = 0; pp_entry(g_px, i, &pk, pe, sizeof pe); i++)
+        if (i >= 2 && pk == PP_REFUSED) fprintf(stderr, "(17) refused by the proxy: %s\n", pe);
+    A(17, pp_count(g_px, PP_REFUSED) == 2);
+    A(17, pp_count(g_px, PP_UNCHANGED) == 2);
+    A(17, pp_count(g_px, PP_STRIPPED) == 11);
 
     server_stop();
-    px_stop();
+    pp_stop(g_px);
     char p[300];
     snprintf(p, sizeof p, "%s/todo.sqlite", g_dbdir);
     unlink(p);

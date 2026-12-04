@@ -19,9 +19,8 @@
  *   (7) a host that is not loopback is refused before any socket; an unknown step is a usage error */
 #define _POSIX_C_SOURCE 200809L
 #include "harness.h"
+#include "../../prefix_proxy/prefix_proxy.h"
 
-#include <pthread.h>
-#include <stdatomic.h>
 #include <sys/stat.h>
 
 #define OWNER "owner"
@@ -31,160 +30,12 @@
 
 static char g_dir[128];
 
-/* ---- the prefix proxy ---- */
-
-/* Each server is reached through one of these. Its listening socket is bound to port 0 here, in this process, and the
+/* ---- the proxies: tools/prefix_proxy ----
+ * Each server is reached through one. Its listening socket is bound to port 0 by the proxy, in this process, and the
  * port read back, so the public URL of the server is known with nothing between the choice of a port and its use (a
  * port found free and bound later by someone else is a race). The server behind it listens on port 0 too and reports
- * its own port. An empty prefix forwards every path unchanged. */
-typedef struct {
-    int lfd, port;
-    atomic_int upstream;
-    const char *prefix;
-    atomic_int stop;
-    pthread_t th;
-    atomic_int stripped, unchanged, refused;
-} proxy;
-
-static proxy PA, PB;
-
-static bool px_read(int fd, fc_buf *in, size_t *head_len, size_t *body_len) {
-    for (;;) {
-        char *he = in->p ? strstr(in->p, "\r\n\r\n") : NULL;
-        if (he) {
-            *head_len = (size_t)(he - in->p) + 4;
-            *body_len = 0;
-            for (char *l = strstr(in->p, "\r\n"); l && l < he; l = strstr(l + 2, "\r\n"))
-                if (strncasecmp(l + 2, "content-length:", 15) == 0) {
-                    const char *v = l + 2 + 15;
-                    while (*v == ' ') v++;
-                    int64_t cl = 0;
-                    if (num_parse_i64(v, strspn(v, "0123456789"), 0, 1 << 20, &cl)) *body_len = (size_t)cl;
-                }
-            if (in->len >= *head_len + *body_len) return true;
-        }
-        struct pollfd p = { fd, POLLIN, 0 };
-        if (poll(&p, 1, 10000) <= 0) return false;
-        char tmp[4096];
-        ssize_t n = recv(fd, tmp, sizeof tmp, 0);
-        if (n <= 0) return false;
-        fc_buf_add(in, tmp, (size_t)n);
-    }
-}
-
-static void px_send(int fd, const char *p, size_t n) {
-    while (n) {
-        ssize_t w = send(fd, p, n, MSG_NOSIGNAL);
-        if (w <= 0) return;
-        p += w;
-        n -= (size_t)w;
-    }
-}
-
-/* The path the upstream gets for a client's target, or NULL for a 404 here. */
-static const char *px_route(proxy *px, const char *target, char *up, size_t cap) {
-    const char *q = strchr(target, '?');
-    size_t pl = q ? (size_t)(q - target) : strlen(target);
-    if (!px->prefix[0]) {
-        atomic_fetch_add(&px->unchanged, 1);
-        return target;
-    }
-    size_t plen = strlen(px->prefix);
-    static const char WK_PRM[] = "/.well-known/oauth-protected-resource" PREFIX "/";
-    static const char WK_AS[] = "/.well-known/oauth-authorization-server" PREFIX;
-    if (pl >= plen && strncmp(target, px->prefix, plen) == 0 && (pl == plen || target[plen] == '/')) {
-        snprintf(up, cap, "%s%s", pl == plen ? "/" : target + plen, pl == plen && q ? q : "");
-        atomic_fetch_add(&px->stripped, 1);
-        return up;
-    }
-    if ((pl > sizeof WK_PRM - 1 && strncmp(target, WK_PRM, sizeof WK_PRM - 1) == 0) || (pl == sizeof WK_AS - 1 && strncmp(target, WK_AS, pl) == 0)) {
-        atomic_fetch_add(&px->unchanged, 1);
-        return target;
-    }
-    return NULL;
-}
-
-static void px_serve(proxy *px, int cfd) {
-    fc_buf in = { 0 };
-    size_t hl = 0, bl = 0;
-    char method[16], target[2048], up[2100];
-    if (px_read(cfd, &in, &hl, &bl)) {
-        const char *sp1 = strchr(in.p, ' ');
-        const char *sp2 = sp1 ? strchr(sp1 + 1, ' ') : NULL;
-        if (sp1 && sp2 && (size_t)(sp1 - in.p) < sizeof method && (size_t)(sp2 - sp1 - 1) < sizeof target) {
-            memcpy(method, in.p, (size_t)(sp1 - in.p));
-            method[sp1 - in.p] = 0;
-            memcpy(target, sp1 + 1, (size_t)(sp2 - sp1 - 1));
-            target[sp2 - sp1 - 1] = 0;
-            const char *fwd = px_route(px, target, up, sizeof up);
-            if (!fwd) {
-                atomic_fetch_add(&px->refused, 1);
-                static const char NF[] = "HTTP/1.1 404 Not Found\r\nContent-Length: 10\r\nConnection: close\r\n\r\nnot found\n";
-                px_send(cfd, NF, sizeof NF - 1);
-            } else {
-                char url[2300];
-                snprintf(url, sizeof url, "http://127.0.0.1:%d%s", atomic_load(&px->upstream), fwd);
-                char *hdrs[32];
-                int nh = 0;
-                char *line = strstr(in.p, "\r\n") + 2;
-                char *end = in.p + hl - 2;
-                while (line < end && nh < 28) {
-                    char *e = strstr(line, "\r\n");
-                    *e = 0;
-                    if (strncasecmp(line, "host:", 5) && strncasecmp(line, "content-length:", 15) && strncasecmp(line, "connection:", 11) &&
-                        strncasecmp(line, "x-forwarded-for:", 16))
-                        hdrs[nh++] = line;
-                    line = e + 2;
-                }
-                hdrs[nh++] = "X-Forwarded-For: 198.51.100.77";
-                hdrs[nh] = NULL;
-                fc_resp r;
-                char err[200];
-                if (fc_http(method, url, (const char *const *)hdrs, bl ? in.p + hl : NULL, bl, 15000, &r, err, sizeof err)) {
-                    fc_buf out = { 0 };
-                    fc_buf_addf(&out, "HTTP/1.1 %d X\r\n", r.status);
-                    for (const char *l = r.head.p; l && *l;) {
-                        const char *e = strstr(l, "\r\n");
-                        size_t n = e ? (size_t)(e - l) : strlen(l);
-                        if (strncasecmp(l, "content-length:", 15) && strncasecmp(l, "transfer-encoding:", 18) && strncasecmp(l, "connection:", 11))
-                            fc_buf_addf(&out, "%.*s\r\n", (int)n, l);
-                        if (!e) break;
-                        l = e + 2;
-                    }
-                    fc_buf_addf(&out, "Content-Length: %zu\r\nConnection: close\r\n\r\n", r.body.len);
-                    fc_buf_add(&out, r.body.p, r.body.len);
-                    px_send(cfd, out.p, out.len);
-                    fc_buf_free(&out);
-                    fc_resp_free(&r);
-                }
-            }
-        }
-    }
-    fc_buf_free(&in);
-    close(cfd);
-}
-
-static void *px_run(void *arg) {
-    proxy *px = arg;
-    while (!atomic_load(&px->stop)) {
-        struct pollfd p = { px->lfd, POLLIN, 0 };
-        if (poll(&p, 1, 100) <= 0) continue;
-        int c = accept(px->lfd, NULL, NULL);
-        if (c >= 0) px_serve(px, c);
-    }
-    return NULL;
-}
-
-static bool px_start(proxy *px, const char *prefix) {
-    px->prefix = prefix;
-    px->lfd = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
-    socklen_t n = sizeof a;
-    if (px->lfd < 0 || bind(px->lfd, (struct sockaddr *)&a, sizeof a) != 0 || listen(px->lfd, 16) != 0 || getsockname(px->lfd, (struct sockaddr *)&a, &n) != 0)
-        return false;
-    px->port = ntohs(a.sin_port);
-    return pthread_create(&px->th, NULL, px_run, px) == 0;
-}
+ * its own port, which is given to the proxy once known. An empty prefix forwards every path unchanged. */
+static pp *PA, *PB;
 
 /* ---- the servers ---- */
 
@@ -283,20 +134,22 @@ int main(int argc, char **argv) {
 
     server a, b;
     char url_a[96], pub_b[96], mcp_a[128], mcp_b[128];
-    if (!px_start(&PA, "") || !px_start(&PB, PREFIX)) { printf("FAIL: a proxy did not start\n"); return 1; }
-    int pb = PB.port;
-    snprintf(url_a, sizeof url_a, "http://127.0.0.1:%d", PA.port);
-    snprintf(pub_b, sizeof pub_b, "http://127.0.0.1:%d" PREFIX, PB.port);
+    PA = pp_start("", 0);
+    PB = pp_start(PREFIX, 0);
+    if (!PA || !PB) { printf("FAIL: a proxy did not start\n"); return 1; }
+    int pb = pp_port(PB);
+    snprintf(url_a, sizeof url_a, "http://127.0.0.1:%d", pp_port(PA));
+    snprintf(pub_b, sizeof pub_b, "http://127.0.0.1:%d" PREFIX, pb);
     snprintf(mcp_a, sizeof mcp_a, "%s/mcp", url_a);
     snprintf(mcp_b, sizeof mcp_b, "%s/mcp", pub_b);
     if (!server_start(&a, bin, "root", url_a, "") || !make_owner(a.port)) { printf("FAIL: the root server did not start (%s/root.log)\n", g_dir); return 1; }
-    atomic_store(&PA.upstream, a.port);
+    pp_set_upstream(PA, a.port);
     if (!server_start(&b, bin, "prefix", pub_b, "127.0.0.1") || !make_owner(b.port)) {
         printf("FAIL: the prefixed server did not start (%s/prefix.log)\n", g_dir);
         server_stop(&a);
         return 1;
     }
-    atomic_store(&PB.upstream, b.port);
+    pp_set_upstream(PB, b.port);
 
     /* (1) and (2) together: each holds the 10 s rotation wait. */
     char *full_a[] = { "build/none", "--mcp-url", mcp_a, "--user", OWNER, "--password", PASSWORD, "--call", "add_todo", "{\"text\":\"from the fake\"}",
@@ -333,9 +186,9 @@ int main(int argc, char **argv) {
     CHECK(strstr(out_b, want), "(2) the server metadata is read at the inserted location, not by the fallback");
     snprintf(want, sizeof want, "form action %s/authorize", pub_b);
     CHECK(strstr(out_b, want), "(2) the form action stays under the prefix");
-    CHECK(atomic_load(&PB.refused) == 0, "(2) the proxy refused %d paths (a URL left the prefix)", atomic_load(&PB.refused));
-    CHECK(atomic_load(&PB.stripped) > 6 && atomic_load(&PB.unchanged) >= 2, "(2) the proxy routed the flow (%d stripped, %d unchanged)",
-          atomic_load(&PB.stripped), atomic_load(&PB.unchanged));
+    CHECK(pp_count(PB, PP_REFUSED) == 0, "(2) the proxy refused %d paths (a URL left the prefix)", pp_count(PB, PP_REFUSED));
+    CHECK(pp_count(PB, PP_STRIPPED) > 6 && pp_count(PB, PP_UNCHANGED) >= 2, "(2) the proxy routed the flow (%d stripped, %d unchanged)",
+          pp_count(PB, PP_STRIPPED), pp_count(PB, PP_UNCHANGED));
 
     /* (3) a wrong password */
     const char *cx3[] = { "--steps", "1-6", NULL };
@@ -386,10 +239,8 @@ int main(int argc, char **argv) {
     rc = run_fake(fake, mcp_a, OWNER, PASSWORD, cx7b, out, sizeof out);
     CHECK(rc == 2, "(7) call arguments that are not a JSON object are a usage error (exit %d)", rc);
 
-    atomic_store(&PA.stop, 1);
-    atomic_store(&PB.stop, 1);
-    pthread_join(PA.th, NULL);
-    pthread_join(PB.th, NULL);
+    pp_stop(PA);
+    pp_stop(PB);
     server_stop(&a);
     server_stop(&b);
     char cmd[300];

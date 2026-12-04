@@ -190,18 +190,19 @@ check: fake-stripe-test
 # Three programs drive it: test_units (the strict JSON reader, the loopback-only URL rule, the HTTP client's framing),
 # test_stub (a stub server that is right in one case and wrong in one thing in each of the others, so each step's
 # refusal is held), and test_trip (the real example/mcp_todo server, at the root of an origin and behind a path prefix
-# through a prefix-stripping proxy, with the wrong-password and consent-deny cases). Seconds, except the 10 s the
-# refresh rotation waits out; no network beyond loopback, no npm; part of check. `make fake-claude-asan` is the same
+# through tools/prefix_proxy's prefix-stripping proxy, with the wrong-password and consent-deny cases). Seconds, except the 10 s the
+# refresh rotation waits out; the prefix case runs through tools/prefix_proxy (its README.md); no network beyond loopback, no npm; part of check. `make fake-claude-asan` is the same
 # with the fake and the tests built under AddressSanitizer and UBSan.
 FC_DIR := tools/fake_claude
+PP_DIR := tools/prefix_proxy
 FC_SRC := $(FC_DIR)/fake_claude.c $(FC_DIR)/fc_json.c $(FC_DIR)/fc_http.c lib/sha256.c lib/b64/b64.c
-FC_HDRS := $(wildcard $(FC_DIR)/*.h $(FC_DIR)/test/harness.h) lib/num_parse.h lib/rng.h lib/fnv.h lib/sha256.h lib/b64/b64.h
+FC_HDRS := $(wildcard $(FC_DIR)/*.h $(FC_DIR)/test/harness.h) $(PP_DIR)/prefix_proxy.h lib/num_parse.h lib/rng.h lib/fnv.h lib/sha256.h lib/b64/b64.h
 FC_CFLAGS := -std=c11 -O1 -g -Wall -Wextra -Werror -pthread -Ilib
 FC_ASAN_FLAGS := -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer
 FC_TESTS := test_units test_stub test_trip
 FC_TEST_SRC_test_units := $(FC_DIR)/fc_http.c $(FC_DIR)/fc_json.c
 FC_TEST_SRC_test_stub := $(FC_DIR)/fc_http.c lib/sha256.c lib/b64/b64.c
-FC_TEST_SRC_test_trip := $(FC_DIR)/fc_http.c
+FC_TEST_SRC_test_trip := $(FC_DIR)/fc_http.c $(PP_DIR)/prefix_proxy.c
 FC_SERVER := example/mcp_todo/build/cbase
 # $(call FC_RULES,<suffix>,<extra flags>): build/fake_claude<suffix> and the three tests in build/fake_claude_test<suffix>.
 define FC_RULES
@@ -222,6 +223,35 @@ $(eval $(call FC_RULES,,))
 $(eval $(call FC_RULES,_asan,$(FC_ASAN_FLAGS)))
 $(foreach t,$(FC_TESTS),$(eval $(call FC_TEST_DEPS,,$(t))))
 $(foreach t,$(FC_TESTS),$(eval $(call FC_TEST_DEPS,_asan,$(t))))
+# THE PREFIX PROXY (tools/prefix_proxy/README.md): what Caddy's handle_path of a prefix does in front of an app, for a test.
+# `make build/prefix_proxy` builds the program (`prefix_proxy --upstream PORT --prefix /openloops [--port-file FILE]`) from
+# a product's cbase submodule as `make -C cbase build/prefix_proxy` builds build/fake_claude; the library
+# (prefix_proxy.h) is linked by test_trip and the example's smoke. Its own test (rule, headers, the program's
+# --port-file and SIGTERM) is part of check; `make prefix-proxy-asan` runs it under AddressSanitizer and UBSan.
+PP_SRC := $(PP_DIR)/prefix_proxy.c
+PP_HDRS := $(PP_DIR)/prefix_proxy.h
+build/prefix_proxy: $(PP_DIR)/main.c $(PP_SRC) $(PP_HDRS)
+	@mkdir -p $(@D)
+	@echo "  CC   $@"
+	@$(CC) $(FC_CFLAGS) -o $@ $(PP_DIR)/main.c $(PP_SRC)
+build/prefix_proxy_asan: $(PP_DIR)/main.c $(PP_SRC) $(PP_HDRS)
+	@mkdir -p $(@D)
+	@echo "  CC   $@"
+	@$(CC) $(FC_CFLAGS) $(FC_ASAN_FLAGS) -o $@ $(PP_DIR)/main.c $(PP_SRC)
+build/prefix_proxy_test: $(PP_DIR)/test/test_prefix_proxy.c $(PP_SRC) $(PP_HDRS)
+	@mkdir -p $(@D)
+	@echo "  CC   $@"
+	@$(CC) $(FC_CFLAGS) -o $@ $(PP_DIR)/test/test_prefix_proxy.c $(PP_SRC)
+build/prefix_proxy_test_asan: $(PP_DIR)/test/test_prefix_proxy.c $(PP_SRC) $(PP_HDRS)
+	@mkdir -p $(@D)
+	@echo "  CC   $@"
+	@$(CC) $(FC_CFLAGS) $(FC_ASAN_FLAGS) -o $@ $(PP_DIR)/test/test_prefix_proxy.c $(PP_SRC)
+.PHONY: prefix-proxy-test prefix-proxy-asan
+prefix-proxy-test: build/prefix_proxy build/prefix_proxy_test
+	@echo "== prefix_proxy"; build/prefix_proxy_test build/prefix_proxy
+prefix-proxy-asan: build/prefix_proxy_asan build/prefix_proxy_test_asan
+	@echo "== prefix_proxy (asan)"; build/prefix_proxy_test_asan build/prefix_proxy_asan
+check: prefix-proxy-test
 # The example server is built by its own Makefile, unchanged. Under check the example's smoke builds it too, so this waits
 # for that one (two makes in one build directory would race).
 .PHONY: fake-claude-server fake-claude-test fake-claude-asan
