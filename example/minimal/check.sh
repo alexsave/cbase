@@ -11,6 +11,15 @@
 #     answer to its call. That needs Node 22 or later and Chrome (CHROME names one), which only this
 #     test needs: without them it is skipped and said, unless MINIMAL_E2E=1 (CI) makes it a failure.
 #
+# Then the same app behind cbase's tools/prefix_proxy at /openloops (what Caddy's handle_path
+# /openloops/* does in front of an app: the prefix stripped, every other path 404), as a product
+# serves it under a path prefix:
+#
+#   * GET /openloops/api/hello answers 200 "hello from cbase", and GET /openloops/ is the page;
+#   * the page in Chrome at /openloops/ shows "hello from cbase": the adapter sent its call under the
+#     page's base path, /openloops/api/hello (a call sent on the origin's root, /api/hello, is the
+#     proxy's 404 and the page says "the server did not answer"), and the proxy routed it.
+#
 #   bash example/minimal/check.sh [<make>] [<cdom checkout>]
 #
 # client/hosts/cdom/host.mk's check-minimal-example runs it with cdom at the pin (part of
@@ -24,7 +33,12 @@ MAKE_BIN="${1:-make}"
 CDOM_DIR="${2:-}"
 T="$(mktemp -d)"
 MPID=""
+PPPID=""
 cleanup() {
+  if [ -n "$PPPID" ]; then
+      kill -TERM "$PPPID" 2>/dev/null || true
+      wait "$PPPID" 2>/dev/null || true
+  fi
   if [ -n "$MPID" ]; then
     pkill -TERM -P "$MPID" 2>/dev/null || true
     kill -TERM "$MPID" 2>/dev/null || true
@@ -97,6 +111,50 @@ elif [ "${MINIMAL_E2E:-}" = 1 ]; then
   fail "the page in Chrome: MINIMAL_E2E=1, and no Node 22 or later or no Chrome (CHROME='${CHROME:-}')"
 else
   echo "skip  minimal example: the page in Chrome (it needs Node 22 or later and Chrome; CHROME names one)"
+fi
+
+# THE PAGE UNDER A PATH PREFIX: the proxy, built from this cbase (tools/prefix_proxy/README.md), in front
+# of the server above.
+root="$HERE/../.."
+port="${url#http://127.0.0.1:}"
+port="${port%/}"
+if ! "$MAKE_BIN" --no-print-directory -C "$root" build/prefix_proxy > "$T/pp_build" 2>&1; then
+    fail "make build/prefix_proxy failed"; cat "$T/pp_build"
+else
+    "$root/build/prefix_proxy" --upstream "$port" --prefix /openloops --port-file "$T/pp_port" 2> "$T/pp_err" &
+    PPPID=$!
+    n=0
+    until [ -s "$T/pp_port" ] || [ "$n" -gt 100 ]; do
+        kill -0 "$PPPID" 2>/dev/null || break
+        sleep 0.05; n=$((n + 1))
+    done
+    if [ ! -s "$T/pp_port" ]; then
+        fail "the prefix proxy did not come up"; cat "$T/pp_err"
+    else
+        purl="http://127.0.0.1:$(cat "$T/pp_port")/openloops/"
+        got="$(curl -s --max-time 5 -w ' %{http_code}' "${purl}api/hello" || true)"
+        if [ "$got" = "hello from cbase
+ 200" ]; then ok "behind the prefix proxy, GET /openloops/api/hello answers 200 'hello from cbase'"
+        else fail "behind the prefix proxy, GET /openloops/api/hello answered '$got', not 200 'hello from cbase'"; fi
+        code="$(curl -s --max-time 5 -o "$T/ppage.html" -w '%{http_code}' "$purl" || true)"
+        if [ "$code" = 200 ] && cmp -s "$T/ppage.html" "$T/page.html"; then ok "behind the prefix proxy, GET /openloops/ is the page"
+        else fail "behind the prefix proxy, GET /openloops/ answered $code, or not the page GET / is"; fi
+        if [ -n "$chrome" ] && node -e 'process.exit(typeof WebSocket === "function" ? 0 : 1)' 2>/dev/null; then
+            routed="$(grep -c '^routed /openloops/api/hello' "$T/pp_err" || true)"
+            if CHROME="$chrome" node "$HERE/e2e.mjs" "$cdp_cdom" "$purl"; then
+                # The browser's own call, after the curl one: the proxy routed it under the prefix.
+                if [ "$(grep -c '^routed /openloops/api/hello' "$T/pp_err" || true)" -gt "$routed" ]; then
+                    ok "behind the prefix proxy, the page's call went to /openloops/api/hello"
+                else fail "behind the prefix proxy, the page's call never reached /openloops/api/hello"; cat "$T/pp_err"; fi
+            else
+                fails=$((fails + 1)); echo "---- prefix proxy"; cat "$T/pp_err"
+            fi
+        elif [ "${MINIMAL_E2E:-}" = 1 ]; then
+            fail "the page in Chrome behind the prefix proxy: MINIMAL_E2E=1, and no Node 22 or later or no Chrome"
+        else
+            echo "skip  minimal example: the page in Chrome behind the prefix proxy (it needs Node 22 or later and Chrome)"
+        fi
+    fi
 fi
 
 if [ "$fails" -gt 0 ]; then show; echo "minimal example: $fails failure(s)"; exit 1; fi
