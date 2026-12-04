@@ -68,10 +68,15 @@ stdin_case
 
 # A signal to run_one.sh itself mid-run (make check stopped with kill, or its terminal closed): the run directory goes,
 # and run_one dies of that same signal. The command is still running when the signal comes.
+sig_cases=0
 signal_case() {
     local sig=$1 want=$2 base="$outer/sig$1" log="$outer/sig$1.log" n=0 rc=0
     mkdir "$base"
-    TMPDIR=$base bash "$run_one" "$log" 'mkdir "$TMPDIR/x" && echo started > "$TMPDIR/x/f" && sleep 30' &
+    # The run's sleep carries a duration no other process has: 30 s and this test's pid and case as a fraction, so the
+    # check below finds this run's sleep, never another agent's or an earlier case's.
+    sig_cases=$((sig_cases + 1))
+    local mark="30.$$0$sig_cases"
+    TMPDIR=$base bash "$run_one" "$log" "mkdir \"\$TMPDIR/x\" && echo started > \"\$TMPDIR/x/f\" && sleep $mark" &
     local pid=$!
     until [ -n "$(find "$base" -name f 2>/dev/null)" ] || [ $n -gt 100 ]; do sleep 0.05; n=$((n + 1)); done
     local t0=$SECONDS
@@ -82,8 +87,11 @@ signal_case() {
     local left
     left=$(find "$base" -mindepth 1 | wc -l | tr -d ' ')
     # The run's own grandchild (its sleep) goes with its process group.
-    n=0; while pgrep -fx 'sleep 30' > /dev/null && [ $n -lt 40 ]; do sleep 0.05; n=$((n + 1)); done
-    if pgrep -fx 'sleep 30' > /dev/null; then echo "FAIL sig$sig: the run's sleep outlived it"; fails=$((fails + 1)); fi
+    n=0; while pgrep -fx "sleep $mark" > /dev/null && [ $n -lt 40 ]; do sleep 0.05; n=$((n + 1)); done
+    if pgrep -fx "sleep $mark" > /dev/null; then
+        echo "FAIL sig$sig: the run's sleep ($mark) outlived it"; fails=$((fails + 1))
+        pkill -fx "sleep $mark"
+    fi
     if [ "$rc" != "$want" ]; then echo "FAIL sig$sig: run_one exited $rc, want $want (died of SIG$sig)"; fails=$((fails + 1)); fi
     if [ "$left" != 0 ]; then
         echo "FAIL sig$sig: $left entries left under the base:"; find "$base" -mindepth 1 | sed 's/^/    /'
