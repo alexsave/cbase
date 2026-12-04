@@ -864,6 +864,7 @@ static void uri_encode(char *dst, size_t cap, const char *s) {
 static bool sigv4_header_ok(const request *r) {
     const char *auth = header(r, "Authorization"), *date = header(r, "x-amz-date");
     if (!auth || !date || strlen(date) < 8) return false;
+    if (header(r, "x-amz-security-token")) return false;   // the fake issues no session credentials: one is a stray
     const char *cr = strstr(auth, "Credential="), *sh = strstr(auth, "SignedHeaders="), *sg = strstr(auth, "Signature=");
     if (!cr || !sh || !sg) return false;
     char scope[128], names[256], sig[80];

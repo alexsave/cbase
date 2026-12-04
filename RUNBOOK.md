@@ -86,6 +86,35 @@ A hook that runs past `CBASE_BACKUP_HOOK_TIMEOUT_S` gets SIGTERM for its whole g
 A failing hook counts as a failed off-site step and not as a failed backup: the daily stays, `off-site failed` rises, and the check-in (below) says fail.
 The hook runs again with the next day's daily; it is not retried within the day.
 
+### An off-site hook for S3
+
+`build/cbase-offsite-s3` is a hook (`CBASE_BACKUP_HOOK=/abs/path/build/cbase-offsite-s3`) that puts each daily into an S3 bucket.
+It is built with the aws provider and uses cbase's own S3 client and SigV4 signer.
+Its one argument is the daily's path, a file named `YYYY-MM-DD`; the object is `<prefix>daily/YYYY-MM-DD.sqlite`, and a later daily of the same date replaces it.
+On success it writes `offsite-s3: put s3://BUCKET/KEY (N bytes)` on stderr and exits 0; a refusal or a failed put writes one line saying why and exits 1, which serve logs and counts as a failed off-site step.
+
+Its credentials are in a config file, since serve's environment reaches a hook without `AWS_SECRET_ACCESS_KEY` and the other withheld names.
+`OFFSITE_S3_CONF=/abs/path/offsite-s3.conf` in serve's environment file names it (the name is neither a `CBASE_` name nor one of the withheld suffixes, so it passes).
+The config file is owned by the user that runs serve and has mode 600 (`chmod 600 PATH`); the hook refuses a file that group or other can read, and says so.
+Blank lines, `#` lines and `[section]` lines are ignored; every other line is `key = value`, with each of these five keys exactly once:
+
+```
+[offsite]
+aws_access_key_id = AKIA...
+aws_secret_access_key = ...
+region = us-east-1
+bucket = my-backups
+prefix = openloops/
+```
+
+The prefix ends with `/`, does not start with one, and has no `.` or `..` segment.
+These credentials replace any `AWS_*` variable in the hook's environment.
+An unknown key, a repeated key or a line of another shape is refused with its line number; the secret and the access key id are never written to the log.
+
+The IAM user for the key needs `s3:PutObject` on `arn:aws:s3:::BUCKET/PREFIX*` and nothing else: no get, list or delete, so a stolen key cannot read or remove a backup.
+A bucket with versioning on keeps every put, so a replaced daily stays recoverable.
+Another destination (another machine, another cloud) is another hook: change `CBASE_BACKUP_HOOK` and nothing else, since the backup code knows no destination.
+
 The check-in: `CBASE_BACKUP_PING_URL` (healthchecks.io's ping URL, say) gets a POST after each daily copy whose hook, if there is one, exited 0, and `<url>/fail` (before any query) after a failure.
 A run of failed backups is told on the first and then on every tenth, not on every tick; the next successful backup says the check recovered (a POST to the plain URL), even when the day's daily is already done.
 Set the check's period to a day plus a grace.
