@@ -89,6 +89,9 @@
 //     commands end with), ssm-match=SUBSTR with ssm-match-status=S, ssm-match-code=N and
 //     ssm-match-out=TEXT (a command whose comment contains SUBSTR ends with those instead; ssm-match=
 //     with nothing clears it). GET /_fake/template?stack=NAME answers the template the stack holds.
+//     GET /_fake/gather answers "held H want W": H the GetObject answers the gather holds now (asked,
+//     waiting for the rest), W what it waits for (0 when no gather is set), so a test can wait until a
+//     call is inside the gather before it acts on it.
 //
 // Every request is one line of the log: "<METHOD> <path> <status>" for S3 (a PutObject with its
 // precondition and its headers), "CFN <Action> ...", "ACM ...", "R53 ...", "CF ...". One thread per
@@ -2509,6 +2512,14 @@ static void ssm(int fd, const request *r, const char *op) {
 
 // POST /_fake/gather?n=N, and POST /_fake/set?<knob>=<value> for the CloudFormation scripts.
 static void control(int fd, const request *r) {
+    if (strcmp(r->path, "/_fake/gather") == 0 && strcmp(r->method, "GET") == 0) {   // the gather's state
+        sb b = { 0 };
+        pthread_mutex_lock(&g_mu);
+        sb_add(&b, "held %d want %d\n", g_gather_seen, g_gather_want);
+        pthread_mutex_unlock(&g_mu);
+        respond_sb(fd, 200, "text/plain", &b);
+        return;
+    }
     if (strcmp(r->path, "/_fake/template") == 0) {   // GET /_fake/template?stack=NAME: the template it holds
         char *name = form_get(r->query, "stack");
         sb b = { 0 };
