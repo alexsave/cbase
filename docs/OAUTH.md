@@ -20,6 +20,7 @@ The pieces:
 | `GET` and `POST /authorize` (validation, login, consent, the code) | `core/src/oauth/oauth_authorize.c` |
 | The pages (login, consent, error) and their headers | `core/src/oauth/oauth_pages.c` |
 | Passkeys on the login page (section 4.2): the WebAuthn checks, the CBOR reader | `core/src/auth/webauthn.c`, `lib/cbor/cbor.c`, the steps in `oauth_authorize.c` |
+| The browser client that runs the passkey ceremony (section 4.2) | `client/hosts/cdom/oauth_login/login.c`, built into `core/src/oauth/oauth_client.html` |
 | `POST /token` and `POST /revoke`, client authentication | `core/src/oauth/oauth_token.c` |
 | The pure parts: PKCE, redirect URIs, form and query parsing | `core/src/oauth/pkce.c`, `redirect.c`, `form.c` |
 | The signed form tokens, the issuer, the resource, scopes, client lookup | `core/src/oauth/oauth.c` |
@@ -166,7 +167,7 @@ Then the address's login bucket (20 per 5 minutes) and the step:
 | `passkey_add` (only with `CBASE_OAUTH_PASSKEYS=1`) | Checks the consent `csrf` and its `user`, then the new credential in `passkey_client_data` and `passkey_attestation` (section 4.2) | `200` consent page again; `400` consent page with "The passkey could not be added. Try again, or continue without one"; `403` page for a bad `csrf` |
 
 Any other step is `400`, and so are `passkey` and `passkey_add` while passkeys are off (the same page as any unknown step); a body that is not a form is `415`.
-The pages carry `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Pragma: no-cache`.
+The pages carry `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Pragma: no-cache`; a page that carries the passkey client has the policy of section 4.2.
 The login and consent pages add the request's validated redirect URI to `form-action` (`form-action 'self' http://127.0.0.1:57002/callback`), with or without a passkey: Chrome and Safari hold `form-action` to the redirect that follows a form's POST, and the POST to `/authorize` ends in the 302 to the client.
 It is the exact URI, because a loopback port changes per request (RFC 8252): its scheme, host, port and path, the query left out, with `;`, `,` and any other byte outside a path's characters percent-encoded (`oauth_pages.h` `cb_page_csp_for`).
 `example/mcp_todo/test/oauth_browser.mjs` signs in through headless Chrome and must reach a loopback listener with the code.
@@ -338,8 +339,7 @@ The address matters because every limit above and the sign-in buckets are per ad
 
 ### 4.2 Passkeys
 
-The server's side of passkeys is built and tested, and the browser's side is the cdom client (U10b), not built yet: until it is, `CBASE_OAUTH_PASSKEYS=1` refuses the start with "passkeys need the cdom client, not built yet" (`config.c`), so nothing half-works, and no page carries a script.
-The rest of this section describes passkeys as they work once the client exists.
+The server's side is `webauthn.c`, the store and the two steps of `oauth_authorize.c`; the browser's side is the browser client (`client/hosts/cdom/oauth_login/login.c`, a C app on cdom), which the pages that offer a passkey carry.
 
 With `CBASE_OAUTH_PASSKEYS=1` a person can sign in on the login page with a passkey (a WebAuthn discoverable credential) instead of the password, and can add one from the consent page after a password sign-in.
 It is off by default, and with it off the login and consent pages are byte for byte the pages before passkeys existed, and the two steps are refused as any unknown step is (`off_pages_match_the_golden`, `off_endpoint_pages_are_as_before`, `off_has_no_steps` in `core/test/unit_oauth_passkey.c`).
@@ -382,8 +382,33 @@ The flow:
 
 Every passkey step is a `POST /authorize`, so it takes the address's login bucket (20 per 5 minutes) like a password attempt.
 With passkeys on, the login page's `GET /authorize` takes the same bucket, because it writes a challenge row: a page past the bucket is a `429` that writes none.
-A page that offers a passkey is sent with the same `Content-Security-Policy` as every login and consent page (section 4.1): the request's redirect URI in `form-action`, and no script.
-What the cdom client needs added to it is U10b's to say.
+#### The browser client
+
+The pages stay the server's: `oauth_pages.c` renders them, and the client draws nothing.
+It is a C app (`client/hosts/cdom/oauth_login/login.c`, about 7 KB of WebAssembly) that does four things:
+
+1. It shows the passkey form (`hidden` until now) when the browser has `PublicKeyCredential` and the page is a secure context (https, or `localhost`), and otherwise leaves the page as served.
+2. On a click of that form's button, a user gesture, it reads the form's `data-` attributes, decodes each base64url value strictly with `lib/b64` (the codec the server checks with), and calls `navigator.credentials.get` (login) or `create` (consent).
+3. It writes the answer into the form's hidden fields as base64url (`passkey_id`, `passkey_client_data`, `passkey_auth_data`, `passkey_signature`, `passkey_user_handle`, or `passkey_client_data` and `passkey_attestation`) and submits the form, which is the whole wire.
+   A field that would pass 2048 characters, the server's form cap, is never written and the form is not submitted.
+4. A cancelled prompt leaves the page as it is; a browser that refuses or cannot do the ceremony hides the passkey form, and the password form is what remains.
+
+How the client reaches the page: the page carries two inline scripts just before `</body>`, the string table and then the browser framework's shim with the module bundled into it as a `data:` URL, the one file `core/src/oauth/oauth_client.html`.
+That file is a build product kept in the tree, so the server's own build is C and make alone: `make -C client gen-oauth-client` writes it from `client/hosts/cdom/oauth_login`, and `make -C client check-oauth-client` (in `check-host-cdom`) builds it again and refuses a file that is not what the sources make.
+`cbase.mk` embeds it as `cbase_oauth_client_html`.
+A page that offers no passkey (the passkeys setting off, a login page answered `429`, a consent page with nothing to offer) is the page without it, byte for byte, with the policy of section 4.1.
+
+The policy of a page that carries the client names each script by the SHA-256 of its text, worked out from the same file the page carries (`oauth_pages.c`, `cb_page_csp_client_for`), so the two cannot differ:
+
+```
+Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-<table>' 'sha256-<shim>' 'wasm-unsafe-eval'; connect-src data:; form-action 'self' <the request's redirect URI>; frame-ancestors 'none'; base-uri 'none'
+```
+
+- `script-src` holds the two hashes and `'wasm-unsafe-eval'` (the policy's word for compiling WebAssembly, which does not allow `eval` of text); `'unsafe-inline'` stays `style-src`'s alone, and the hashes are the only script sources, so a script a route of the app serves is never run by these pages.
+- `connect-src data:` is the module's own fetch: it is a `data:` URL inside the page, and no network address is contacted.
+- Chosen over serving `/oauth/client.js` and `/oauth/client.wasm` from fixed routes (which would add two routes, `script-src 'self'` and `connect-src 'self'`) by measurement: the client adds 35,002 bytes to a page that offers a passkey (15,569 gzipped, 13,888 with brotli), against a login page of about 5 KB; a person meets it once per authorization, never on an API call, and the pages are `no-store` whichever way they carry it.
+- The hashes change when the client is rebuilt (`gen-oauth-client`); nothing else changes.
+
 A passkey field is at most 2048 characters of base64url (the form reader's value cap), so a client data or an attestation object is at most 1536 bytes.
 
 ## 5. Storage
@@ -443,7 +468,7 @@ Foolish's, amgi's and every first-party client's tokens are version 1 and are ve
 | Code replay | The code is spent atomically on first use; a second use revokes the session the first made; a code lives 60 seconds and is bound to its client and redirect URI | `replay_revokes_the_session`, `code_exchange_refusals`, `oauth_code_double_take` (conformance), smoke (7) and (13) |
 | CSRF on login and consent | Each form carries a stateless HMAC token (key derived from `CBASE_JWT_SECRET`, domain-separated) bound to the authorization request and, for consent, to the account that just proved its password; checked in constant time; 15 and 5 minutes. The flow keeps its state in these tokens alone, so it sets no cookie for a forged request to ride | `csrf_is_required_and_bound` (`unit_oauth_flow.c`), `form_tokens_*` (`unit_oauth.c`), `fz_oauth_form` |
 | Clickjacking | `X-Frame-Options: DENY` and `frame-ancestors 'none'` on every page | `pages_escape_and_carry_headers`, `fz_oauth_authorize` (the headers on every page) |
-| XSS through the client's name, `state` or any field | One escape function is the only way text enters the markup; the markup is fixed text with one inline style, and the CSP is `default-src 'none'` with `style-src 'unsafe-inline'` | `pages_escape_and_carry_headers` (a name and a state holding `<script>`), `fz_oauth_authorize` |
+| XSS through the client's name, `state` or any field | One escape function is the only way text enters the markup; the markup is fixed text with one inline style (and, on a page that offers a passkey, the browser client's two scripts, which carry no page data), and the CSP is `default-src 'none'` with `style-src 'unsafe-inline'` and the scripts' hashes | `pages_escape_and_carry_headers` (a name and a state holding `<script>`), `fz_oauth_authorize` |
 | Credential guessing and lockout | The login takes the platform's sign-in buckets (20 per address, 10 per account in 5 minutes) and the account lockout (5 failures, then 30 seconds doubling to 15 minutes), and the address's login bucket (20 per 5 minutes) | `lockout_through_the_form`, `authorize_is_rate_limited`, smoke (15) |
 | User enumeration by answer or timing | A wrong password, an unknown name and a malformed name give the same page byte for byte, and an unknown name costs one bcrypt verify against a dummy hash. The token endpoint spends the same hash and compare for an unknown client id | `login_failures_look_alike`, `client_authentication` |
 | Token audience confusion | A version 2 token names its resource as `aud`; `cb_oauth_require` refuses another audience; one rule with one owner in each direction (section 6) | `audience_rule`, `require_refuses_what_is_not_a_token_for_this_resource` |
@@ -461,7 +486,7 @@ Foolish's, amgi's and every first-party client's tokens are version 1 and are ve
 | A passkey without a person | UP and UV are both required, every time | `registration_refusals`, `assertion_refusals`, `sign_in_refusals` |
 | Attestation | Attestation `"none"` is requested and no attestation statement is verified: the format is recorded, and nothing about the authenticator's make or model is trusted. A passkey proves possession of its key and user verification as the authenticator reports it, and that is all it is taken to prove | `registration_passes` (a `packed` format accepted and recorded) |
 | Malformed passkey bytes | A strict CBOR reader (definite lengths, shortest form, no tags or floats, no duplicate map keys, depth and size limits) and a strict authenticator data reader; RS256 and unknown algorithms refused | `lib/cbor/cbor_test.c`, `auth_data_reader`, `add_refusals`, `fz_cbor`, `fz_webauthn` |
-| Script on the login page | None: the browser's side of passkeys is the cdom client (U10b), and until it exists `CBASE_OAUTH_PASSKEYS=1` refuses the start | `oauth_passkeys_setting` (unit_config), `on_the_pages_offer_a_passkey` |
+| Script on the login page | Only on a page that offers a passkey, and only the browser client's two inline scripts, each named in `script-src` by its SHA-256 (never `'unsafe-inline'`, never `'self'`); every other page is `default-src 'none'` with a style | `on_the_pages_offer_a_passkey`, `check_page` (`unit_oauth_passkey.c`), `oauth_browser.mjs` (a real browser: no policy violation) |
 | SSRF | Not applicable: every answer is built from the store and the configuration, and a URL a client names is compared and redirected to, never fetched (Client ID Metadata Documents, which would fetch one, are left out, section 9) | not applicable |
 
 The smoke numbers are the assertions in `example/mcp_todo/test/smoke_mcp_todo.c`.
