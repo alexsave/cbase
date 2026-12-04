@@ -895,6 +895,7 @@ static void sign_in_refusals(void) {
         { "refused: challenge", { .challenge = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" } },   // never issued
     };
     for (size_t i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
+        refill();   // the page's GET and the POST each take the address's bucket
         login_page(&fl);
         uint64_t seq = cb_log_last_seq();
         T_EQ_INT(sign_in(&fl, &c, handle, &CASES[i].m), 401);
@@ -1109,10 +1110,39 @@ static void passkey_attempts_are_limited(void) {
         if (st == 401) refused++;
         else if (st == 429) limited++;
     }
-    T_EQ_INT(refused, 20);
-    T_EQ_INT(limited, 5);
+    T_EQ_INT(refused, 19);   // the page's GET took one of the address's 20
+    T_EQ_INT(limited, 6);
     T_CHECK(body_has("Too many attempts") && !body_has("data-passkey"));   // a limited page issues no ceremony
     sa_free(&c);
+    teardown();
+}
+
+// The login page's GET takes the same bucket when passkeys are on: past it the page is a 429 and writes no challenge
+// row, so an address cannot grow the challenge table by fetching the page.
+static void the_login_page_get_is_limited_and_writes_no_row(void) {
+    setup();
+    flow fl;
+    fresh(&fl, "none", REDIRECT);
+    login_page(&fl);
+    int n = auth_fakestore_challenges(g_ctx.store);
+    T_CHECK(n >= 1);
+    authz_args a = args_for(fl.client_id);
+    int ok = 0, limited = 0;
+    for (int i = 0; i < 40; i++) {
+        int st = authorize(&a);
+        if (st == 200) { ok++; n = auth_fakestore_challenges(g_ctx.store); }
+        else if (st == 429) limited++;
+    }
+    T_EQ_INT(ok, 19);        // the page above took one of the address's 20
+    T_EQ_INT(limited, 21);
+    T_CHECK(body_has("Too many attempts") && !body_has("data-passkey"));
+    T_EQ_INT(auth_fakestore_challenges(g_ctx.store), n);   // a 429 page wrote no row
+    // With passkeys off the GET takes no bucket (the page is as before): the same 40 fetches all answer 200.
+    g_cfg.oauth_passkeys = false;
+    refill();
+    int off_ok = 0;
+    for (int i = 0; i < 40; i++) if (authorize(&a) == 200) off_ok++;
+    T_EQ_INT(off_ok, 40);
     teardown();
 }
 
@@ -1167,6 +1197,7 @@ int main(void) {
     T_RUN(sign_in_refusals);
     T_RUN(add_refusals);
     T_RUN(passkey_attempts_are_limited);
+    T_RUN(the_login_page_get_is_limited_and_writes_no_row);
     T_RUN(a_store_without_passkeys_refuses_to_start);
     T_RUN(logs_hold_no_passkey_bytes);
     return T_DONE();
