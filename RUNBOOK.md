@@ -86,6 +86,15 @@ A hook that runs past `CBASE_BACKUP_HOOK_TIMEOUT_S` gets SIGTERM for its whole g
 A failing hook counts as a failed off-site step and not as a failed backup: the daily stays, `off-site failed` rises, and the check-in (below) says fail.
 The hook runs again with the next day's daily; it is not retried within the day.
 
+The check-in: `CBASE_BACKUP_PING_URL` (healthchecks.io's ping URL, say) gets a POST after each daily copy whose hook, if there is one, exited 0, and `<url>/fail` (before any query) after a failure.
+A run of failed backups is told on the first and then on every tenth, not on every tick; the next successful backup says the check recovered (a POST to the plain URL), even when the day's daily is already done.
+Set the check's period to a day plus a grace.
+A check-in that does not get through is logged and never fails a backup.
+The log names the host and never the URL.
+
+The status: every backup writes one INFO line, `backup status: last ok <time>, last daily <time>, ok=N failed=N dailies=N off-site ok=N off-site failed=N; last failure <time>: <reason>` (UTC, `never` before the first).
+The status is `cb_backup_get_status` (`backup.h`) and that INFO line per backup; the admin console's view of it comes later.
+
 ### An off-site hook for S3
 
 `build/cbase-offsite-s3` is a hook (`CBASE_BACKUP_HOOK=/abs/path/build/cbase-offsite-s3`) that puts each daily into an S3 bucket.
@@ -114,15 +123,6 @@ An unknown key, a repeated key or a line of another shape is refused with its li
 The IAM user for the key needs `s3:PutObject` on `arn:aws:s3:::BUCKET/PREFIX*` and nothing else: no get, list or delete, so a stolen key cannot read or remove a backup.
 A bucket with versioning on keeps every put, so a replaced daily stays recoverable.
 Another destination (another machine, another cloud) is another hook: change `CBASE_BACKUP_HOOK` and nothing else, since the backup code knows no destination.
-
-The check-in: `CBASE_BACKUP_PING_URL` (healthchecks.io's ping URL, say) gets a POST after each daily copy whose hook, if there is one, exited 0, and `<url>/fail` (before any query) after a failure.
-A run of failed backups is told on the first and then on every tenth, not on every tick; the next successful backup says the check recovered (a POST to the plain URL), even when the day's daily is already done.
-Set the check's period to a day plus a grace.
-A check-in that does not get through is logged and never fails a backup.
-The log names the host and never the URL.
-
-The status: every backup writes one INFO line, `backup status: last ok <time>, last daily <time>, ok=N failed=N dailies=N off-site ok=N off-site failed=N; last failure <time>: <reason>` (UTC, `never` before the first).
-The status is `cb_backup_get_status` (`backup.h`) and that INFO line per backup; the admin console's view of it comes later.
 
 ## 3. The local provider on a VM
 
