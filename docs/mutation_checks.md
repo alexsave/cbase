@@ -2625,3 +2625,24 @@ The test rig runs a loop and a spawner on their own thread, as serve does.
 - backup.c: '#' allowed in the check-in URL -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
 - backup.c: control bytes below 0x1f allowed in the check-in URL -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID`.
 - backup.c: only CR, LF, blank, DEL and '#' refused -> `the_settings_are_refused_when_they_do_not_hold` `prepare(g_db) == CB_E_INVALID` (tab, 0x01, 0x1f).
+
+## The S3 off-site hook (2026-12-04: offsite-s3-hook)
+
+Each mutant was built, `build/test/smoke_offsite_s3 build/test/fake_aws build/cbase-offsite-s3` run, and the file rewritten from a copy.
+
+- offsite_s3.c: the config's access key id not overwriting the environment's (setenv without overwrite) -> `the_configs_credentials_win_over_the_environments` `r.status == 0` and `object_is_the_daily(...)`.
+- offsite_s3.c: the config's secret not overwriting the environment's -> `the_configs_credentials_win_over_the_environments` `r.status == 0` and `object_is_the_daily(...)`.
+- offsite_s3.c: AWS_SESSION_TOKEN left in the environment -> `the_configs_credentials_win_over_the_environments` `r.status == 0` (the fake refuses a stray security token).
+- offsite_s3.c: the group and other permission check removed -> `a_config_others_can_read_is_refused` `r.status == 1` and `strstr(r.err, want) != NULL` (0644 and 0640).
+- offsite_s3.c: the date-name check removed -> `the_file_must_be_a_daily` `r.status == 1` and `not named YYYY-MM-DD` (five names).
+- offsite_s3.c: the month range widened from 1..12 to 1..99 -> `the_file_must_be_a_daily` `r.status == 1` (2026-13-04).
+- offsite_s3.c: the regular-file check on FILE removed -> `the_file_must_be_a_daily` `strstr(r.err, "not a regular file") != NULL` (a directory named 2026-12-08).
+- offsite_s3.c: the `..` segment not refused in the prefix -> `a_prefix_that_climbs_or_does_not_end_in_a_slash_is_refused` `r.status == 1` and `conf:7:` (a/../ and ../).
+- offsite_s3.c: the prefix's trailing `/` not required -> `a_prefix_that_climbs_or_does_not_end_in_a_slash_is_refused` `r.status == 1` and `conf:7:` (x).
+- offsite_s3.c: the access key id printed in the failure line -> `a_secret_the_fake_does_not_know_is_refused` `strstr(r->err, KEY_ID) == NULL`.
+- offsite_s3.c: the secret printed in the missing-key line -> `a_config_that_does_not_hold_is_refused_with_its_line` `strstr(r->err, SECRET) == NULL`.
+- offsite_s3.c: the duplicate-key check removed -> `a_config_that_does_not_hold_is_refused_with_its_line` `r.status == 1` and `conf:8: duplicate key region`.
+- offsite_s3.c: the unknown-key check removed -> `a_config_that_does_not_hold_is_refused_with_its_line` `r.status == 1` and `conf:8: unknown key`.
+- offsite_s3.c: the absolute-path check of OFFSITE_S3_CONF removed -> `the_config_path_must_be_absolute` `strstr(r.err, "OFFSITE_S3_CONF") != NULL` (the relative name).
+- offsite_s3.c: one or more arguments accepted (`argc < 2`) -> `the_argument_count_is_one` `r.status == 2` (two arguments).
+- fake_aws.c: --verify-sigv4 not checking the signature -> `a_secret_the_fake_does_not_know_is_refused` `r.status == 1`, `status 403`, the failed line and `read_object(...) == CB_E_NOT_FOUND`.
