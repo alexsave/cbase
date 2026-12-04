@@ -15,6 +15,7 @@
 #include "store/store.h"
 #include "store/store_sql.h"
 #include "t.h"
+#include "lib_platform_store.h"
 #include "util/err.h"
 
 #include <pthread.h>
@@ -139,7 +140,7 @@ static void a_busy_writer_on_a_slow_disk_keeps_the_wal_bounded(void) {
     T_CHECK(system(rm) == 0);
     slow_disk(true);
     cb_store *st = NULL;
-    T_EQ_INT(cb_store_open_sqlite(path, &st), CB_OK);
+    T_EQ_INT(t_open_sqlite(path, &st), CB_OK);
     T_EQ_INT(cb_sql_write(st, make_table, NULL), CB_OK);
     g_writer = pthread_self();
     // A kick alone starts a pass: past CK_KICK frames, far below the cap (so no group waits), the
@@ -185,7 +186,7 @@ static void a_busy_writer_on_a_slow_disk_keeps_the_wal_bounded(void) {
     slow_disk(false);
     g_writer = (pthread_t){0};
     // Reopened: every key is there.
-    T_EQ_INT(cb_store_open_sqlite(path, &st), CB_OK);
+    T_EQ_INT(t_open_sqlite(path, &st), CB_OK);
     int changed = 0;
     T_EQ_INT(cb_sql_write(st, all_rows, &changed), CB_OK);
     T_EQ_INT(changed, 1);
@@ -207,7 +208,7 @@ static void a_checkpointer_that_cannot_open_leaves_the_writer_checkpointing_and_
     g_main_opens = 0;
     g_refuse_open = 2;
     cb_store *st = NULL;
-    T_EQ_INT(cb_store_open_sqlite(path, &st), CB_OK);
+    T_EQ_INT(t_open_sqlite(path, &st), CB_OK);
     T_EQ_INT(g_main_opens, 2);   // the writer's and the refused checkpointer's (opened by cb_store_open_sqlite itself)
     T_EQ_INT(cb_sql_write(st, make_table, NULL), CB_OK);
     g_writer = pthread_self();
@@ -229,7 +230,7 @@ static void a_checkpointer_that_cannot_open_leaves_the_writer_checkpointing_and_
     slow_disk(false);
     g_refuse_open = 0;
     g_writer = (pthread_t){0};
-    T_EQ_INT(cb_store_open_sqlite(path, &st), CB_OK);   // (c) everything is there after a reopen
+    T_EQ_INT(t_open_sqlite(path, &st), CB_OK);   // (c) everything is there after a reopen
     int changed = 0;
     T_EQ_INT(cb_sql_write(st, all_rows, &changed), CB_OK);
     T_EQ_INT(changed, 1);

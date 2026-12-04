@@ -3,6 +3,7 @@
 // once and is gone past its time (swept at the next put past it), a credential id is registered once, the counter
 // moves by compare and set, an account's passkeys are counted and go with the account.
 #include "t.h"
+#include "lib_platform_store.h"
 
 #include "store/store.h"
 #include "util/err.h"
@@ -82,14 +83,14 @@ static void passkey(cb_passkey_row *p, uint8_t seed, const char *user_id) {
 static void a_schema_12_database_upgrades(void) {
     use_db("schema13-up");
     cb_store *s = NULL;
-    T_EQ_INT(cb_store_open_sqlite(g_db, &s), CB_OK);
+    T_EQ_INT(t_open_sqlite(g_db, &s), CB_OK);
     user(s, ALICE, "alice@x.example");
     cb_store_close(s);
     sqlite3 *raw = NULL;
     T_EQ_INT(sqlite3_open(g_db, &raw), SQLITE_OK);
     T_EQ_INT(sqlite3_exec(raw, "DROP TABLE passkeys; DROP TABLE passkey_challenges; PRAGMA user_version = 12;", NULL, NULL, NULL), SQLITE_OK);
     sqlite3_close(raw);
-    T_EQ_INT(cb_store_open_sqlite(g_db, &s), CB_OK);
+    T_EQ_INT(t_open_sqlite(g_db, &s), CB_OK);
     T_EQ_INT(scalar(s, "SELECT count(*) FROM sqlite_schema WHERE name IN ('passkeys', 'passkey_challenges')"), 2);
     cb_user_row g;
     T_EQ_INT(CB_STORE_CALL(s, user_get, ALICE, &g), CB_OK);
@@ -107,7 +108,7 @@ static void a_schema_12_database_upgrades(void) {
 static void challenges_are_taken_once_and_expire(void) {
     use_db("schema13-ch");
     cb_store *s = NULL;
-    T_EQ_INT(cb_store_open_sqlite(g_db, &s), CB_OK);
+    T_EQ_INT(t_open_sqlite(g_db, &s), CB_OK);
     user(s, ALICE, "alice@x.example");
     cb_passkey_challenge_row c, out;
     challenge(&c, 0x11, CB_PASSKEY_REGISTER, ALICE, 1000, 1000 + 300000);
@@ -149,7 +150,7 @@ static void challenges_are_taken_once_and_expire(void) {
 static void passkeys_register_once_count_and_move_by_cas(void) {
     use_db("schema13-pk");
     cb_store *s = NULL;
-    T_EQ_INT(cb_store_open_sqlite(g_db, &s), CB_OK);
+    T_EQ_INT(t_open_sqlite(g_db, &s), CB_OK);
     user(s, ALICE, "alice@x.example");
     user(s, BOB, "bob@x.example");
     cb_passkey_row p, q, out;

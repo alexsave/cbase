@@ -3,6 +3,7 @@
 #include "store/backup.h"
 #include "store/store.h"
 #include "t.h"
+#include "lib_platform_store.h"
 #include "util/err.h"
 #include "util/log.h"
 
@@ -91,7 +92,7 @@ static void the_copy_is_a_valid_database_with_the_same_rows(void) {
     snprintf(db, sizeof db, "%s/db", g_dir);
     snprintf(snap, sizeof snap, "%s/snap", g_dir);
     cb_store *st = NULL;
-    T_EQ_INT(cb_store_open_sqlite(db, &st), CB_OK);
+    T_EQ_INT(t_open_sqlite(db, &st), CB_OK);
     for (int i = 0; i < 5; i++) { char pk[16]; snprintf(pk, sizeof pk, "p%d", i); put_item(st, pk); }
     T_EQ_INT(cb_backup_copy(db, snap), CB_OK);   // the store is still open and has written
     T_EQ_INT(count_rows(snap, "SELECT count(*) FROM signin_fails WHERE email LIKE 'p%'"), 5);
@@ -105,7 +106,7 @@ static void only_a_change_sends_and_a_failed_upload_retries(void) {
     char db[300];
     snprintf(db, sizeof db, "%s/db", g_dir);
     cb_store *st = NULL;
-    T_EQ_INT(cb_store_open_sqlite(db, &st), CB_OK);
+    T_EQ_INT(t_open_sqlite(db, &st), CB_OK);
     cb_config cfg;
     memset(&cfg, 0, sizeof cfg);
     snprintf(cfg.db_path, sizeof cfg.db_path, "%s", db);
@@ -154,7 +155,7 @@ static void an_admin_write_is_backed_up(void) {
     char db[300];
     snprintf(db, sizeof db, "%s/db", g_dir);
     cb_store *st = NULL;
-    T_EQ_INT(cb_store_open_sqlite(db, &st), CB_OK);
+    T_EQ_INT(t_open_sqlite(db, &st), CB_OK);
     put_item(st, "fix");
     cb_config cfg;
     memset(&cfg, 0, sizeof cfg);
@@ -190,7 +191,7 @@ static void restore_puts_a_sound_backup_in_place_and_refuses_the_rest(void) {
     snprintf(src, sizeof src, "%s/src", g_dir);
     obj_path(o, sizeof o);
     cb_store *st = NULL;
-    T_EQ_INT(cb_store_open_sqlite(src, &st), CB_OK);
+    T_EQ_INT(t_open_sqlite(src, &st), CB_OK);
     put_item(st, "kept");
     cb_store_close(st);
     T_EQ_INT(cb_backup_copy(src, o), CB_OK);

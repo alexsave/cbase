@@ -4,6 +4,7 @@
 // Local it skips, saying so: the suite's SQLite run is
 // providers/local/test/unit_conf_store_local.c.
 #include "t.h"
+#include "lib_platform_store.h"
 
 #include "conformance/store.h"
 #include "lib_dynamo_local.h"
@@ -15,7 +16,7 @@ static cb_store *open_dynamo(void *ud) {
     char name[64];
     tdl_table_name("conf_", name, sizeof name);
     cb_store *s = NULL;
-    if (tdl_create_table(name) != 0 || cb_store_open_dynamo(name, &s) != CB_OK) return NULL;
+    if (tdl_create_table(name) != 0 || t_open_dynamo(name, &s) != CB_OK) return NULL;
     return s;
 }
 

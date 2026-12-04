@@ -7,6 +7,7 @@
 #include "store/blob_dir.h"
 #include "store/store.h"
 #include "t.h"
+#include "lib_platform_store.h"
 #include "lib_tls.h"
 #include "net/https.h"
 #include "net/loop.h"
@@ -301,7 +302,7 @@ static void rig_open(rig *r, cb_backup_opts o, bool with_del) {
     g_fail_put = g_dels = g_latest_puts = 0;
     T_EQ_INT(cb_blob_dir_open(g_place, g_db, &g_inner), CB_OK);
     r->blob = (cb_blob){ .put = w_put, .get = w_get, .del = with_del ? w_del : NULL };
-    T_EQ_INT(cb_store_open_sqlite(g_db, &r->st), CB_OK);
+    T_EQ_INT(t_open_sqlite(g_db, &r->st), CB_OK);
     snprintf(r->cfg.db_path, sizeof r->cfg.db_path, "%s", g_db);
     r->ctx.cfg = &r->cfg;
     r->ctx.store = r->st;
@@ -1259,7 +1260,7 @@ static void serve_starts_with_the_defaults_and_says_so(void) {
     hook_script(0, "", "");
     setenv("CBASE_BACKUP_HOOK", g_hook, 1);
     cb_store *st = NULL;
-    T_EQ_INT(cb_store_open_sqlite(g_db, &st), CB_OK);
+    T_EQ_INT(t_open_sqlite(g_db, &st), CB_OK);
     cb_config cfg;
     memset(&cfg, 0, sizeof cfg);
     snprintf(cfg.db_path, sizeof cfg.db_path, "%s", g_db);

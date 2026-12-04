@@ -6,6 +6,7 @@
 // Host it was sent to, the exact path and body. A client that signed one thing
 // and sent another fails here, which no AWS test vector can show.
 #include "t.h"
+#include "lib_platform_store.h"
 #include "cbase/provider.h"
 
 #include "edge.h"
@@ -337,7 +338,7 @@ static void dynamo_through_aws_call(void) {
     snprintf(ep, sizeof ep, "https://localhost:%d", s.port);
     setenv("AWS_ENDPOINT_URL_DYNAMODB", ep, 1);
     cb_store *st = NULL;
-    T_EQ_INT(cb_store_open_dynamo("cbase", &st), CB_OK);
+    T_EQ_INT(t_open_dynamo("cbase", &st), CB_OK);
     cb_user_row u;
     T_EQ_INT(CB_STORE_CALL(st, user_get, "u1", &u), CB_OK);
     T_EQ_STR(u.email, "a@x.io");
@@ -356,7 +357,7 @@ static void dynamo_through_aws_call(void) {
     cb_store_close(st);
     tls_srv_stop(&s);
     setenv("AWS_ENDPOINT_URL_DYNAMODB", "https://h/p", 1);   // a path is not an endpoint
-    T_EQ_INT(cb_store_open_dynamo("cbase", &st), CB_E_INVALID);
+    T_EQ_INT(t_open_dynamo("cbase", &st), CB_E_INVALID);
     unsetenv("AWS_ENDPOINT_URL_DYNAMODB");
 }
 
@@ -412,7 +413,7 @@ static void dynamo_over_plain_http(void) {
     snprintf(ep, sizeof ep, "http://127.0.0.1:%d", s.port);
     setenv("AWS_ENDPOINT_URL_DYNAMODB", ep, 1);
     cb_store *st = NULL;
-    T_EQ_INT(cb_store_open_dynamo("cbase", &st), CB_OK);
+    T_EQ_INT(t_open_dynamo("cbase", &st), CB_OK);
     cb_user_row u;
     T_EQ_INT(CB_STORE_CALL(st, user_get, "u1", &u), CB_OK);
     T_EQ_STR(u.email, "a@x.io");
@@ -430,7 +431,7 @@ static void dynamo_over_plain_http(void) {
     cb_store_close(st);
     tls_srv_stop(&s);
     setenv("AWS_ENDPOINT_URL_DYNAMODB", "http://dynamodb.us-west-2.amazonaws.com", 1);
-    T_EQ_INT(cb_store_open_dynamo("cbase", &st), CB_E_INVALID);
+    T_EQ_INT(t_open_dynamo("cbase", &st), CB_E_INVALID);
     unsetenv("AWS_ENDPOINT_URL_DYNAMODB");
 }
 

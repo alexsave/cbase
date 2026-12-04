@@ -2,6 +2,7 @@
 // local provider's backend, SQLite, in a fresh file. The DynamoDB run is
 // providers/aws/test/unit_conf_auth_dynamo.c (`make check-dynamo`).
 #include "t.h"
+#include "lib_platform_store.h"
 
 #include "conformance/auth.h"
 
@@ -14,7 +15,7 @@ static char g_db[512];
 static cb_store *open_sqlite(void *ud) {
     (void)ud;
     cb_store *s = NULL;
-    return cb_store_open_sqlite(g_db, &s) == CB_OK ? s : NULL;
+    return t_open_sqlite(g_db, &s) == CB_OK ? s : NULL;
 }
 
 static void sqlite_conforms(void) {

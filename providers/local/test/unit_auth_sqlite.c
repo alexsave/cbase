@@ -12,6 +12,7 @@
 //   - a global sign-out ends every session, a refresh token of each refused after it;
 //   - a deleted account's tokens and password are refused, and another account is untouched.
 #include "t.h"
+#include "lib_platform_store.h"
 #include "cbase/app.h"
 #include "cbase/provider.h"
 
@@ -57,7 +58,7 @@ static void setup(void) {
     const char *tmp = getenv("TMPDIR");
     snprintf(g_db, sizeof g_db, "%s/cbase-auth-sqlite-%d.sqlite", tmp && *tmp ? tmp : "/tmp", (int)getpid());
     unlink(g_db);
-    T_EQ_INT(cb_store_open_sqlite(g_db, &g_ctx.store), CB_OK);
+    T_EQ_INT(t_open_sqlite(g_db, &g_ctx.store), CB_OK);
     T_EQ_INT(cb_auth_new(&g_ctx, &g_ctx.auth), CB_OK);
     g_ctx.router = cb_router_new();
     T_EQ_INT(cb_auth_routes(&g_ctx), CB_OK);

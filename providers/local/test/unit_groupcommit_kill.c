@@ -11,6 +11,7 @@
 #include "store/store.h"
 #include "store/store_sql.h"
 #include "t.h"
+#include "lib_platform_store.h"
 #include "util/err.h"
 #include "rng.h"
 
@@ -64,7 +65,7 @@ static void *writer(void *arg) {
 
 static void child(void) {
     cb_store *st = NULL;
-    if (cb_store_open_sqlite(g_path, &st) != CB_OK) _exit(2);
+    if (t_open_sqlite(g_path, &st) != CB_OK) _exit(2);
     pthread_t th[WRITERS];
     void *args[WRITERS][2];
     for (int t = 0; t < WRITERS; t++) {
@@ -137,7 +138,7 @@ static void a_kill_loses_no_acknowledged_write_and_shows_no_partial_group(void) 
         T_CHECK(n_acks > 0);
 
         cb_store *st = NULL;
-        T_EQ_INT(cb_store_open_sqlite(g_path, &st), CB_OK);
+        T_EQ_INT(t_open_sqlite(g_path, &st), CB_OK);
         int lost = 0, torn = 0, wrong = 0;
         for (size_t k = 0; k < n_acks; k++) {
             char pk[48];

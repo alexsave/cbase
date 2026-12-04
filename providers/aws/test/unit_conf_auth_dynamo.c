@@ -3,6 +3,7 @@
 // own fresh table (`make check-dynamo`, CBASE_STORE=dynamo). Without DynamoDB Local it skips,
 // saying so: the suite's SQLite run is providers/local/test/unit_conf_auth_local.c.
 #include "t.h"
+#include "lib_platform_store.h"
 
 #include "conformance/auth.h"
 #include "lib_dynamo_local.h"
@@ -15,7 +16,7 @@ static cb_store *open_dynamo(void *ud) {
     char name[64];
     tdl_table_name("auth_", name, sizeof name);
     cb_store *s = NULL;
-    if (tdl_create_table(name) != 0 || cb_store_open_dynamo(name, &s) != CB_OK) return NULL;
+    if (tdl_create_table(name) != 0 || t_open_dynamo(name, &s) != CB_OK) return NULL;
     return s;
 }
 

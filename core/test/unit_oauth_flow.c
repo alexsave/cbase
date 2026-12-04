@@ -6,6 +6,7 @@
 //   * the pages' exact headers and escaping, and what the logs hold.
 // The client's side is played here: its PKCE verifier and challenge, its redirect URI, its state.
 #include "t.h"
+#include "lib_platform_store.h"
 #include "cbase/app.h"
 #include "cbase/provider.h"
 
@@ -108,7 +109,7 @@ static void setup_sql(bool one_account) {
     const char *tmp = getenv("TMPDIR");
     snprintf(g_sql_db, sizeof g_sql_db, "%s/cbase-oauth-flow-%d.sqlite", tmp && *tmp ? tmp : "/tmp", (int)getpid());
     unlink(g_sql_db);
-    T_EQ_INT(cb_store_open_sqlite(g_sql_db, &g_ctx.store), CB_OK);
+    T_EQ_INT(t_open_sqlite(g_sql_db, &g_ctx.store), CB_OK);
     g_ctx.store->one_account = one_account;
     T_EQ_INT(cb_auth_new(&g_ctx, &g_ctx.auth), CB_OK);
 }

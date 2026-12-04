@@ -3,6 +3,7 @@
 // the coverage floors through stage 5 (docs/history/PLATFORM_SPLIT.md section 9 lists the
 // full suite owed by stage 8).
 #include "t.h"
+#include "lib_platform_store.h"
 
 #include "aws_json.h"
 #include "lib_proc.h"
@@ -45,7 +46,7 @@ static int answer(void *ud, const char *target, const uint8_t *body, size_t len,
 static void dynamo_txn_and_query(void) {
     cb_buf_init(&g_body);
     cb_store *s = NULL;
-    T_EQ_INT(cb_store_open_dynamo_with("cbase", answer, NULL, &s), CB_OK);
+    T_EQ_INT(t_open_dynamo_with("cbase", answer, NULL, &s), CB_OK);
     if (!s) return;
     const cb_av a[] = { CB_AVS("gsi1pk", "L#x"), CB_AVBOOL("b", true), CB_AVB("bytes", (const uint8_t *)"\1\2", 2) };
     cb_iwrite w[2] = {

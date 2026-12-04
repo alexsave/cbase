@@ -12,6 +12,7 @@
 // here was captured from a live table. A product's own rows over this backend
 // (its commits, leases, scans and batched reads) are the product's tests.
 #include "t.h"
+#include "lib_platform_store.h"
 #include "lib_tree.h"
 
 #include "aws_json.h"
@@ -94,7 +95,7 @@ static int fake_send(void *ud, const char *target, const uint8_t *b, size_t len,
 #define RUN(script_steps, store_var)                                                                     \
     script sc_ = { .steps = (script_steps), .n = (int)(sizeof(script_steps) / sizeof((script_steps)[0])) }; \
     cb_store *store_var = NULL;                                                                          \
-    T_EQ_INT(cb_store_open_dynamo_with("cbase", fake_send, &sc_, &store_var), CB_OK)
+    T_EQ_INT(t_open_dynamo_with("cbase", fake_send, &sc_, &store_var), CB_OK)
 
 
 
