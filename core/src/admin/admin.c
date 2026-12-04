@@ -192,7 +192,10 @@ static void links_free(cb_buf u[4]) {
 
 // ---- backups (SQLite) -------------------------------------------------------------
 
-// The directory backups go to: <dir of CBASE_DB>/backups.
+// The directory backups go to: <dir of CBASE_DB>/backups. Every buffer that holds it, or joins a name to it, is
+// sized from its inputs (CBASE_DB's own room, a dirent's d_name), never a number: d_name is 256 bytes on Linux and
+// 1024 on macOS, and gcc's -Wformat-truncation proves the fit only from sizes it can see.
+#define BACKUP_DIR_CAP (sizeof ((cb_config *)0)->db_path + sizeof "/backups" - 1)
 static void backup_dir(const cb_ctx *ctx, char *out, size_t cap) {
     const char *db = ctx->cfg->db_path;
     const char *slash = strrchr(db, '/');
@@ -214,7 +217,7 @@ static int backup_cmp(const void *a, const void *b) {
 // time order). Returns how many were written to out, at most cap.
 #define BACKUPS_SEEN_MAX 1024
 static int list_backups(const cb_ctx *ctx, backup_file *out, int cap) {
-    char dir[1100];
+    char dir[BACKUP_DIR_CAP];
     backup_dir(ctx, dir, sizeof dir);
     DIR *d = opendir(dir);
     if (!d) return 0;
@@ -224,7 +227,7 @@ static int list_backups(const cb_ctx *ctx, backup_file *out, int cap) {
     while (all && n < BACKUPS_SEEN_MAX && (e = readdir(d)) != NULL) {
         size_t L = strlen(e->d_name);
         if (L < 8 || strcmp(e->d_name + L - 7, ".sqlite") != 0 || !cb_starts_with(e->d_name, "cbase-")) continue;
-        char p[1400];
+        char p[BACKUP_DIR_CAP + sizeof e->d_name];   // the directory, a '/', the name
         struct stat st;
         snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
         if (stat(p, &st) != 0) continue;
@@ -517,7 +520,7 @@ static void api_backups(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
     memset(&bk, 0, sizeof bk);
     bk.store = store_name(ctx);
     bk.sqlite = is_sqlite(ctx);
-    char dir[1100];
+    char dir[BACKUP_DIR_CAP];
     backup_file f[64];
     cb_js_admin_backup files[64];
     if (bk.sqlite) {
@@ -550,7 +553,7 @@ static void api_backup_now(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res
         cb_router_error(res, 409, "this store backs itself up continuously (point-in-time recovery); nothing to trigger");
         return;
     }
-    char dir[1100], path[1300], stamp[40];
+    char dir[BACKUP_DIR_CAP], stamp[40];
     backup_dir(ctx, dir, sizeof dir);
     if (mkdir(dir, 0700) != 0 && errno != EEXIST) {
         cb_router_error(res, 500, "backup: cannot create the backups directory");
@@ -560,6 +563,7 @@ static void api_backup_now(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res
     // cbase-20261013T123456Z.sqlite: sortable, and no character SQL must quote.
     char s[24];
     snprintf(s, sizeof s, "%.4s%.2s%.2sT%.2s%.2s%.2sZ", stamp, stamp + 5, stamp + 8, stamp + 11, stamp + 14, stamp + 17);
+    char path[BACKUP_DIR_CAP + sizeof "/cbase-" + sizeof s + sizeof ".sqlite"];
     snprintf(path, sizeof path, "%s/cbase-%s.sqlite", dir, s);
     // The path is quoted as an SQL string: a single quote is doubled.
     cb_buf sql;
