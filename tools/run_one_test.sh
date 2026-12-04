@@ -18,7 +18,7 @@ trap 'rm -rf "$outer"' EXIT
 case_() {
     local name=$1 want=$2 cmd=$3 base="$outer/$1" log="$outer/$1.log" rc=0
     mkdir "$base"
-    TMPDIR=$base sh "$run_one" "$log" "$cmd" || rc=$?
+    TMPDIR=$base bash "$run_one" "$log" "$cmd" || rc=$?
     local left
     left=$(find "$base" -mindepth 1 | wc -l | tr -d ' ')
     if [ "$want" = 0 ] && [ "$rc" != 0 ]; then echo "FAIL $name: exit $rc, want 0"; fails=$((fails + 1)); fi
@@ -42,6 +42,40 @@ case "$(cat "$outer/passes.log")" in
 *) echo "FAIL passes: TMPDIR was $(cat "$outer/passes.log"), not a cbase-run-* under the base"; fails=$((fails + 1)) ;;
 esac
 case_ fails nonzero 'mkdir "$TMPDIR/z" && exit 3'
+
+# A signal to run_one.sh itself mid-run (make check stopped with kill, or its terminal closed): the run directory goes,
+# and run_one dies of that same signal. The command is still running when the signal comes.
+signal_case() {
+    local sig=$1 want=$2 base="$outer/sig$1" log="$outer/sig$1.log" n=0 rc=0
+    mkdir "$base"
+    TMPDIR=$base bash "$run_one" "$log" 'mkdir "$TMPDIR/x" && echo started > "$TMPDIR/x/f" && sleep 30' &
+    local pid=$!
+    until [ -n "$(find "$base" -name f 2>/dev/null)" ] || [ $n -gt 100 ]; do sleep 0.05; n=$((n + 1)); done
+    local t0=$SECONDS
+    kill -s "$sig" "$pid"
+    wait "$pid" 2> /dev/null || rc=$?
+    # At once, not when the command would have ended (its sleep is 30 s).
+    if [ $((SECONDS - t0)) -gt 10 ]; then echo "FAIL sig$sig: run_one took $((SECONDS - t0)) s to stop"; fails=$((fails + 1)); fi
+    local left
+    left=$(find "$base" -mindepth 1 | wc -l | tr -d ' ')
+    # The run's own grandchild (its sleep) goes with its process group.
+    n=0; while pgrep -fx 'sleep 30' > /dev/null && [ $n -lt 40 ]; do sleep 0.05; n=$((n + 1)); done
+    if pgrep -fx 'sleep 30' > /dev/null; then echo "FAIL sig$sig: the run's sleep outlived it"; fails=$((fails + 1)); fi
+    if [ "$rc" != "$want" ]; then echo "FAIL sig$sig: run_one exited $rc, want $want (died of SIG$sig)"; fails=$((fails + 1)); fi
+    if [ "$left" != 0 ]; then
+        echo "FAIL sig$sig: $left entries left under the base:"; find "$base" -mindepth 1 | sed 's/^/    /'
+        fails=$((fails + 1))
+    else
+        echo "ok   sig$sig: exit $rc, nothing left"
+    fi
+}
+# Job control, so the run_one started in the background keeps SIGINT (a plain background job starts with it ignored,
+# where make check in a terminal is in the foreground and gets Ctrl-C's).
+set -m
+signal_case INT 130
+signal_case TERM 143
+signal_case HUP 129
+set +m
 
 if [ "$fails" != 0 ]; then echo "run_one_test: $fails failed"; exit 1; fi
 echo "run_one_test: ok"

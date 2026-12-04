@@ -506,7 +506,7 @@ export CBASE_APP_JSON_FILES := $(APP_JSON_FILES)
 export CBASE_APP_NAME_ALLOW := $(APP_NAME_ALLOW)
 CHECK_JOBS ?= $(shell getconf _NPROCESSORS_ONLN)
 RUN_ALL_SH = mkdir -p build/logs && printf '%s\0' $(2) | xargs -0 -P $(CHECK_JOBS) -n 1 sh -c \
-  'log=build/logs/$$(echo "$$0" | tr " /=" "___").log; if sh $(CB)tools/run_one.sh $$log "$$0"; then cat $$log; else cat $$log; echo "FAILED: $$0"; exit 1; fi' \
+  'log=build/logs/$$(echo "$$0" | tr " /=" "___").log; if bash $(CB)tools/run_one.sh $$log "$$0"; then cat $$log; else cat $$log; echo "FAILED: $$0"; exit 1; fi' \
   || { echo "$(1) FAILED"; exit 1; }
 define RUN_ALL
 	@$(call RUN_ALL_SH,$(1),$(2))
