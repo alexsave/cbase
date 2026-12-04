@@ -95,11 +95,12 @@ grep -q 'invocation' "$T/out" || fail "a changed invocation: not named: $(cat "$
 cp "$T/host.mk" "$T/root/client/hosts/cdom/host.mk"
 run 0 "the makefiles restored" -- inputs "$T/root"
 
-# The makefiles the build reads, as its MAKEFILE_LIST spells them from oauth_login/.
+# The makefiles the build reads (check-oauth-client passes its MAKEFILE_LIST as the build spells it, relative to
+# oauth_login/; here they are absolute, as cdom.mk is in that list).
 mkdir -p "$T/cdom"
 touch "$T/cdom/cdom.mk"
-run 0 "the build's makefiles" -- makefiles "$T/root" "$T/cdom" Makefile "$T/cdom/cdom.mk" ../../../../client/client.mk
-run 1 "a makefile that is not an input" -- makefiles "$T/root" "$T/cdom" Makefile "$T/cdom/cdom.mk" ../../../../client/client.mk ../../../../tools/wasm_cc.mk
+run 0 "the build's makefiles" -- makefiles "$T/root" "$T/cdom" Makefile "$T/cdom/cdom.mk" "$T/root/client/client.mk"
+run 1 "a makefile that is not an input" -- makefiles "$T/root" "$T/cdom" Makefile "$T/cdom/cdom.mk" "$T/root/client/client.mk" "$T/root/tools/wasm_cc.mk"
 grep -q 'reads tools/wasm_cc.mk, which is neither' "$T/out" || fail "a makefile not an input: not named: $(cat "$T/out")"
 
 printf 'X' | dd of="$html" bs=1 seek=100 conv=notrunc 2> /dev/null
