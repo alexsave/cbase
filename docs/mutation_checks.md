@@ -2483,3 +2483,10 @@ core/test/unit_https.c times_out_on_a_pooled_connection: the /short answer now c
 - core/src/net/https.c exchange(): the read loop's `bound(c, deadline)` removed (the read after a partial answer keeps the request's whole timeout, about 2300 ms) -> red at unit_https.c:402 `took >= 1250 && took < 2000`.
 - Both `bound` calls in exchange() removed (the pooled connection keeps its 5000 ms timeout) -> red at unit_https.c:393 and :402.
 - The `bound` before the write alone removed -> green: the read loop's call sets the same timeout before the first read (an equivalent mutant).
+
+## ci_apt.sh bounds each apt-get attempt (2026-12-04: ci-apt-stall-timeout)
+
+tools/ci_apt.sh; the test is tools/ci_apt_test.sh (a stub apt-get whose first update sleeps 70 s), run in CI's make check job.
+- The repro: the hpack fuzz-smoke job of run 47229958464 and #96's mcp job both sat in `apt-get update` after "Get:5 https://archive.ubuntu.com/ubuntu noble-security InRelease" until the 20 minute job limit.
+- `timeout -k 10 "$update_s"` removed from the update -> red at `a stalled attempt held ci_apt.sh for 71 s (the bound is 2 s)` and `update ran 1 times, not 2`.
+- Restored -> `ok   ci_apt_test` in 2 s.
