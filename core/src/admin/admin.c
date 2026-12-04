@@ -196,6 +196,9 @@ static void links_free(cb_buf u[4]) {
 // sized from its inputs (CBASE_DB's own room, a dirent's d_name), never a number: d_name is 256 bytes on Linux and
 // 1024 on macOS, and gcc's -Wformat-truncation proves the fit only from sizes it can see.
 #define BACKUP_DIR_CAP (sizeof ((cb_config *)0)->db_path + sizeof "/backups" - 1)
+// A backup's file name: BACKUP_PREFIX, the UTC stamp, BACKUP_EXT (api_backup_now writes them).
+#define BACKUP_PREFIX "cbase-"
+#define BACKUP_EXT    ".sqlite"
 static void backup_dir(const cb_ctx *ctx, char *out, size_t cap) {
     const char *db = ctx->cfg->db_path;
     const char *slash = strrchr(db, '/');
@@ -226,7 +229,9 @@ static int list_backups(const cb_ctx *ctx, backup_file *out, int cap) {
     struct dirent *e;
     while (all && n < BACKUPS_SEEN_MAX && (e = readdir(d)) != NULL) {
         size_t L = strlen(e->d_name);
-        if (L < 8 || strcmp(e->d_name + L - 7, ".sqlite") != 0 || !cb_starts_with(e->d_name, "cbase-")) continue;
+        if (L < sizeof BACKUP_EXT || strcmp(e->d_name + L - (sizeof BACKUP_EXT - 1), BACKUP_EXT) != 0 ||
+            !cb_starts_with(e->d_name, BACKUP_PREFIX))
+            continue;
         char p[BACKUP_DIR_CAP + sizeof e->d_name];   // the directory, a '/', the name
         struct stat st;
         snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
@@ -563,8 +568,8 @@ static void api_backup_now(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res
     // cbase-20261013T123456Z.sqlite: sortable, and no character SQL must quote.
     char s[24];
     snprintf(s, sizeof s, "%.4s%.2s%.2sT%.2s%.2s%.2sZ", stamp, stamp + 5, stamp + 8, stamp + 11, stamp + 14, stamp + 17);
-    char path[BACKUP_DIR_CAP + sizeof "/cbase-" + sizeof s + sizeof ".sqlite"];
-    snprintf(path, sizeof path, "%s/cbase-%s.sqlite", dir, s);
+    char path[BACKUP_DIR_CAP + sizeof "/" BACKUP_PREFIX + sizeof s + sizeof BACKUP_EXT];
+    snprintf(path, sizeof path, "%s/" BACKUP_PREFIX "%s" BACKUP_EXT, dir, s);
     // The path is quoted as an SQL string: a single quote is doubled.
     cb_buf sql;
     cb_buf_init(&sql);
