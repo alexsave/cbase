@@ -49,12 +49,14 @@ struct cb_backup {
     int      ping_port;
     int64_t (*now_ms)(void *ud);
     void    *now_ud;
-    int64_t  daily_day;     // the UTC day of the last daily kept, or found at the first backup (INT64_MIN: none)
-    bool     seeded;        // daily_day has been read from the marker and the place
+    int64_t  daily_day;     // the UTC day of the last daily kept, or read at cb_backup_configure (INT64_MIN: none)
     bool     behind_said;   // "the clock is behind the last daily" has been logged for this stretch
-    char     marker[1110];  // "<db>.backup-daily": the last daily's day as text, beside the database
+    char     marker[1110];  // "<db>.backup-daily": the last daily and the hook's history, beside the database
     bool     owe_ok;        // a failure was told to the check-in: the next success says it recovered
-    int64_t  hook_fail_day; // the UTC day whose off-site step failed (INT64_MIN: none)
+    int64_t  hook_fail_day; // the UTC day whose off-site step failed and was told (INT64_MIN: none)
+    int64_t  hook_owed;     // the UTC day whose daily the hook has not yet sent (INT64_MIN: none), in the marker
+    int      hook_tries;    // the hook's failed runs for hook_owed, in the marker
+    int64_t  hook_next_ms;  // the wall time of the next try for hook_owed (0: at once; a restart tries at once)
     long     fail_streak;   // backups failed in a row
     bool     del_said;      // "this place cannot delete" has been logged
     pthread_mutex_t mu;     // guards st (the job thread writes, the console reads)
@@ -290,8 +292,25 @@ static void daily_key(const cb_backup *b, int64_t day, char *out, size_t cap) {
     snprintf(out, cap, "%s.daily/%s", b->key, date);
 }
 
-// THE DAY OF THE LAST DAILY, kept across a restart. A new process does not remember that today already has its
-// daily; the marker beside the database says it for any place, and a directory place is asked as well.
+// THE MARKER, "<db>.backup-daily" beside the database: what a restart needs from the dailies and the hook. A new
+// process does not remember that today already has its daily, when it was, how the hook's last run ended, or that a
+// daily's hook has not yet sent it; the marker says all of it for any place, and a directory place is asked for
+// today's file as well. Text, one item a line, the day first (all a marker of before held, so one still parses):
+//     YYYY-MM-DD              the day of the last daily
+//     daily_ms=<ms>           when it was kept
+//     hook_ms=<ms>            the hook's last run (absent: none yet)
+//     hook_ok=0|1             it exited 0
+//     hook_exit=<n>           its exit status, -1 when it timed out or did not start
+//     hook_owed=YYYY-MM-DD    the day whose daily the hook has not sent yet (absent: none)
+//     hook_tries=<n>          the hook's failed runs for that day
+// A line that does not parse is skipped; a first line that is not a date makes the whole marker say nothing.
+#define MARKER_MAX 512
+// The hook's runs for one day's daily before that day is given up (the next daily's hook sends a newer copy), and the
+// wait after the first failed run, doubled after each, at most HOOK_WAIT_MAX_MS.
+#define HOOK_TRIES 6
+#define HOOK_WAIT_MS (5 * 60 * 1000)
+#define HOOK_WAIT_MAX_MS (2 * 3600 * 1000)
+
 static bool parse_day(const char *text, int64_t *day) {
     char iso[40];
     snprintf(iso, sizeof iso, "%.10sT00:00:00Z", text);
@@ -301,47 +320,101 @@ static bool parse_day(const char *text, int64_t *day) {
     return true;
 }
 
-// Written after each daily, atomically: a marker that is half written would be a day that never was.
-static void marker_write(cb_backup *b, int64_t day) {
-    char text[40], tmp[sizeof b->marker + 8];
-    day_text(day, text, sizeof text);
+// Written after each daily and each run of the hook, atomically: a marker that is half written would be a day that
+// never was. The hook's day is owed in it before the hook runs, so a crash during the run leaves the debt behind.
+static void marker_write(cb_backup *b) {
+    char text[MARKER_MAX], day[40], owed[40] = "", tmp[sizeof b->marker + 8];
+    day_text(b->daily_day, day, sizeof day);
+    if (b->hook_owed != INT64_MIN) day_text(b->hook_owed, owed, sizeof owed);
+    pthread_mutex_lock(&b->mu);
+    const cb_backup_status s = b->st;
+    pthread_mutex_unlock(&b->mu);
+    int n = snprintf(text, sizeof text, "%s\ndaily_ms=%lld\n", day, (long long)s.last_daily_ms);
+    if (s.last_hook_ms > 0)
+        n += snprintf(text + n, sizeof text - (size_t)n, "hook_ms=%lld\nhook_ok=%d\nhook_exit=%d\n", (long long)s.last_hook_ms,
+                      s.last_hook_ok ? 1 : 0, s.last_hook_exit);
+    if (owed[0]) n += snprintf(text + n, sizeof text - (size_t)n, "hook_owed=%s\nhook_tries=%d\n", owed, b->hook_tries);
     snprintf(tmp, sizeof tmp, "%s.new", b->marker);
     const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    bool ok = fd >= 0;
-    if (ok) {
-        const size_t n = strlen(text);
-        text[n] = '\n';
-        ok = write(fd, text, n + 1) == (ssize_t)(n + 1) && fsync(fd) == 0;
-        ok = close(fd) == 0 && ok;
-    }
+    bool ok = fd >= 0 && n > 0 && (size_t)n < sizeof text;
+    if (ok) ok = write(fd, text, (size_t)n) == (ssize_t)n && fsync(fd) == 0;
+    if (fd >= 0) ok = close(fd) == 0 && ok;
     if (ok && rename(tmp, b->marker) != 0) ok = false;
     if (!ok) {
         (void)unlink(tmp);
-        CB_WARN(MOD, "the day of the last daily could not be written to %s: a restart today may keep a second daily", b->marker);
+        CB_WARN(MOD, "the last daily and the hook's run could not be written to %s: a restart today may keep a second daily", b->marker);
     }
 }
 
-// The first backup of this process: today's daily may be there already.
-static void seed_daily(cb_backup *b, int64_t today) {
-    b->seeded = true;
-    if (b->keep_days <= 0) return;
-    char text[64];
+// "<key>=<value>" on the line at `line`: the value, or NULL.
+static const char *marker_value(const char *line, const char *key) {
+    const size_t k = strlen(key);
+    return strncmp(line, key, k) == 0 && line[k] == '=' ? line + k + 1 : NULL;
+}
+
+// The marker into b (cb_backup_configure, before the first backup); a missing one leaves b as it is.
+static void marker_read(cb_backup *b) {
+    char text[MARKER_MAX + 1];
     FILE *f = fopen(b->marker, "rb");
-    if (f) {
-        const size_t n = fread(text, 1, sizeof text - 1, f);
-        fclose(f);
-        text[n] = 0;
-        int64_t day;
-        if (parse_day(text, &day) && day > b->daily_day) b->daily_day = day;
+    if (!f) return;
+    const size_t len = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[len] = 0;
+    int64_t day;
+    if (!parse_day(text, &day)) return;
+    if (day > b->daily_day) b->daily_day = day;
+    cb_backup_status s;
+    memset(&s, 0, sizeof s);
+    int64_t owed = INT64_MIN, tries = 0, v;
+    for (char *line = strchr(text, '\n'); line && *++line;) {
+        char *end = strchr(line, '\n');
+        if (end) *end = 0;
+        const char *val;
+        if ((val = marker_value(line, "daily_ms")) && num_parse_i64_cstr(val, 1, INT64_MAX, &v)) s.last_daily_ms = v;
+        else if ((val = marker_value(line, "hook_ms")) && num_parse_i64_cstr(val, 1, INT64_MAX, &v)) s.last_hook_ms = v;
+        else if ((val = marker_value(line, "hook_ok")) && num_parse_i64_cstr(val, 0, 1, &v)) s.last_hook_ok = v == 1;
+        else if ((val = marker_value(line, "hook_exit")) && num_parse_i64_cstr(val, -1, INT_MAX, &v)) s.last_hook_exit = (int)v;
+        else if ((val = marker_value(line, "hook_owed")) && strlen(val) == 10 && parse_day(val, &v)) owed = v;
+        else if ((val = marker_value(line, "hook_tries")) && num_parse_i64_cstr(val, 0, HOOK_TRIES, &v)) tries = v;
+        if (!end) break;
+        line = end;
     }
+    pthread_mutex_lock(&b->mu);
+    b->st.last_daily_ms = s.last_daily_ms;
+    b->st.last_hook_ms = s.last_hook_ms;
+    b->st.last_hook_ok = s.last_hook_ms > 0 && s.last_hook_ok;
+    b->st.last_hook_exit = s.last_hook_ms > 0 ? s.last_hook_exit : 0;
+    pthread_mutex_unlock(&b->mu);
+    b->hook_owed = owed;
+    b->hook_tries = (int)tries;
+}
+
+// At cb_backup_configure: the last daily, the hook's last run and what it owes, so the status is the history's from
+// the start and the first tick pays the debt.
+static void seed_history(cb_backup *b) {
+    if (b->keep_days <= 0) return;
+    const int64_t today = day_of(b_now(b));
+    marker_read(b);
     if (b->dir[0]) {
         char key[300], path[1200];
         struct stat st;
         daily_key(b, today, key, sizeof key);
         if (cb_blob_dir_key_path(b->dir, key, path, sizeof path) == CB_OK && stat(path, &st) == 0 && S_ISREG(st.st_mode) &&
-            today > b->daily_day)
+            today > b->daily_day) {
+            // Today's daily is in the place and the marker does not say it (lost, or a crash between the put and the
+            // marker): whether its hook ran is unknown, and a second run replaces the same copy, so it is owed.
             b->daily_day = today;
+            if (b->hook[0]) {
+                b->hook_owed = today;
+                b->hook_tries = 0;
+            }
+        }
     }
+    if (!b->hook[0]) {   // no hook now: nothing is owed to one
+        b->hook_owed = INT64_MIN;
+        b->hook_tries = 0;
+    }
+    b->hook_next_ms = 0;
 }
 
 void cb_backup_configure(cb_backup *b, const cb_backup_opts *o) {
@@ -354,6 +427,7 @@ void cb_backup_configure(cb_backup *b, const cb_backup_opts *o) {
     b->ping_on = o->ping_url && *o->ping_url && ping_parse(o->ping_url, b->ping_host, sizeof b->ping_host, &b->ping_port, b->ping_path,
                                                           sizeof b->ping_path, b->ping_query, sizeof b->ping_query);
     if (o->ping_url && *o->ping_url && !b->ping_on) CB_ERROR(MOD, "CBASE_BACKUP_PING_URL is not an https URL: no check-in is sent");
+    seed_history(b);
 }
 
 void cb_backup_get_status(const cb_backup *b, cb_backup_status *out) {
@@ -378,16 +452,24 @@ static void time_text(int64_t ms, char *out, size_t cap) {
     else out[19] = 0;   // to the second
 }
 
-// The one INFO line per backup: when the last good one, the last daily and the last failure were, and the counts.
+// The one INFO line per backup: when the last good one, the last daily, the hook's last run and the last failure
+// were, and this process's counts. The daily and the hook are the marker's history, so a restart still says them; a
+// marker of before held the day alone, and the line says the day until the next daily.
 static void log_status(cb_backup *b) {
     cb_backup_status s;
     cb_backup_get_status(b, &s);
-    char ok[40], daily[40], fail[40];
+    char ok[40], daily[40], hook[40], fail[40], off[80];
     time_text(s.last_ok_ms, ok, sizeof ok);
-    time_text(s.last_daily_ms, daily, sizeof daily);
+    if (s.last_daily_ms <= 0 && b->daily_day != INT64_MIN) day_text(b->daily_day, daily, sizeof daily);
+    else time_text(s.last_daily_ms, daily, sizeof daily);
+    time_text(s.last_hook_ms, hook, sizeof hook);
+    if (s.last_hook_ms <= 0) snprintf(off, sizeof off, "never");
+    else if (s.last_hook_ok) snprintf(off, sizeof off, "%s ok", hook);
+    else snprintf(off, sizeof off, "%s failed(exit %d)", hook, s.last_hook_exit);
     time_text(s.last_fail_ms, fail, sizeof fail);
-    CB_INFO(MOD, "backup status: last ok %s, last daily %s, ok=%ld failed=%ld dailies=%ld off-site ok=%ld off-site failed=%ld; last failure %s%s%s",
-            ok, daily, s.ok, s.failed, s.dailies, s.offsite_ok, s.offsite_failed, fail, s.last_fail_ms > 0 ? ": " : "",
+    CB_INFO(MOD, "backup status: last ok %s, last daily %s, last off-site %s; since start ok=%ld failed=%ld dailies=%ld off-site ok=%ld "
+                 "off-site failed=%ld; last failure %s%s%s",
+            ok, daily, off, s.ok, s.failed, s.dailies, s.offsite_ok, s.offsite_failed, fail, s.last_fail_ms > 0 ? ": " : "",
             s.last_fail_ms > 0 ? s.last_fail_reason : "");
 }
 
@@ -488,6 +570,50 @@ static void send_ping(cb_backup *b, bool fail) {
     cb_https_response_free(&r);
 }
 
+// The wait before the next try after `tries` failed runs: HOOK_WAIT_MS, doubled after each, at most HOOK_WAIT_MAX_MS.
+static int64_t hook_wait_ms(int tries) {
+    int64_t w = HOOK_WAIT_MS;
+    for (int i = 1; i < tries && w < HOOK_WAIT_MAX_MS; i++) w *= 2;
+    return w < HOOK_WAIT_MAX_MS ? w : HOOK_WAIT_MAX_MS;
+}
+
+// One run of the hook for the daily of b->hook_owed, and what it leaves: nothing owed when it exited 0; else a try
+// counted and the next one's time set, or, at HOOK_TRIES, the day given up (one WARN). The marker says the outcome.
+static bool hook_attempt(cb_backup *b, int64_t now) {
+    char dkey[300], date[40];
+    daily_key(b, b->hook_owed, dkey, sizeof dkey);
+    day_text(b->hook_owed, date, sizeof date);
+    const bool ok = run_hook(b, now, dkey);
+    if (ok) {
+        b->hook_owed = INT64_MIN;
+        b->hook_tries = 0;
+    } else if (++b->hook_tries >= HOOK_TRIES) {
+        CB_WARN(MOD, "the off-site hook failed %d times for the daily of %s: gave up on that day's off-site copy; the next daily's hook "
+                     "sends a newer one", b->hook_tries, date);
+        b->hook_owed = INT64_MIN;
+        b->hook_tries = 0;
+    } else {
+        b->hook_next_ms = now + hook_wait_ms(b->hook_tries);
+    }
+    marker_write(b);
+    return ok;
+}
+
+// A tick's first step: the hook a daily still owes (a failed run, or a run a crash cut short) runs again when its
+// wait is over, changed database or not. The check-in hears the outcome once: success always (a run a crash cut
+// short never told it), a failure only when the day's failure was not told yet.
+static void pay_owed_hook(cb_backup *b, int64_t now) {
+    if (b->hook_owed == INT64_MIN || !b->hook[0] || now < b->hook_next_ms) return;
+    const int64_t day = b->hook_owed;
+    if (hook_attempt(b, now)) {
+        b->hook_fail_day = INT64_MIN;
+        send_ping(b, false);
+    } else if (b->hook_fail_day != day) {
+        b->hook_fail_day = day;
+        send_ping(b, true);
+    }
+}
+
 int cb_backup_once(cb_backup *b) {
     // The database is copied only when it changed; a write-behind layer's files (the move
     // journal's segments) go beside it, so no move waits for the tables to be copied.
@@ -500,7 +626,7 @@ int cb_backup_once(cb_backup *b) {
     int64_t t0 = cb_mono_us();
     const int64_t now = b_now(b);
     const int64_t day = day_of(now);
-    if (!b->seeded) seed_daily(b, day);
+    pay_owed_hook(b, now);
     // A daily is the day's FIRST backup, so only a day after the last daily gets one: a clock stepped back
     // must not rewrite an earlier day's.
     const bool want_daily = b->keep_days > 0 && day > b->daily_day;
@@ -591,11 +717,23 @@ int cb_backup_once(cb_backup *b) {
     if (daily_put) {
         const int64_t prev = b->daily_day;
         b->daily_day = day;
-        marker_write(b, day);
         pthread_mutex_lock(&b->mu);
         b->st.last_daily_ms = now;
         b->st.dailies++;
         pthread_mutex_unlock(&b->mu);
+        if (b->hook[0]) {
+            // The day's hook is owed before it runs, so a crash during the run leaves the debt in the marker. A
+            // day still owed from before is given up: this newer daily is what the hook sends.
+            if (b->hook_owed != INT64_MIN && b->hook_owed != day) {
+                char old[40];
+                day_text(b->hook_owed, old, sizeof old);
+                CB_WARN(MOD, "the off-site copy of %s was never sent: gave up on it, the daily of today replaces it", old);
+            }
+            b->hook_owed = day;
+            b->hook_tries = 0;
+            b->hook_next_ms = 0;
+        }
+        marker_write(b);
         // A clock that jumped forward makes every daily look old: the sweep waits for a day that follows.
         if (prev != INT64_MIN && day > prev + 2) {
             char from[40], to[40];
@@ -605,7 +743,7 @@ int cb_backup_once(cb_backup *b) {
         } else {
             sweep_dailies(b, day);
         }
-        const bool offsite = run_hook(b, now, dkey);
+        const bool offsite = !b->hook[0] || hook_attempt(b, now);
         if (!offsite) b->hook_fail_day = day;
         send_ping(b, !offsite);
         b->owe_ok = false;
@@ -646,6 +784,7 @@ cb_backup *cb_backup_start(cb_ctx *ctx, const cb_blob *blob, const char *key, in
     b->interval_ms = interval_ms;
     b->daily_day = INT64_MIN;
     b->hook_fail_day = INT64_MIN;
+    b->hook_owed = INT64_MIN;
     pthread_mutex_init(&b->mu, NULL);
     snprintf(b->key, sizeof b->key, "%s", key);
     snprintf(b->tmp, sizeof b->tmp, "%s.backup", ctx->cfg->db_path);

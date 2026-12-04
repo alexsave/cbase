@@ -934,17 +934,23 @@ static void a_restart_in_the_middle_of_a_day_keeps_one_daily(void) {
     char marker[400];
     snprintf(marker, sizeof marker, "%s.backup-daily", g_db);
     char *m = slurp(marker);
-    T_EQ_STR(m, "2026-12-01\n");
+    T_CHECK(strncmp(m, "2026-12-01\n", 11) == 0);   // the day first, as a marker of before had it
+    T_CHECK(strstr(m, "\nhook_ok=1\n") != NULL);
+    T_CHECK(strstr(m, "hook_owed") == NULL);   // the hook ran: nothing is owed
     free(m);
     T_CHECK(!exists("%s.backup-daily.new%s", g_db, ""));
     rig_close(&r);
-    // The restart: a new process has no memory of the day.
+    // The restart: the marker tells the new process the day's daily and the hook's run.
     rig_open(&r, o, true);
-    T_EQ_INT(step(&r, at(2026, 12, 1, 15, 0, 0, 0)), 1);   // its first backup is a copy, not a daily
     cb_backup_status st;
     cb_backup_get_status(r.b, &st);
-    T_EQ_INT(st.dailies, 0);
+    T_EQ_INT(st.last_daily_ms, at(2026, 12, 1, 10, 0, 0, 0));
+    T_EQ_INT(st.last_hook_ms, at(2026, 12, 1, 10, 0, 0, 0));
+    T_EQ_INT(step(&r, at(2026, 12, 1, 15, 0, 0, 0)), 1);   // its first backup is a copy, not a daily
+    cb_backup_get_status(r.b, &st);
+    T_EQ_INT(st.dailies, 0);      // the counts are this process's own
     T_EQ_INT(st.offsite_ok, 0);
+    T_EQ_INT(st.last_daily_ms, at(2026, 12, 1, 10, 0, 0, 0));   // the times are the history's
     T_EQ_INT(runs(), 1);
     T_EQ_INT(g_nreq, 1);
     char dp[700];
@@ -988,6 +994,219 @@ static void a_restart_finds_the_day_in_the_marker_or_in_the_directory(void) {
     T_EQ_INT(step(&r, at(2026, 12, 1, 17, 0, 0, 0)), 1);
     cb_backup_get_status(r.b, &st);
     T_EQ_INT(st.dailies, 1);
+    rig_close(&r);
+}
+
+// ---- the history across a restart -----------------------------------------------------------------
+
+// The log lines since `seq` at `level` and above that hold every one of a and b (b NULL: a alone).
+static int said_since(uint64_t seq, int level, const char *a, const char *b) {
+    cb_log_entry e[64];
+    const size_t n = cb_log_read(seq, level, e, 64);
+    int k = 0;
+    for (size_t i = 0; i < n; i++)
+        if (strstr(e[i].msg, a) && (!b || strstr(e[i].msg, b))) k++;
+    return k;
+}
+
+static void marker_path(char *out, size_t cap) { snprintf(out, cap, "%s.backup-daily", g_db); }
+
+// A restart reads the last daily and the hook's last run from the marker before its first backup, and the status
+// line says them; its counts are its own.
+static void a_restart_tells_the_last_daily_and_the_off_site_step(void) {
+    fresh();
+    hook_script(4, "", "");
+    rig r;
+    cb_backup_opts o = { .keep_days = 14, .hook = g_hook, .hook_timeout_s = 20 };
+    rig_open(&r, o, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);   // the daily, and a hook that exits 4
+    rig_close(&r);
+    hook_script(0, "", "");
+    uint64_t seq = cb_log_last_seq();
+    rig_open(&r, o, true);
+    cb_backup_status s;
+    cb_backup_get_status(r.b, &s);   // configured, no backup yet
+    T_EQ_INT(s.last_daily_ms, at(2026, 12, 1, 10, 0, 0, 0));
+    T_EQ_INT(s.last_hook_ms, at(2026, 12, 1, 10, 0, 0, 0));
+    T_CHECK(!s.last_hook_ok);
+    T_EQ_INT(s.last_hook_exit, 4);
+    T_EQ_INT(s.dailies, 0);
+    rig_close(&r);
+    // A hook that succeeded, read back the same way, and the status line that says both.
+    fresh();
+    hook_script(0, "", "");
+    o.hook = g_hook;
+    rig_open(&r, o, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    rig_close(&r);
+    rig_open(&r, o, true);
+    seq = cb_log_last_seq();
+    T_EQ_INT(step(&r, at(2026, 12, 1, 15, 0, 0, 0)), 1);
+    T_EQ_INT(said_since(seq, CB_LOG_INFO, "last daily 2026-12-01T10:00:00", "last off-site 2026-12-01T10:00:00 ok;"), 1);
+    T_EQ_INT(said_since(seq, CB_LOG_INFO, "since start ok=1 failed=0 dailies=0 off-site ok=0 off-site failed=0", NULL), 1);
+    cb_backup_get_status(r.b, &s);
+    T_CHECK(s.last_hook_ok);
+    T_EQ_INT(s.last_hook_exit, 0);
+    rig_close(&r);
+}
+
+// A crash after the marker says the day's daily and before the hook finished: the restart owes the hook, and its
+// first tick runs it, changed database or not. A marker lost with the day's file in a directory place owes it too.
+static void a_crash_before_the_hook_finished_runs_it_after_the_restart(void) {
+    fresh();
+    char marker[400], seen[400], extra[1000];
+    marker_path(marker, sizeof marker);
+    snprintf(seen, sizeof seen, "%s/marker.at-hook", g_dir);
+    // The hook copies the marker as it is while the hook runs: what a crash at that moment leaves on disk.
+    snprintf(extra, sizeof extra, "cat '%s' > '%s'", marker, seen);
+    hook_script(0, "", extra);
+    rig r;
+    cb_backup_opts o = { .keep_days = 14, .hook = g_hook, .hook_timeout_s = 20 };
+    rig_open(&r, o, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    T_EQ_INT(runs(), 1);
+    rig_close(&r);
+    char *crash = slurp(seen);
+    T_CHECK(strncmp(crash, "2026-12-01\n", 11) == 0);
+    T_CHECK(strstr(crash, "\nhook_owed=2026-12-01\n") != NULL);   // written before the hook ran
+    write_file(marker, crash, 0600);   // the crash: the hook's run never finished
+    free(crash);
+    rig_open(&r, o, true);
+    g_now = at(2026, 12, 1, 10, 5, 0, 0);
+    T_EQ_INT(cb_backup_once(r.b), 1);   // the first upload of a process, and the owed hook
+    T_EQ_INT(runs(), 2);
+    char want[700];
+    snprintf(want, sizeof want, "%s/cbase/latest.sqlite.daily/2026-12-01", g_place);
+    char *a = slurp(g_arg);
+    T_EQ_STR(a, want);   // the owed day's daily
+    free(a);
+    char *m = slurp(marker);
+    T_CHECK(strstr(m, "hook_owed") == NULL);   // paid
+    T_CHECK(strstr(m, "\nhook_ok=1\n") != NULL);
+    free(m);
+    T_CHECK(!daily_exists("2026-12-02"));
+    g_now = at(2026, 12, 1, 11, 0, 0, 0);
+    T_EQ_INT(cb_backup_once(r.b), 0);   // nothing changed, nothing owed
+    T_EQ_INT(runs(), 2);
+    rig_close(&r);
+    // The marker lost after the day's daily went up: the directory place has the file, and the hook may not have
+    // run, so it runs again (a hook replaces the day's copy: twice is the same copy, never none).
+    T_EQ_INT(unlink(marker), 0);
+    rig_open(&r, o, true);
+    g_now = at(2026, 12, 1, 12, 0, 0, 0);
+    T_EQ_INT(cb_backup_once(r.b), 1);
+    T_EQ_INT(runs(), 3);
+    cb_backup_status s;
+    cb_backup_get_status(r.b, &s);
+    T_EQ_INT(s.dailies, 0);   // no second daily
+    rig_close(&r);
+}
+
+// A failed hook is tried again on later ticks, each wait twice the last, and gives up for that day after HOOK_TRIES
+// failed runs, said once; a try that succeeds clears what is owed and tells the check-in it recovered.
+static void a_failed_hook_is_retried_until_it_succeeds_or_gives_up(void) {
+    fresh();
+    char code[400], extra[600];
+    snprintf(code, sizeof code, "%s/hook.code", g_dir);
+    write_file(code, "1\n", 0600);
+    snprintf(extra, sizeof extra, "exit \"$(cat '%s')\"", code);
+    hook_script(0, "", extra);
+    rig r;
+    cb_backup_opts o = { .keep_days = 14, .hook = g_hook, .hook_timeout_s = 20 };
+    rig_open(&r, o, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    T_EQ_INT(runs(), 1);
+    // The first wait is 5 minutes, then 10, then 20.
+    g_now = at(2026, 12, 1, 10, 4, 59, 0);
+    T_EQ_INT(cb_backup_once(r.b), 0);
+    T_EQ_INT(runs(), 1);
+    g_now = at(2026, 12, 1, 10, 5, 0, 0);
+    T_EQ_INT(cb_backup_once(r.b), 0);
+    T_EQ_INT(runs(), 2);
+    g_now = at(2026, 12, 1, 10, 14, 59, 0);
+    T_EQ_INT(cb_backup_once(r.b), 0);
+    T_EQ_INT(runs(), 2);
+    g_now = at(2026, 12, 1, 10, 15, 0, 0);
+    T_EQ_INT(cb_backup_once(r.b), 0);
+    T_EQ_INT(runs(), 3);
+    // The tries survive a restart, and a restart tries at once.
+    rig_close(&r);
+    char marker[400];
+    marker_path(marker, sizeof marker);
+    char *m = slurp(marker);
+    T_CHECK(strstr(m, "\nhook_owed=2026-12-01\n") != NULL);
+    T_CHECK(strstr(m, "\nhook_tries=3\n") != NULL);
+    free(m);
+    rig_open(&r, o, true);
+    write_file(code, "0\n", 0600);
+    g_now = at(2026, 12, 1, 10, 16, 0, 0);
+    T_EQ_INT(cb_backup_once(r.b), 1);
+    T_EQ_INT(runs(), 4);
+    cb_backup_status s;
+    cb_backup_get_status(r.b, &s);
+    T_CHECK(s.last_hook_ok);
+    T_EQ_INT(s.last_hook_ms, at(2026, 12, 1, 10, 16, 0, 0));
+    T_EQ_INT(s.offsite_ok, 1);
+    m = slurp(marker);
+    T_CHECK(strstr(m, "hook_owed") == NULL);
+    free(m);
+    g_now = at(2026, 12, 1, 12, 0, 0, 0);
+    T_EQ_INT(cb_backup_once(r.b), 0);
+    T_EQ_INT(runs(), 4);   // paid: no more runs
+    // A day whose hook never succeeds: HOOK_TRIES runs in all, a restart in the middle included, then one WARN, then
+    // none.
+    write_file(code, "1\n", 0600);
+    const uint64_t seq = cb_log_last_seq();
+    T_EQ_INT(step(&r, at(2026, 12, 2, 10, 0, 0, 0)), 1);
+    for (int h = 1; h <= 20; h++) {
+        g_now = at(2026, 12, 2, 10, 0, 0, 0) + (int64_t)h * 3 * 3600 * 1000 / 2;   // every 90 minutes
+        if (g_now >= at(2026, 12, 3, 0, 0, 0, 0)) break;
+        if (runs() == 4 + 3) {   // three failed runs: the restart keeps the count
+            rig_close(&r);
+            rig_open(&r, o, true);
+        }
+        (void)cb_backup_once(r.b);
+    }
+    T_EQ_INT(runs(), 4 + 6);
+    T_EQ_INT(said_since(seq, CB_LOG_WARN, "2026-12-02", "gave up"), 1);
+    m = slurp(marker);
+    T_CHECK(strstr(m, "hook_owed") == NULL);
+    free(m);
+    T_EQ_INT(step(&r, at(2026, 12, 3, 10, 0, 0, 0)), 1);   // the next day's daily runs it again
+    T_EQ_INT(runs(), 11);
+    // A day still owed when the next daily comes: its try runs first, then the newer daily replaces it, said once.
+    const uint64_t seq2 = cb_log_last_seq();
+    T_EQ_INT(step(&r, at(2026, 12, 4, 10, 0, 0, 0)), 1);
+    T_EQ_INT(runs(), 13);
+    T_EQ_INT(said_since(seq2, CB_LOG_WARN, "2026-12-03", "never sent"), 1);
+    m = slurp(marker);
+    T_CHECK(strstr(m, "\nhook_owed=2026-12-04\nhook_tries=1\n") != NULL);
+    free(m);
+    rig_close(&r);
+}
+
+// A marker of before (the day alone) still keeps a restart from a second daily, and the status says the day.
+static void a_one_line_marker_of_before_still_parses(void) {
+    fresh();
+    char marker[400];
+    marker_path(marker, sizeof marker);
+    write_file(marker, "2026-12-01\n", 0600);
+    rig r;
+    rig_open(&r, (cb_backup_opts){ .keep_days = 14, .dir = "" }, true);   // a bucket: the marker alone tells the day
+    const uint64_t seq = cb_log_last_seq();
+    T_EQ_INT(step(&r, at(2026, 12, 1, 15, 0, 0, 0)), 1);
+    cb_backup_status s;
+    cb_backup_get_status(r.b, &s);
+    T_EQ_INT(s.dailies, 0);
+    T_EQ_INT(s.last_daily_ms, 0);   // the marker had no time
+    T_EQ_INT(said_since(seq, CB_LOG_INFO, "last daily 2026-12-01,", "last off-site never;"), 1);
+    T_EQ_INT(step(&r, at(2026, 12, 2, 9, 0, 0, 0)), 1);
+    cb_backup_get_status(r.b, &s);
+    T_EQ_INT(s.dailies, 1);
+    char *m = slurp(marker);
+    T_CHECK(strncmp(m, "2026-12-02\n", 11) == 0);
+    T_CHECK(strstr(m, "\ndaily_ms=") != NULL);
+    free(m);
     rig_close(&r);
 }
 
@@ -1388,6 +1607,10 @@ int main(void) {
     T_RUN(a_check_in_that_cannot_connect_does_not_fail_the_backup);
     T_RUN(a_restart_in_the_middle_of_a_day_keeps_one_daily);
     T_RUN(a_restart_finds_the_day_in_the_marker_or_in_the_directory);
+    T_RUN(a_restart_tells_the_last_daily_and_the_off_site_step);
+    T_RUN(a_crash_before_the_hook_finished_runs_it_after_the_restart);
+    T_RUN(a_failed_hook_is_retried_until_it_succeeds_or_gives_up);
+    T_RUN(a_one_line_marker_of_before_still_parses);
     T_RUN(a_restore_at_start_reads_the_directory);
     T_RUN(the_status_and_the_log_line_carry_the_times_and_counts);
     T_RUN(a_failure_does_not_use_up_the_day);

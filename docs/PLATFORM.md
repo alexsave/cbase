@@ -499,11 +499,16 @@ The day is the UTC day, from `cb_civil_from_days` (`core/src/util/clock.h`) on t
 The first successful backup of a day also puts the daily, which holds the SQLite database only (a write-behind layer's manifest and segments are the product's to back up); the oldest dailies are deleted through the blob's `del` (a place without one keeps them, said once in the log).
 A daily is written only for a day after the last one: a clock stepped back rewrites no earlier daily, and the log says so once.
 The sweep is skipped, with a WARN naming both days, when the day is more than two days past the last daily, so a clock that jumped forward ages nothing out.
-The last daily's day survives a restart: `<db>.backup-daily` beside the database holds it as text (written atomically after each daily), and a directory place is asked for today's daily as well; a restart on a day that has its daily keeps no second one, runs no hook and sends no check-in.
+The last daily and the hook's history survive a restart: `<db>.backup-daily` beside the database holds the day of the last daily on its first line (all a marker of before held, so one still parses), then `daily_ms`, the hook's last run (`hook_ms`, `hook_ok`, `hook_exit`) and the day it still owes (`hook_owed`, `hook_tries`), written atomically after each daily and each run of the hook.
+It is read at `cb_backup_configure`, so the status says the last daily and the hook's last run from the start, and a directory place is asked for today's daily as well.
+A restart on a day that has its daily keeps no second one and sends no check-in.
+The day's hook is owed in the marker before it runs: a crash during the run leaves the debt, and the restart's first tick runs the hook again.
+A marker lost while the directory place has today's daily owes the hook too (a second run replaces the same copy).
+A failed hook is tried again on later ticks after 5 minutes, then 10, 20, 40 and 80 (at most 2 hours), six runs in all counting a restart's; then the day is given up with one WARN, and so is an owed day that a newer daily replaces.
 The check-in that told a failure hears from the next successful backup, even when the day's daily is already done.
 The hook runs on the backup job thread through the child supervisor (`core/src/spawn.h`: an argv, its own process group, SIGTERM then SIGKILL on timeout, every other descriptor closed) with serve's environment minus every name that starts with `CBASE_` and every name that ends with `_SECRET`, `_KEY`, `_TOKEN` or `_PASSWORD`.
 Its exit status and the last lines of its stderr are logged; a failing hook is a failed off-site step, not a failed backup.
-The status is `cb_backup_get_status`: the times of the last good backup, the last daily and the last failure with its reason, and the counts; each backup also logs it as one INFO line.
+The status is `cb_backup_get_status`: the times of the last good backup, the last daily, the hook's last run and how it ended (these two from the marker's history, across a restart) and the last failure with its reason, and this process's counts; each backup also logs it as one INFO line.
 An app reads the same status with `cb_backup_read_status(ctx, &st)` (`cbase/backup.h`), which also carries the off-site hook's last run (its time, whether it exited 0, its exit status); it goes through the provider's `backup_status`, so under a provider that runs no backup, or serve with no backup place, it reads `running` false and zeros.
 The platform's metrics rows (`core/src/metrics.h`) stay four: they are read from `ctx->stats`, which the local provider's backup does not feed, so the backup's status is the log line and the getter until the console shows it.
 

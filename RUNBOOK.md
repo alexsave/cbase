@@ -64,7 +64,8 @@ A bad value in any of these refuses the start with a sentence naming the setting
 
 Daily copies: besides the latest object, the first successful backup of each UTC day is also kept as `<key>.daily/<YYYY-MM-DD>` (in a directory place, a file under `CBASE_BACKUP_DIR`).
 A day on which the database did not change still gets its daily, so each day has one.
-A restart on a day that has its daily keeps no second one, runs no hook and sends no check-in: `<CBASE_DB>.backup-daily`, beside the database, holds the day of the last daily (and a directory place is asked for today's file).
+A restart on a day that has its daily keeps no second one and sends no check-in: `<CBASE_DB>.backup-daily`, beside the database, holds the day of the last daily, when it was, the hook's last run, and the day whose hook has not finished (a directory place is asked for today's file too).
+A hook that a crash or a restart cut short runs again on the first tick after the start.
 A clock stepped back rewrites no earlier day's daily; the log says the clock is behind.
 A clock that jumped forward more than two days past the last daily skips that run's sweep of old dailies, and the log names both days.
 Dailies from `CBASE_BACKUP_KEEP_DAYS` days back and older are deleted when a new one is kept; a place that cannot delete keeps them and the log says so once.
@@ -84,7 +85,7 @@ A hook that needs a credential reads it from a file of its own (an AWS profile, 
 The last lines of its stderr and its exit status are logged; what it writes on stdout is read and dropped, and a hook that writes more than 1 MiB on either is killed and counts as failed.
 A hook that runs past `CBASE_BACKUP_HOOK_TIMEOUT_S` gets SIGTERM for its whole group and SIGKILL two seconds later; what it started is killed when it exits.
 A failing hook counts as a failed off-site step and not as a failed backup: the daily stays, `off-site failed` rises, and the check-in (below) says fail.
-The hook runs again with the next day's daily; it is not retried within the day.
+A failed hook is tried again on later ticks, after 5 minutes, then 10, 20, 40 and 80, six runs in all (a restart keeps the count); then the log says once that it gave up on that day, and the next day's daily runs it again.
 
 The check-in: `CBASE_BACKUP_PING_URL` (healthchecks.io's ping URL, say) gets a POST after each daily copy whose hook, if there is one, exited 0, and `<url>/fail` (before any query) after a failure.
 A run of failed backups is told on the first and then on every tenth, not on every tick; the next successful backup says the check recovered (a POST to the plain URL), even when the day's daily is already done.
@@ -92,7 +93,9 @@ Set the check's period to a day plus a grace.
 A check-in that does not get through is logged and never fails a backup.
 The log names the host and never the URL.
 
-The status: every backup writes one INFO line, `backup status: last ok <time>, last daily <time>, ok=N failed=N dailies=N off-site ok=N off-site failed=N; last failure <time>: <reason>` (UTC, `never` before the first).
+The status: every backup writes one INFO line, `backup status: last ok <time>, last daily <time>, last off-site <time> ok|failed(exit N); since start ok=N failed=N dailies=N off-site ok=N off-site failed=N; last failure <time>: <reason>` (UTC, `never` before the first).
+The last daily and the last off-site run come from the marker, so they are right after a restart; the counts are this process's own (`since start`).
+After an upgrade from a marker that held only the day, `last daily` says the day until the next daily.
 The status is `cb_backup_get_status` (`backup.h`, and `cb_backup_read_status` in `cbase/backup.h` for an app) and that INFO line per backup; the admin console's view of it comes later.
 
 ### An off-site hook for S3
