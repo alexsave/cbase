@@ -182,7 +182,10 @@ static void registration_refusals(void) {
     T_EQ_INT(reg(&rs, &row), CB_WA_E_KEY);
     // The attestation object itself: a fourth member, authData of another type, not CBOR at all.
     rs = r;
-    rs.att[0] = 0xa4;
+    rs.att[0] = 0xa4;   // a fourth member, "x": 0, after authData
+    rs.att[rs.att_len++] = 0x61;
+    rs.att[rs.att_len++] = 'x';
+    rs.att[rs.att_len++] = 0x00;
     T_EQ_INT(reg(&rs, &row), CB_WA_E_ATT_OBJ);
     T_EQ_INT(cb_wa_register(&RP, (const uint8_t *)"\x9f\xff", 2, &row), CB_WA_E_ATT_OBJ);
     T_EQ_INT(cb_wa_register(&RP, r.att, r.att_len - 1, &row), CB_WA_E_ATT_OBJ);   // cut short
