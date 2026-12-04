@@ -145,6 +145,37 @@ CREATE TABLE IF NOT EXISTS oauth_grants (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS oauth_grants_expiry ON oauth_grants(expires_at);
 
+-- THE OAUTH LOGIN PAGE'S PASSKEYS (core/src/store/store.h cb_passkey_row, cb_passkey_challenge_row; schema 13).
+-- A passkey by its credential id (the authenticator's, 1 to 1023 bytes). public_key: the COSE_Key as the
+-- authenticator wrote it; alg its COSE algorithm; sign_count the last signature counter seen; backup_eligible and
+-- backup_state the BE and BS flags. Deleted with its account (user_delete).
+CREATE TABLE IF NOT EXISTS passkeys (
+    credential_id   BLOB PRIMARY KEY,
+    user_id         BLOB NOT NULL,
+    public_key      BLOB NOT NULL,
+    alg             INTEGER NOT NULL,
+    sign_count      INTEGER NOT NULL,
+    backup_eligible INTEGER NOT NULL,
+    backup_state    INTEGER NOT NULL,
+    fmt             TEXT NOT NULL,
+    created_at      INTEGER NOT NULL,
+    last_used_at    INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS passkeys_user ON passkeys(user_id);
+
+-- A ceremony's challenge by its SHA-256: single use (taken in the write that reads it) and gone at expires_at, at
+-- the next put past it. kind: 1 register, 2 authenticate. bind: the authorization request it was shown for.
+-- user_id: the account a registration is for, NULL to authenticate.
+CREATE TABLE IF NOT EXISTS passkey_challenges (
+    challenge_hash BLOB PRIMARY KEY,
+    kind           INTEGER NOT NULL,
+    bind           BLOB NOT NULL,
+    user_id        BLOB,
+    created_at     INTEGER NOT NULL,
+    expires_at     INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS passkey_challenges_expiry ON passkey_challenges(expires_at);
+
 -- The version of the product's own numbered migrations (cb_store_app sql_migrations), one row once any ran.
 CREATE TABLE IF NOT EXISTS cb_app_schema (
     id      INTEGER PRIMARY KEY CHECK (id = 1),

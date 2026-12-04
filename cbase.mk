@@ -295,10 +295,11 @@ CB_GEN += build/gen/cbase_links.c
 
 # lib/'s codecs the platform speaks on its edges (base64 for tokens, JWTs and broadcasts; hex for
 # ids, digests and cursors; SHA-256; the stream's MQTT codec) and the running statistics and process
-# readers the metrics registry is built on (stats/hist, proc). Each has its own test there, and this
-# build runs every lib/ test (tools/lib_tests.mk).
+# readers the metrics registry is built on (stats/hist, proc), and the strict CBOR reader WebAuthn's
+# documents are read with (cbor, auth/webauthn.h). Each has its own test there, and this build runs
+# every lib/ test (tools/lib_tests.mk).
 CB_LIB_SRC := $(CB)lib/b64/b64.c $(CB)lib/hex/hex.c $(CB)lib/sha256.c $(CB)lib/mqtt/mqtt.c \
-              $(CB)lib/stats/hist.c $(CB)lib/proc.c
+              $(CB)lib/stats/hist.c $(CB)lib/proc.c $(CB)lib/cbor/cbor.c
 # THE PRODUCT'S TIME ZONES (APP_TZ_ZONES, lib/tz): the zone table written from the committed tsv and
 # only when it changes, and lib/tz and lib/ics linked beside it, in a product that names a zone. Or,
 # with APP_TZ_HISTORY := 1, the committed full table with every zone's history (lib/tz/tzhist.c).
