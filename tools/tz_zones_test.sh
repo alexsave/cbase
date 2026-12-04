@@ -14,7 +14,9 @@ root="$(cd "$here/.." && pwd)"
 t="$(mktemp -d)"
 trap 'rm -rf "$t"' EXIT
 fail() { echo "tz_zones_test: $*" >&2; exit 1; }
-gen() { awk -v zones="$1" -f "$root/tools/tz_zones.awk" "$root/lib/tz/tzdb.tsv"; }
+cc="${CC:-cc}"
+$cc -std=c11 -Wall -Wextra -Werror -I"$root/lib" -o "$t/tz_rulegen" "$root/tools/tz_rulegen.c" "$root/lib/tz/tz.c"
+gen() { bash "$root/tools/tz_zones.sh" "$1" "$root/lib/tz/tzdb.tsv" "$t/tz_rulegen"; }
 
 zones='Europe/Oslo America/New_York Asia/Seoul'
 gen "$zones" > "$t/z.c"
@@ -22,8 +24,8 @@ got="$(grep -c '^    { "' "$t/z.c")"
 [ "$got" = 3 ] || fail "three zones asked, $got written"
 order="$(grep '^    { "' "$t/z.c" | sed 's/^    { "\([^"]*\)".*/\1/' | tr '\n' ' ')"
 [ "$order" = "Europe/Oslo America/New_York Asia/Seoul " ] || fail "the order named is not kept: [$order]"
-grep -q '{ "Europe/Oslo", "CET-1CEST,M3.5.0,M10.5.0/3", 0 },' "$t/z.c" || fail "Oslo's rule is not the tsv's"
-grep -q '{ "Asia/Seoul", "KST-9", 0 },' "$t/z.c" || fail "Seoul's rule is not the tsv's"
+grep -q '{ "Europe/Oslo", "CET-1CEST,M3.5.0,M10.5.0/3", 0, &tz_r0 },' "$t/z.c" || fail "Oslo's rule is not the tsv's"
+grep -q '{ "Asia/Seoul", "KST-9", 0, &tz_r2 },' "$t/z.c" || fail "Seoul's rule is not the tsv's"
 grep -q '^const int tz_zone_count = 3;$' "$t/z.c" || fail "the count is not 3"
 grep -q '^const uint16_t tz_zone_order\[\] = { 1, 2, 0 };$' "$t/z.c" || fail "tz_find's index is not the byte order of the names: $(grep tz_zone_order "$t/z.c")"
 # byte order, case-sensitive, whatever the locale (C, and the machine's first UTF-8 one): 'S' (0x53) sorts before
@@ -56,9 +58,42 @@ int main(void)
     return 0;
 }
 MAIN
-cc="${CC:-cc}"
 $cc -std=c11 -Wall -Wextra -Werror -I"$root/lib" -o "$t/main" "$t/main.c" "$t/z.c" "$root/lib/tz/tz.c"
 [ "$("$t/main")" = "0 1 2 -1" ] || fail "tz_find: [$("$t/main")], not [0 1 2 -1]"
+
+# Every zone's parsed rule is the one tz_rule_parse reads out of its text, field by field.
+cat > "$t/parsed.c" <<'PARSED'
+#include <stdio.h>
+#include <string.h>
+#include "tz/tz.h"
+static int same_date(const tz_date *a, const tz_date *b)
+{
+    return a->kind == b->kind && a->m == b->m && a->w == b->w && a->d == b->d && a->n == b->n && a->time_s == b->time_s;
+}
+int main(void)
+{
+    int bad = 0;
+    for (int i = 0; i < tz_zone_count; i++) {
+        const tz_zone *z = &tz_zones[i];
+        tz_rule r;
+        if (tz_rule_parse(z->rule, &r)) { printf("%s: rule does not parse\n", z->name); bad++; continue; }
+        const tz_rule *p = z->parsed;
+        if (!p) { printf("%s: parsed is NULL\n", z->name); bad++; continue; }
+        if (strcmp(p->std, r.std) || strcmp(p->dst, r.dst) || p->std_off != r.std_off || p->dst_off != r.dst_off
+            || p->has_dst != r.has_dst || !same_date(&p->start, &r.start) || !same_date(&p->end, &r.end)) {
+            printf("%s: parsed differs from tz_rule_parse(\"%s\")\n", z->name, z->rule);
+            bad++;
+        }
+    }
+    printf("%d zones, %d bad\n", tz_zone_count, bad);
+    return bad != 0;
+}
+PARSED
+$cc -std=c11 -Wall -Wextra -Werror -I"$root/lib" -o "$t/parsed" "$t/parsed.c" "$t/z.c" "$root/lib/tz/tz.c"
+"$t/parsed" > "$t/parsed.out" || fail "the generated table's parsed rules: $(cat "$t/parsed.out")"
+gen 'Europe/Oslo Asia/Seoul Africa/Cairo America/New_York America/Sao_Paulo Etc/UTC Asia/Kolkata Pacific/Auckland Africa/Casablanca Europe/Dublin' > "$t/z2.c"
+$cc -std=c11 -Wall -Wextra -Werror -I"$root/lib" -o "$t/parsed2" "$t/parsed.c" "$t/z2.c" "$root/lib/tz/tz.c"
+"$t/parsed2" > "$t/parsed.out" || fail "the generated table of ten zones, parsed rules: $(cat "$t/parsed.out")"
 
 # tz_gen.py's agreement check.
 python3 "$root/tools/tz_gen.py" --self-test > "$t/self" || fail "tz_gen.py --self-test: $(cat "$t/self")"
@@ -74,29 +109,29 @@ oracle() {
   rc=0
   "$t/oracle" "$zi" > "$t/oracle.out" 2>&1 || rc=$?
 }
-oracle '    { "Etc/UTC", "UTC0", 0 }, { "Etc/GMT+5", "<-05>5", 0 },' 2
+oracle '    { "Etc/UTC", "UTC0", 0, 0 }, { "Etc/GMT+5", "<-05>5", 0, 0 },' 2
 [ "$rc" = 0 ] || { cat "$t/oracle.out" >&2; fail "the libc oracle refused zones that agree (status $rc)"; }
 grep -q '^tz_libc_oracle: 2 zones, [0-9]* instants, 0 disagreements in 0 zones$' "$t/oracle.out" || fail "the libc oracle's tally: $(cat "$t/oracle.out")"
-oracle '    { "Etc/UTC", "UTC0", 0 }, { "America/New_York", "EST5EDT,M3.2.0,M11.1.0", 0 },' 2
+oracle '    { "Etc/UTC", "UTC0", 0, 0 }, { "America/New_York", "EST5EDT,M3.2.0,M11.1.0", 0, 0 },' 2
 [ "$rc" = 1 ] || fail "New York without its history: status $rc, not 1"
 grep -q '^tz_libc_oracle: America/New_York at -*[0-9]* ([0-9-]*T[0-9:]*Z): lib/tz ' "$t/oracle.out" || fail "the refusal does not name the zone and an instant: $(head -3 "$t/oracle.out")"
 grep -q 'disagreements in 1 zones$' "$t/oracle.out" || fail "one zone disagrees: $(tail -1 "$t/oracle.out")"
-oracle '    { "Etc/UTC", "GMT0", 0 },' 1
+oracle '    { "Etc/UTC", "GMT0", 0, 0 },' 1
 if [ "$rc" != 1 ] || ! grep -q '^tz_libc_oracle: Etc/UTC at .*: lib/tz 0 0 GMT, libc 0 0 UTC$' "$t/oracle.out"; then fail "an abbreviation alone that differs is not refused (status $rc)"; fi
 # a history whose one type is UTC with the DST flag set, until 2101
-oracle '    { "Etc/UTC", "UTC0", &h },' 1 'static const int64_t at[] = { 4133980800LL };
+oracle '    { "Etc/UTC", "UTC0", &h, 0 },' 1 'static const int64_t at[] = { 4133980800LL };
 static const uint8_t ix[] = { 0 };
 static const tz_type ty[] = { { 0, 1, "UTC" } };
 static const tz_hist h = { 1, 1, at, ix, ty };'
 if [ "$rc" != 1 ] || ! grep -q '^tz_libc_oracle: Etc/UTC at .*: lib/tz 0 1 UTC, libc 0 0 UTC$' "$t/oracle.out"; then fail "a DST flag alone that differs is not refused (status $rc)"; fi
-oracle '    { "Nowhere/Atlantis", "UTC0", 0 },' 1
+oracle '    { "Nowhere/Atlantis", "UTC0", 0, 0 },' 1
 if [ "$rc" != 1 ] || ! grep -q 'Nowhere/Atlantis: cannot open' "$t/oracle.out"; then fail "a zone with no file is not refused (status $rc)"; fi
 
 # The exclusion list is keyed by platform (uname's sysname): an entry of this platform excuses the disagreement it
 # names, an entry of another platform excuses nothing, and a stale entry of this platform is an error, while a
 # stale entry of another is not looked at.
 me="$(uname -s)"
-ny='    { "Etc/UTC", "UTC0", 0 }, { "America/New_York", "EST5EDT,M3.2.0,M11.1.0", 0 },'
+ny='    { "Etc/UTC", "UTC0", 0, 0 }, { "America/New_York", "EST5EDT,M3.2.0,M11.1.0", 0, 0 },'
 entry() { printf '{ "%s", "%s", -2208988800LL, 4133980800LL, "a test entry" },' "$1" "$2"; }
 oracle "$ny" 2 "" "$(entry "$me" America/New_York)"
 if [ "$rc" != 0 ]; then
@@ -105,9 +140,9 @@ if [ "$rc" != 0 ]; then
 fi
 oracle "$ny" 2 "" "$(entry NotThisOS America/New_York)"
 if [ "$rc" != 1 ] || grep -q 'excuses nothing' "$t/oracle.out"; then fail "an entry of another platform excuses a disagreement or is called stale (status $rc)"; fi
-oracle '    { "Etc/UTC", "UTC0", 0 },' 1 "" "$(entry "$me" Etc/UTC)"
+oracle '    { "Etc/UTC", "UTC0", 0, 0 },' 1 "" "$(entry "$me" Etc/UTC)"
 if [ "$rc" != 1 ] || ! grep -q "the exclusion of Etc/UTC on $me excuses nothing" "$t/oracle.out"; then fail "a stale entry of this platform is not an error (status $rc)"; fi
-oracle '    { "Etc/UTC", "UTC0", 0 },' 1 "" "$(entry NotThisOS Etc/UTC)"
+oracle '    { "Etc/UTC", "UTC0", 0, 0 },' 1 "" "$(entry NotThisOS Etc/UTC)"
 if [ "$rc" != 0 ]; then fail "a stale entry of another platform is an error (status $rc)"; fi
 
 # APP_TZ_HISTORY (cbase.mk), on a minimal product made here: its two refusals, and one real link that reads

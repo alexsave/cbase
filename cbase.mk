@@ -320,9 +320,12 @@ endif
 CB_LIB_SRC += $(CB)lib/tz/tz.c $(CB)lib/tz/tzhist.c $(CB)lib/ics/ics.c $(CB)lib/ics/gcal.c
 endif
 ifneq ($(strip $(APP_TZ_ZONES)),)
-build/gen/tz_zones.c: CB_FORCE_TZ $(CB)lib/tz/tzdb.tsv $(CB)tools/tz_zones.awk
+build/gen/tz_rulegen: $(CB)tools/tz_rulegen.c $(CB)lib/tz/tz.c $(CB)lib/tz/tz.h
 	@mkdir -p $(@D)
-	@awk -v zones='$(strip $(APP_TZ_ZONES))' -f $(CB)tools/tz_zones.awk $(CB)lib/tz/tzdb.tsv > $@.new \
+	@$(CC) -std=c11 -O1 -Wall -Wextra -Werror -I$(CB)lib -o $@ $(CB)tools/tz_rulegen.c $(CB)lib/tz/tz.c
+build/gen/tz_zones.c: CB_FORCE_TZ $(CB)lib/tz/tzdb.tsv $(CB)tools/tz_zones.awk $(CB)tools/tz_zones.sh build/gen/tz_rulegen
+	@mkdir -p $(@D)
+	@bash $(CB)tools/tz_zones.sh '$(strip $(APP_TZ_ZONES))' $(CB)lib/tz/tzdb.tsv build/gen/tz_rulegen > $@.new \
 	  && { cmp -s $@.new $@ && rm -f $@.new || mv $@.new $@; } || { rm -f $@.new; exit 1; }
 .PHONY: CB_FORCE_TZ
 CB_FORCE_TZ:
