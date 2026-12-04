@@ -257,12 +257,6 @@ build/gen/console_html.c: $(CB)core/src/admin/console.html build/embed
 	@mkdir -p $(@D)
 	build/embed $< cbase_console_html > $@.new && mv $@.new $@
 CB_GEN := build/gen/console_html.c
-# The OAuth login page's one script (core/src/oauth/passkey.js, docs/OAUTH.md "Passkeys"), served only with
-# CBASE_OAUTH_PASSKEYS=1.
-build/gen/passkey_js.c: $(CB)core/src/oauth/passkey.js build/embed
-	@mkdir -p $(@D)
-	build/embed $< cbase_passkey_js > $@.new && mv $@.new $@
-CB_GEN += build/gen/passkey_js.c
 ifneq ($(CB_LOCAL),)
 build/gen/schema_sql.c: $(CB)providers/local/sql/schema.sql build/embed
 	@mkdir -p $(@D)

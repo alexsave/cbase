@@ -2680,15 +2680,13 @@ The CBOR reader's test is lib/cbor/cbor_test.c (its test name "cbor: refusals, o
 - core/src/oauth/oauth_authorize.c: a register challenge not held to its account -> `add_refusals` add_passkey(&fl, &c, &stolen) == 400.
 - core/src/oauth/oauth_authorize.c: the userHandle not compared with the credential's account -> `sign_in_refusals` sign_in(&fl, &c, handle, &other) == 401.
 - core/src/oauth/oauth_authorize.c: the counter not stored after a sign-in (passkey_use skipped) -> `add_then_sign_in_with_the_passkey` (int)row.sign_count == (int)c.count.
-- core/src/oauth/oauth_authorize.c: step=passkey taken while passkeys are off -> `off_has_no_script_and_no_steps` post("/authorize", f_str(&f)) == 400.
+- core/src/oauth/oauth_authorize.c: step=passkey taken while passkeys are off -> `off_has_no_steps` post("/authorize", f_str(&f)) == 400.
 - core/src/oauth/oauth_authorize.c: the login page offers a passkey while they are off -> `off_endpoint_pages_are_as_before` b.len == g_a.len && memcmp(b.p, g_a.body, b.len) == 0.
 - core/src/oauth/oauth_authorize.c: a 429 login page issues a ceremony -> `passkey_attempts_are_limited` body_has("Too many attempts") && !body_has("data-passkey").
 - core/src/oauth/oauth_authorize.c: the consent page offers a passkey to an account that has one -> `add_then_sign_in_with_the_passkey` body_has("<h1>Allow access?</h1>") && !body_has("data-passkey") && !body_has("<script").
 - core/src/oauth/oauth_authorize.c: step=passkey's login form token not checked -> `sign_in_refusals` sign_in(&fl, &c, handle, &wrong_csrf) == 403.
 - core/src/oauth/oauth_http.c: the start refusal on a store without passkeys dropped -> `a_store_without_passkeys_refuses_to_start` cb_oauth_routes(&g_ctx) == CB_E_STATE.
-- core/src/oauth/oauth_http.c: GET /oauth/passkey.js registered while passkeys are off -> `off_has_no_script_and_no_steps` send_rq(GET /oauth/passkey.js) == 404.
 - core/src/oauth/oauth_pages.c: the passkey form written without `hidden` -> `on_the_pages_offer_a_passkey` body_has(" hidden>\n").
-- core/src/oauth/oauth_pages.c: a page with the script sent with the CSP that allows none -> `on_the_pages_offer_a_passkey` has_header("Content-Security-Policy", CSP_PASSKEY).
 - core/src/oauth/oauth.c: the RP ID keeps the issuer's port -> `relying_party_of_the_issuer` rp == CASES[i].rp_id.
 - core/src/oauth/oauth.c: the origin taken as the issuer spells it (not canonical) -> `relying_party_of_the_issuer` origin == CASES[i].origin.
 - config.c: CBASE_OAUTH_PASSKEYS never read as 1 -> `oauth_passkeys_setting` c.oauth_passkeys.
@@ -2721,3 +2719,11 @@ The conformance cases are core/test/conformance/auth.c `ca_passkey_run`, run by 
 - core/src/auth/webauthn.c: an assertion's AT flag not refused (the new check removed, the red seen before the code was written) -> `assertion_refusals` check(&x, &n) == CB_WA_E_AUTH_DATA.
 - core/src/oauth/oauth.c: the issuer's path kept in the origin (cb_oauth_passkey_rp) -> `whole_trip_under_a_path_prefix` add_passkey(&fl, &c, &ok) == 200 (the client data's origin no longer matches the host's).
 - core/src/auth/webauthn.c: cb_wa_signature_ok answers true for any signature -> fz_webauthn mode 4 aborts on `rn == grn && memcmp(r, gr, rn) == 0` (core/fuzz/fz_webauthn.c) on core/fuzz/corpus/webauthn/seed-signature-der, replayed under ASan (build/asan/fuzz/webauthn).
+
+## Passkeys wait for the cdom client (2026-12-03: oauth-passkeys U10a)
+
+The browser's script is gone (Alex: the browser's side is the cdom client, U10b), so `CBASE_OAUTH_PASSKEYS=1` refuses the start and every page keeps #108's policy.
+Each mutant was applied alone, the covering test rebuilt and run, the named assertion seen red, the source restored and the test seen green again.
+
+- core/src/config.c: CBASE_OAUTH_PASSKEYS=1 taken (the refusal dropped, the field set from the value) -> `oauth_passkeys_setting` (core/test/unit_config.c) rc == CB_E_INVALID, strstr(err, "passkeys need the cdom client, not built yet").
+- core/src/oauth/oauth_pages.c: cb_page_send_to sends CB_PAGE_CSP (the redirect URI left out of form-action) -> `on_the_pages_offer_a_passkey` and `add_then_sign_in_with_the_passkey` has_header("Content-Security-Policy", CSP_TO), and `off_endpoint_pages_are_as_before` has_header("Content-Security-Policy", forms ? CSP_TO : CSP).

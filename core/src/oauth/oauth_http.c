@@ -159,19 +159,6 @@ static void h_register(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
     OPENSSL_cleanse(&reg, sizeof reg);
 }
 
-// ---- GET /oauth/passkey.js (CBASE_OAUTH_PASSKEYS=1 only) -------------------------------------
-
-extern const char cbase_passkey_js[];   // build/gen/passkey_js.c, from core/src/oauth/passkey.js
-extern const unsigned long cbase_passkey_js_len;
-
-static void h_passkey_js(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
-    (void)ctx;
-    (void)req;
-    cb_res_send(res, 200, "text/javascript; charset=utf-8", cbase_passkey_js, cbase_passkey_js_len);
-    cb_res_header(res, "Cache-Control", "no-store");
-    cb_res_header(res, "X-Content-Type-Options", "nosniff");
-}
-
 // Does the store keep passkeys (store.h, the six passkey entries)? Judged by its entries, never by its name.
 static bool store_keeps_passkeys(const cb_store *s) {
     const cb_store_ops *o = s ? s->ops : NULL;
@@ -219,8 +206,6 @@ int cb_oauth_routes(cb_ctx *ctx) {
     routes[n++] = (cb_route){ "POST", "/authorize", CB_ROUTE_POOL, cb_oauth_h_authorize_post, 0, CB_OAUTH_AUTHORIZE_BODY_MAX };
     routes[n++] = (cb_route){ "POST", "/token", CB_ROUTE_POOL, cb_oauth_h_token, 0, CB_OAUTH_TOKEN_BODY_MAX };
     routes[n++] = (cb_route){ "POST", "/revoke", CB_ROUTE_POOL, cb_oauth_h_revoke, 0, CB_OAUTH_TOKEN_BODY_MAX };
-    // The login page's script, and no route for it at all when passkeys are off (a 404 like any unknown path).
-    if (ctx->cfg->oauth_passkeys) routes[n++] = (cb_route){ "GET", "/oauth/passkey.js", CB_ROUTE_INLINE, h_passkey_js, 0, 0 };
     return cb_router_add_all(ctx->router, routes, n);
 }
 
