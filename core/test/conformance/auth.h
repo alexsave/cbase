@@ -39,4 +39,10 @@
 // checks; *checks (may be NULL) gets the number that ran.
 int ca_auth_run(const cs_backend *b, int *checks);
 
+// The passkey rows (store.h passkey_*), for a backend that keeps them (the SQL store, and the tests' in-RAM store):
+// a passkey added and found by credential id, once and to one account; the counter moved by compare and set; a
+// challenge taken once, never past its time, swept by the next put; an account's delete takes its passkeys and
+// no other account's. Run over its own store b opens, like ca_auth_run; the DynamoDB lane keeps none and skips it.
+int ca_passkey_run(const cs_backend *b, int *checks);
+
 #endif
