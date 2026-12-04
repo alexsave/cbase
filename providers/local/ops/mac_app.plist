@@ -15,6 +15,9 @@
       LimitNOFILE=65536               HardResourceLimits NumberOfFiles 65536, the ceiling only: serve raises its own
                                       soft limit to CBASE_MAX_CONNS+64 (ingress_process.c), so the setting decides
                                       the fds it takes, and mac_app_test.sh holds the two numbers equal
+                                      macOS also caps a process at kern.maxfilesperproc (61440 on Alex's Mac, below
+                                      65536), and serve clamps its connection cap to the soft limit it really gets,
+                                      less 64
       SSL_CERT_FILE=                  /etc/ssl/cert.pem, macOS's own bundle
     The filesystem and syscall hardening (ProtectSystem, PrivateTmp and the rest) has no launchd key: the user's own
     permissions are the wall, which is why the binary and this plist are root-owned and the data directory is 0700.

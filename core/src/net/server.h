@@ -27,7 +27,7 @@ typedef struct {
     int64_t ws_ping_ms;    // a WebSocket silent this long is sent a PING (default 30 s)
     int64_t stall_ms;      // a connection that owes bytes (a response, a file body, WebSocket frames) and has had none
                            // taken by its peer this long is closed (default 30 s)
-    int     max_conns;     // refused past this (default 4096; CBASE_MAX_CONNS), each refusal counted and logged once a minute
+    int     max_conns;     // refused past this (default 16384; CBASE_MAX_CONNS, which serve clamps to the fd limit less 64), each refusal counted and logged once a minute
     int     backlog;       // listen(2)'s queue (default 512; CBASE_LISTEN_BACKLOG)
     // INLINE DISPATCH: a CB_ROUTE_INLINE request may run on the loop thread (cb_server_inline_ok).
     // A run counts toward the valve only when the loop thread's CPU time says it was over (net/server.c

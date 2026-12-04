@@ -211,17 +211,28 @@ int cb_process_main(const cb_provider *prov, const cb_app *app, int argc, char *
     o.max_conns = cfg.max_conns;
     o.inline_budget_us = cfg.inline_budget_us;
     // A connection is one fd (a WebSocket is the same fd), plus the store, the
-    // listener and the wake channel: lift the soft limit to what the cap needs
-    // when the hard limit allows, so the cap is the limit and not a default 1024.
+    // listener, the wake channel and the accept reserve (net/server.c): lift the soft limit to what
+    // the cap needs when the hard limit allows. When the limit the process really has is still
+    // short, the cap becomes that limit less 64, so the cap is what turns connections away
+    // (and says so) before the process runs out of fds.
     {
         struct rlimit rl;
-        rlim_t want = (rlim_t)cfg.max_conns + 64;
+        rlim_t want = (rlim_t)o.max_conns + 64;
         if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < want) {
             rl.rlim_cur = want < rl.rlim_max ? want : rl.rlim_max;
             if (setrlimit(RLIMIT_NOFILE, &rl) != 0) rl.rlim_cur = 0;
         }
-        if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < want)
-            CB_WARN("serve", "fd limit %llu is below CBASE_MAX_CONNS+64: the process runs out of fds before the cap", (unsigned long long)rl.rlim_cur);
+        if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < want) {
+            unsigned long long lim = (unsigned long long)rl.rlim_cur;
+            if (lim <= 65) {
+                CB_ERROR("serve", "the fd limit %llu leaves no room for a connection (serve needs more than 65)", lim);
+                return 1;
+            }
+            int requested = o.max_conns;
+            o.max_conns = (int)(lim - 64);
+            cfg.max_conns = o.max_conns;
+            CB_INFO("serve", "connection cap %d (CBASE_MAX_CONNS %d is above the fd limit %llu less 64)", o.max_conns, requested, lim);
+        }
     }
     o.backlog = cfg.listen_backlog;
     ctx.server = cb_server_new(&ctx, &o);
