@@ -332,6 +332,13 @@ static void the_file_must_be_a_daily(void) {
     T_EQ_INT(r.status, 1);
     T_CHECK(strstr(r.err, "not a regular file") != NULL);
 
+    snprintf(path, sizeof path, "%s/2026-12-08", g_dir);   // a directory with a date's name
+    mkdir(path, 0700);
+    const char *dir_arg[] = { path, NULL };
+    run_hook(dir_arg, env, &r);
+    T_EQ_INT(r.status, 1);
+    T_CHECK(strstr(r.err, "not a regular file") != NULL);
+
     static const char *const NAMES[] = { "latest.sqlite", "2026-13-04", "2026-12-32", "2026-12-4", "2026-12-04.sqlite", NULL };
     for (int i = 0; NAMES[i]; i++) {
         snprintf(path, sizeof path, "%s/%s", g_dir, NAMES[i]);
