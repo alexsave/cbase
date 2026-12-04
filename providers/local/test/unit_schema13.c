@@ -3,6 +3,7 @@
 // once and is gone past its time (swept at the next put past it), a credential id is registered once, the counter
 // moves by compare and set, an account's passkeys are counted and go with the account.
 #include "t.h"
+#include "lib_proc.h"
 #include "lib_platform_store.h"
 
 #include "store/store.h"
@@ -16,19 +17,12 @@
 
 static char g_db[512];
 
-static void wipe(void) {
-    const char *sfx[] = { "", "-wal", "-shm", ".pre-schema13", ".pre-schema13.tmp" };
-    for (int i = 0; i < 5; i++) {
-        char p[600];
-        snprintf(p, sizeof p, "%s%s", g_db, sfx[i]);
-        unlink(p);
-    }
-}
 
+// A database named for the test, in a fresh directory of its own (tp_tempdir: removed at exit).
 static void use_db(const char *name) {
-    const char *tmp = getenv("TMPDIR");
-    snprintf(g_db, sizeof g_db, "%s/cbase-%s-%d.sqlite", tmp && *tmp ? tmp : "/tmp", name, (int)getpid());
-    wipe();
+    char dir[400];
+    T_EQ_INT(tp_tempdir(dir, sizeof dir), 0);
+    snprintf(g_db, sizeof g_db, "%s/%s.sqlite", dir, name);
 }
 
 static bool one_cell(int n, const char *const *names, const char *const *values, void *ud) {
@@ -102,7 +96,6 @@ static void a_schema_12_database_upgrades(void) {
     char copy[600];
     T_CHECK(cb_store_local_pre_upgrade_path(g_db, copy, sizeof copy));
     T_CHECK(access(copy, F_OK) == 0);
-    wipe();
 }
 
 static void challenges_are_taken_once_and_expire(void) {
@@ -144,7 +137,6 @@ static void challenges_are_taken_once_and_expire(void) {
     challenge(&c, 0x66, CB_PASSKEY_REGISTER, "not-a-uuid", 1000, 2000);
     T_EQ_INT(CB_STORE_CALL(s, passkey_challenge_put, &c), CB_E_INVALID);
     cb_store_close(s);
-    wipe();
 }
 
 static void passkeys_register_once_count_and_move_by_cas(void) {
@@ -206,7 +198,6 @@ static void passkeys_register_once_count_and_move_by_cas(void) {
     T_EQ_INT(CB_STORE_CALL(s, passkey_count, BOB, &n), CB_OK);
     T_EQ_INT((int)n, 1);
     cb_store_close(s);
-    wipe();
 }
 
 int main(void) {

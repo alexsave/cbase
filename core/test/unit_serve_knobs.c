@@ -233,8 +233,6 @@ static void sigint_drains_then_closes(void) {
     T_EQ_STR(m.body, "done");
     T_EQ_INT(tp_wait_line(&c, "serve_close: the slow request done 1", 20000, line, sizeof line), 0);
     T_EQ_INT(tp_stop(&c, 0, 30000), 0);
-    unlink(go);
-    rmdir(dir);
 }
 
 int main(int argc, char **argv) {

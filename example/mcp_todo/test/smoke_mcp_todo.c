@@ -962,14 +962,6 @@ static void the_whole_trip(void) {
     A(14, g_ncap >= 40);   // a check that saw nothing proves nothing
 
     server_stop();
-    char p[300];
-    snprintf(p, sizeof p, "%s/todo.sqlite", g_dbdir);
-    unlink(p);
-    snprintf(p, sizeof p, "%s/todo.sqlite-wal", g_dbdir);
-    unlink(p);
-    snprintf(p, sizeof p, "%s/todo.sqlite-shm", g_dbdir);
-    unlink(p);
-    rmdir(g_dbdir);
 }
 
 // ---- the prefix-stripping proxy of (17) -----------------------------------------------------------------------
@@ -1235,14 +1227,6 @@ static void the_trip_behind_a_prefix(void) {
 
     server_stop();
     pp_stop(g_px);
-    char p[300];
-    snprintf(p, sizeof p, "%s/todo.sqlite", g_dbdir);
-    unlink(p);
-    snprintf(p, sizeof p, "%s/todo.sqlite-wal", g_dbdir);
-    unlink(p);
-    snprintf(p, sizeof p, "%s/todo.sqlite-shm", g_dbdir);
-    unlink(p);
-    rmdir(g_dbdir);
 }
 
 int main(int argc, char **argv) {

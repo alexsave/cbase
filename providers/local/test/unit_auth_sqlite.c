@@ -12,6 +12,7 @@
 //   - a global sign-out ends every session, a refresh token of each refused after it;
 //   - a deleted account's tokens and password are refused, and another account is untouched.
 #include "t.h"
+#include "lib_proc.h"
 #include "lib_platform_store.h"
 #include "cbase/app.h"
 #include "cbase/provider.h"
@@ -55,9 +56,9 @@ static void setup(void) {
     g_ctx.cfg = &g_cfg;
     g_ctx.prov = &cb_provider_local;
     g_ctx.app = &APP;
-    const char *tmp = getenv("TMPDIR");
-    snprintf(g_db, sizeof g_db, "%s/cbase-auth-sqlite-%d.sqlite", tmp && *tmp ? tmp : "/tmp", (int)getpid());
-    unlink(g_db);
+    char dir[400];
+    T_EQ_INT(tp_tempdir(dir, sizeof dir), 0);
+    snprintf(g_db, sizeof g_db, "%s/auth.sqlite", dir);
     T_EQ_INT(t_open_sqlite(g_db, &g_ctx.store), CB_OK);
     T_EQ_INT(cb_auth_new(&g_ctx, &g_ctx.auth), CB_OK);
     g_ctx.router = cb_router_new();
@@ -72,12 +73,6 @@ static void teardown(void) {
     cb_router_free(g_ctx.router);
     cb_auth_free(g_ctx.auth);
     cb_store_close(g_ctx.store);
-    char side[600];
-    unlink(g_db);
-    snprintf(side, sizeof side, "%s-wal", g_db);
-    unlink(side);
-    snprintf(side, sizeof side, "%s-shm", g_db);
-    unlink(side);
     memset(&g_ctx, 0, sizeof g_ctx);
 }
 

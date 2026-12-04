@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -11,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -111,10 +113,77 @@ int tp_gone(int pid, int timeout_ms) {
     }
 }
 
-int tp_tempdir(char *out, size_t cap) {
+// ---- temporary directories: one owner -----------------------------------------------------------------------------
+// Every test's scratch directory is made here and removed here, at the exit of the process that made it, whatever
+// path the test took to that exit: main's return and exit() (a failed check does not stop a test: T_DONE's status is
+// main's return). A test never removes one by hand. A process that dies of a signal (a crash, an ASan abort, SIGKILL)
+// runs no exit handlers, so its directories stay; that is the one case left, and it leaves the evidence beside the
+// crash. Each directory records the pid that made it: a forked child that calls exit() runs the handlers it inherited,
+// and must not take its parent's directories (or a server's database) away while the parent still uses them.
+typedef struct {
+    char  *path;
+    pid_t  pid;
+} tp_dir;
+static pthread_mutex_t g_dirs_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t g_dirs_once = PTHREAD_ONCE_INIT;
+static tp_dir *g_dirs;
+static size_t g_n_dirs, g_cap_dirs;
+
+static int rm_one(const char *path, const struct stat *st, int flag, struct FTW *ftw) {
+    (void)st, (void)flag, (void)ftw;
+    if (remove(path) != 0 && errno != ENOENT) fprintf(stderr, "could not remove %s: %s\n", path, strerror(errno));
+    return 0;
+}
+
+void tp_rm_tree(const char *path) {
+    // Depth first and without following links: a link to outside the directory is removed, never what it names.
+    if (nftw(path, rm_one, 16, FTW_DEPTH | FTW_PHYS) != 0 && errno != ENOENT)
+        fprintf(stderr, "could not walk %s: %s\n", path, strerror(errno));
+}
+
+static void rm_dirs_at_exit(void) {
+    pid_t me = getpid();
+    pthread_mutex_lock(&g_dirs_mu);
+    for (size_t i = 0; i < g_n_dirs; i++)
+        if (g_dirs[i].pid == me) tp_rm_tree(g_dirs[i].path);
+    pthread_mutex_unlock(&g_dirs_mu);
+}
+
+static void dirs_init(void) { atexit(rm_dirs_at_exit); }
+
+// A fresh directory named <$TMPDIR or /tmp>/<prefix>XXXXXX, registered for removal at this process's exit.
+static int temp_dir(const char *prefix, char *out, size_t cap) {
+    pthread_once(&g_dirs_once, dirs_init);
     const char *base = getenv("TMPDIR");
-    snprintf(out, cap, "%s/cbase-test-XXXXXX", base && *base ? base : "/tmp");
-    return mkdtemp(out) ? 0 : -1;
+    int n = snprintf(out, cap, "%s/%sXXXXXX", base && *base ? base : "/tmp", prefix);
+    if (n < 0 || (size_t)n >= cap || !mkdtemp(out)) return -1;
+    pthread_mutex_lock(&g_dirs_mu);
+    int rc = -1;
+    if (g_n_dirs == g_cap_dirs) {
+        size_t cap2 = g_cap_dirs ? 2 * g_cap_dirs : 16;
+        tp_dir *d = realloc(g_dirs, cap2 * sizeof *d);
+        if (d) g_dirs = d, g_cap_dirs = cap2;
+    }
+    char *copy = g_n_dirs < g_cap_dirs ? strdup(out) : NULL;
+    if (copy) {
+        g_dirs[g_n_dirs++] = (tp_dir){ copy, getpid() };
+        rc = 0;
+    }
+    pthread_mutex_unlock(&g_dirs_mu);
+    if (rc != 0) tp_rm_tree(out);   // not registered, so not kept either
+    return rc;
+}
+
+int tp_tempdir(char *out, size_t cap) { return temp_dir("cbase-test-", out, cap); }
+
+void tp_scrub_env(void) {
+    static char *empty[] = { NULL };
+    static char keep[1024];
+    const char *base = getenv("TMPDIR");
+    bool has = base && *base && strlen(base) < sizeof keep;
+    if (has) snprintf(keep, sizeof keep, "%s", base);
+    environ = empty;
+    if (has) setenv("TMPDIR", keep, 1);
 }
 
 // The child runs as <c->dir>/TP_CHILD_NAME, a hard link to argv[0] (a copy
@@ -139,9 +208,7 @@ static int private_image(tp_child *c, const char *bin, char *out, size_t cap) {
 static int start(tp_child *c, char *const argv[], char *const env[], bool want_out) {
     memset(c, 0, sizeof *c);
     c->out_fd = -1;
-    const char *base = getenv("TMPDIR");
-    snprintf(c->dir, sizeof c->dir, "%s/tp-XXXXXX", base && *base ? base : "/tmp");
-    if (!mkdtemp(c->dir)) return -1;
+    if (temp_dir("tp-", c->dir, sizeof c->dir) != 0) return -1;
     char image[512];
     if (private_image(c, argv[0], image, sizeof image) != 0) {
         fprintf(stderr, "tp_start: cannot place %s at %s: %s\n", argv[0], image, strerror(errno));
@@ -246,10 +313,6 @@ int tp_stop(tp_child *c, int sig, int timeout_ms) {
         c->pump = NULL;
         close(c->err_fd);
     }
-    if (c->dir[0]) {
-        char cmd[300];
-        snprintf(cmd, sizeof cmd, "rm -rf '%s'", c->dir);
-        if (system(cmd) != 0) fprintf(stderr, "could not remove %s\n", c->dir);
-    }
+    if (c->dir[0]) tp_rm_tree(c->dir);   // now, so a long test does not pile images up; the exit handler also has it
     return rc;
 }

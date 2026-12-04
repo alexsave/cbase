@@ -492,6 +492,8 @@ bench: $(CB_BENCH)
 # whole when it finishes; every one runs even when another fails, and the target fails, naming each
 # command that did. Longest first: the smokes are listed before the units. RUN_ALL_SH is the same as
 # one shell command, for a recipe line that sets an environment first.
+# Each run is tools/run_one.sh's: its own TMPDIR (a cbase-run-* directory), removed when the run ends, however it
+# ends (a crash or a sanitizer's abort included), so no test run leaves a temporary directory behind.
 # Every test lane fills a product's pooled sections with 0xAA when it resets one, so a read past
 # what was written fails a test; shipped builds do not set it.
 export CBASE_POISON_LOGS := 1
@@ -504,7 +506,7 @@ export CBASE_APP_JSON_FILES := $(APP_JSON_FILES)
 export CBASE_APP_NAME_ALLOW := $(APP_NAME_ALLOW)
 CHECK_JOBS ?= $(shell getconf _NPROCESSORS_ONLN)
 RUN_ALL_SH = mkdir -p build/logs && printf '%s\0' $(2) | xargs -0 -P $(CHECK_JOBS) -n 1 sh -c \
-  'log=build/logs/$$(echo "$$0" | tr " /=" "___").log; if eval "$$0" > $$log 2>&1; then cat $$log; else cat $$log; echo "FAILED: $$0"; exit 1; fi' \
+  'log=build/logs/$$(echo "$$0" | tr " /=" "___").log; if sh $(CB)tools/run_one.sh $$log "$$0"; then cat $$log; else cat $$log; echo "FAILED: $$0"; exit 1; fi' \
   || { echo "$(1) FAILED"; exit 1; }
 define RUN_ALL
 	@$(call RUN_ALL_SH,$(1),$(2))

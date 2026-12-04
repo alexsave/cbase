@@ -2,6 +2,7 @@
 // rule (cb_config_check_secrets: findings L7, L8, M5), the origin proof, and
 // that the console's view of the settings never shows a secret.
 #include "t.h"
+#include "lib_proc.h"
 #include <sys/wait.h>
 #include <unistd.h>
 #include "cbase/provider.h"
@@ -193,10 +194,9 @@ static int boot_in_child(const char *db) {
 }
 
 static void one_instance_per_database(void) {
-    char db[200], rm[4 * sizeof db + 64];
-    snprintf(db, sizeof db, "/tmp/unit_cfg_one_%d.db", (int)getpid());
-    snprintf(rm, sizeof rm, "rm -f %s %s-wal %s-shm %s.serve-lock", db, db, db, db);
-    T_CHECK(system(rm) == 0);
+    char dir[160], db[200];
+    T_EQ_INT(tp_tempdir(dir, sizeof dir), 0);
+    snprintf(db, sizeof db, "%s/c.db", dir);
     cb_config c;
     char err[256] = "";
     T_EQ_INT(cb_config_from_env(&c, err, sizeof err), CB_OK);
@@ -211,7 +211,6 @@ static void one_instance_per_database(void) {
     T_EQ_INT(boot_in_child(db), 1);   // refused while this one runs
     cb_unboot(&ctx);
     T_EQ_INT(boot_in_child(db), 0);   // free again
-    T_CHECK(system(rm) == 0);
 }
 
 // THE APP CLOSES FIRST: serve_close runs while everything the app was opened with is still there.
@@ -236,10 +235,9 @@ static const cb_app CLOSE_APP = { .name = "close-order", .metrics = CLOSE_DEFS, 
                                   .serve_close = close_app_close };
 
 static void serve_close_runs_first(void) {
-    char db[200], rm[4 * sizeof db + 64];
-    snprintf(db, sizeof db, "/tmp/unit_cfg_close_%d.db", (int)getpid());
-    snprintf(rm, sizeof rm, "rm -f %s %s-wal %s-shm %s.serve-lock", db, db, db, db);
-    T_CHECK(system(rm) == 0);
+    char dir[160], db[200];
+    T_EQ_INT(tp_tempdir(dir, sizeof dir), 0);
+    snprintf(db, sizeof db, "%s/c.db", dir);
     cb_config c;
     char err[256] = "";
     T_EQ_INT(cb_config_from_env(&c, err, sizeof err), CB_OK);
@@ -258,7 +256,6 @@ static void serve_close_runs_first(void) {
     T_CHECK(g_close_saw_metrics);
     T_EQ_INT(g_close_saw_rt, had_rt);
     T_CHECK(ctx.metrics == NULL && ctx.rt == NULL);
-    T_CHECK(system(rm) == 0);
 }
 
 // cb_config_each's line for `name`.

@@ -48,20 +48,6 @@ static void listing(const char *dir, char *out, size_t cap) {
     closedir(d);
 }
 
-static void rm_tree_files(const char *dir) {
-    DIR *d = opendir(dir);
-    if (!d) return;
-    struct dirent *e;
-    char p[1200];
-    while ((e = readdir(d)))
-        if (strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0) {
-            snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
-            unlink(p);
-        }
-    closedir(d);
-    rmdir(dir);
-}
-
 static int get(int port, const char *method, const char *path, const char *headers, const char *body, tc_response *r) {
     memset(r, 0, sizeof *r);
     if (tc_http(port, method, path, headers, body, body ? strlen(body) : 0, r) != 0) return -1;
@@ -170,7 +156,6 @@ static void declares_no_platform_routes(void) {
     T_EQ_INT(get(port, "GET", "/v1/hello", NULL, NULL, &r), 200);   // its own routes, as ever
     tc_response_free(&r);
     T_EQ_INT(tp_stop(&c, SIGTERM, 15000), 0);
-    rm_tree_files(dir);
 }
 
 static void serves_with_no_store(void) {
@@ -207,7 +192,6 @@ static void serves_with_no_store(void) {
     T_EQ_INT(tp_stop(&c, SIGTERM, 15000), 0);
     listing(dir, seen, sizeof seen);
     T_EQ_STR(seen, "");   // no database, no -wal or -shm, no .serve-lock
-    rm_tree_files(dir);
 }
 
 // A JWT secret given to a storeless app is not used, and said so; the app serves as without one.
@@ -221,7 +205,6 @@ static void a_secret_is_ignored(void) {
     T_EQ_INT(get(port, "GET", "/v1/hello", NULL, NULL, &r), 200);
     tc_response_free(&r);
     T_EQ_INT(tp_stop(&c, SIGTERM, 15000), 0);
-    rm_tree_files(dir);
 }
 
 // A storeless app that names an account domain does not start: the sentence, and exit 1.
@@ -235,7 +218,6 @@ static void refused_end_to_end(void) {
     T_EQ_INT(tp_stop(&c, 0, 15000), 1);
     listing(dir, seen, sizeof seen);
     T_EQ_STR(seen, "");
-    rm_tree_files(dir);
 }
 
 // cb_boot, in this process, over each refusal; and the example as it is (not storeless), whose
@@ -300,7 +282,6 @@ static void refused_in_boot(void) {
     T_EQ_INT(boot_in(cb_main_app, dir, "", "", err, sizeof err), CB_OK);
     listing(dir, seen, sizeof seen);
     T_CHECK(strstr(seen, "example.sqlite") != NULL);
-    rm_tree_files(dir);
 }
 
 int main(int argc, char **argv) {

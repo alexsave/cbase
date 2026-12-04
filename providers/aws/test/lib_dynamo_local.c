@@ -1,6 +1,7 @@
 // lib_dynamo_local.c - fresh DynamoDB Local tables (lib_dynamo_local.h).
 #include "lib_dynamo_local.h"
 
+#include "lib_proc.h"
 #include "lib_tree.h"
 
 #include "aws/aws_call.h"
@@ -43,9 +44,8 @@ int tdl_create_table(const char *name) {
         fprintf(stderr, "tdl: AWS_ENDPOINT_URL_DYNAMODB must be DynamoDB Local's http:// URL (providers/aws/ops/dynamo_local.sh)\n");
         return -1;
     }
-    const char *tmp = getenv("TMPDIR");
     char dir[512], cmd[2400], path[600], script[TT_PATH_MAX], yaml[TT_PATH_MAX];
-    snprintf(dir, sizeof dir, "%s/cbase-tdl-%d-%s", tmp && *tmp ? tmp : "/tmp", (int)getpid(), name);
+    if (tp_tempdir(dir, sizeof dir) != 0) { fprintf(stderr, "tdl: no temporary directory\n"); return -1; }
     tt_path(script, sizeof script, "providers/aws/ops/dynamo_table.py");
     tt_path(yaml, sizeof yaml, "providers/aws/ops/cbase.yaml");
     snprintf(cmd, sizeof cmd, "python3 -I '%s' '%s' '%s' '%s'", script, yaml, name, dir);
@@ -53,8 +53,6 @@ int tdl_create_table(const char *name) {
     snprintf(path, sizeof path, "%s/create.json", dir);
     size_t len = 0;
     char *body = slurp(path, &len);
-    snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
-    if (system(cmd) != 0) fprintf(stderr, "tdl: could not remove %s\n", dir);
     if (!body) return -1;
     static const char *const headers[] = { "Content-Type: application/x-amz-json-1.0",
                                            "X-Amz-Target: DynamoDB_20120810.CreateTable" };

@@ -125,7 +125,6 @@ static void storeless_boots(void) {
     T_EQ_INT(tp_stop(&c, SIGTERM, 15000), 0);
     close(c.out_fd);
     T_EQ_INT(entries(dir), 0);   // no database file, nor its -wal or -shm
-    rmdir(dir);
     char want[256];
     snprintf(want, sizeof want, "CBASE_STORE=sqlite names a store, and the app %s keeps none", cb_main_app->name ? cb_main_app->name : "");
     char *named[] = { "CBASE_LISTEN=127.0.0.1:0", "CBASE_STORE=sqlite", "CBASE_DB=:memory:", "CBASE_DEV=1", NULL };

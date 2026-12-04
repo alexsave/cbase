@@ -5,6 +5,7 @@
 // own routes use. No app is linked into the console here: a product's panels are
 // the product's tests.
 #include "t.h"
+#include "lib_proc.h"
 #include "cbase/app.h"
 #include "cbase/provider.h"
 
@@ -131,18 +132,13 @@ static void store_errors_map_to_statuses(void) {
     T_EQ_INT(cb_json_find(cb_buf_cstr(&g_body), g_body.len, "app_count", NULL), CB_JSON_NULL);
     // And a backup the store refuses is the store's status.
     char dir[256], path[300];
-    const char *tmp = getenv("TMPDIR");
-    snprintf(dir, sizeof dir, "%s/cbase-admin-edges-b-%d", tmp && *tmp ? tmp : "/tmp", (int)getpid());
-    mkdir(dir, 0700);
+    T_EQ_INT(tp_tempdir(dir, sizeof dir), 0);
     snprintf(path, sizeof path, "%s/cbase.sqlite", dir);
     setup(&g_store, &cb_provider_local, path);
     for (size_t m = 0; m < sizeof M / sizeof M[0]; m++) {
         g_rc = M[m].rc;
         T_EQ_INT(call("POST", "/admin/api/backups", NULL, NULL), M[m].status);
     }
-    char cmd[300];
-    snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
-    T_EQ_INT(system(cmd), 0);
 }
 
 // No store: 503 from every call that needs one; the ones that do not still answer.
@@ -225,9 +221,7 @@ static void lambda_links(void) {
 // console's own files; and one that cannot be made is a 500.
 static void backups_newest_first(void) {
     char dir[256], path[700], b[400];
-    const char *tmp = getenv("TMPDIR");
-    snprintf(dir, sizeof dir, "%s/cbase-admin-edges-%d", tmp && *tmp ? tmp : "/tmp", (int)getpid());
-    mkdir(dir, 0700);
+    T_EQ_INT(tp_tempdir(dir, sizeof dir), 0);
     snprintf(b, sizeof b, "%s/backups", dir);
     mkdir(b, 0700);
     const char *names[] = { "cbase-20261001T000000Z.sqlite", "cbase-20261003T000000Z.sqlite", "cbase-20261002T000000Z.sqlite",
@@ -251,9 +245,6 @@ static void backups_newest_first(void) {
     // The overview's last backup is the newest.
     T_EQ_INT(call("GET", "/admin/api/overview", NULL, NULL), 200);
     T_EQ_INT(cb_json_find(cb_buf_cstr(&g_body), g_body.len, "last_backup", NULL), CB_JSON_STR);
-    char cmd[400];
-    snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
-    T_EQ_INT(system(cmd), 0);
     // A database under a file: the backups directory cannot be made.
     setup(&g_store, &cb_provider_local, "/dev/null/cbase.sqlite");
     g_rc = CB_OK;

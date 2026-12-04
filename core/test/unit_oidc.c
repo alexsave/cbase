@@ -5,6 +5,7 @@
 // name, makes an account with no password, signs in again, is used once, links, refuses another
 // account's, and is revoked at Apple when its account is deleted.
 #include "t.h"
+#include "lib_proc.h"
 #include "lib_platform_store.h"
 #include "cbase/app.h"
 #include "cbase/provider.h"
@@ -596,9 +597,9 @@ static void setup(bool with_key) {
     g_ctx.cfg = &g_cfg;
     g_ctx.prov = &cb_provider_local;
     g_ctx.app = &APP;
-    const char *tmp = getenv("TMPDIR");
-    snprintf(g_db, sizeof g_db, "%s/cbase-oidc-%d.sqlite", tmp && *tmp ? tmp : "/tmp", (int)getpid());
-    unlink(g_db);
+    char dir[400];
+    T_EQ_INT(tp_tempdir(dir, sizeof dir), 0);
+    snprintf(g_db, sizeof g_db, "%s/oidc.sqlite", dir);
     T_EQ_INT(t_open_sqlite(g_db, &g_ctx.store), CB_OK);
     T_EQ_INT(cb_auth_new(&g_ctx, &g_ctx.auth), CB_OK);
     g_ctx.router = cb_router_new();
@@ -610,7 +611,6 @@ static void teardown(void) {
     cb_router_free(g_ctx.router);
     cb_auth_free(g_ctx.auth);
     cb_store_close(g_ctx.store);
-    unlink(g_db);
     memset(&g_ctx, 0, sizeof g_ctx);
 }
 

@@ -6,6 +6,7 @@
 //   * the pages' exact headers and escaping, and what the logs hold.
 // The client's side is played here: its PKCE verifier and challenge, its redirect URI, its state.
 #include "t.h"
+#include "lib_proc.h"
 #include "lib_platform_store.h"
 #include "cbase/app.h"
 #include "cbase/provider.h"
@@ -106,9 +107,9 @@ static void setup_sql(bool one_account) {
     setup_with(true);
     cb_auth_free(g_ctx.auth);
     auth_fakestore_free(g_ctx.store);
-    const char *tmp = getenv("TMPDIR");
-    snprintf(g_sql_db, sizeof g_sql_db, "%s/cbase-oauth-flow-%d.sqlite", tmp && *tmp ? tmp : "/tmp", (int)getpid());
-    unlink(g_sql_db);
+    char dir[400];
+    T_EQ_INT(tp_tempdir(dir, sizeof dir), 0);
+    snprintf(g_sql_db, sizeof g_sql_db, "%s/oauth-flow.sqlite", dir);
     T_EQ_INT(t_open_sqlite(g_sql_db, &g_ctx.store), CB_OK);
     g_ctx.store->one_account = one_account;
     T_EQ_INT(cb_auth_new(&g_ctx, &g_ctx.auth), CB_OK);
@@ -120,12 +121,6 @@ static void teardown(void) {
     cb_auth_free(g_ctx.auth);
     if (g_sql_db[0]) {
         cb_store_close(g_ctx.store);
-        char side[600];
-        unlink(g_sql_db);
-        snprintf(side, sizeof side, "%s-wal", g_sql_db);
-        unlink(side);
-        snprintf(side, sizeof side, "%s-shm", g_sql_db);
-        unlink(side);
         g_sql_db[0] = 0;
     } else {
         auth_fakestore_free(g_ctx.store);

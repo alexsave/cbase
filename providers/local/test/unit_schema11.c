@@ -2,6 +2,7 @@
 // 10 opens and upgrades (its rows kept, the copy beside it, the tables made), and the expired rows of each
 // table go at the next write into it past them (store.h cb_oauth_*_row; schema.sql).
 #include "t.h"
+#include "lib_proc.h"
 #include "lib_platform_store.h"
 
 #include "store/store.h"
@@ -15,19 +16,12 @@
 
 static char g_db[512];
 
-static void wipe(void) {
-    const char *sfx[] = { "", "-wal", "-shm", ".pre-schema13", ".pre-schema13.tmp" };
-    for (int i = 0; i < 5; i++) {
-        char p[600];
-        snprintf(p, sizeof p, "%s%s", g_db, sfx[i]);
-        unlink(p);
-    }
-}
 
+// A database named for the test, in a fresh directory of its own (tp_tempdir: removed at exit).
 static void use_db(const char *name) {
-    const char *tmp = getenv("TMPDIR");
-    snprintf(g_db, sizeof g_db, "%s/cbase-%s-%d.sqlite", tmp && *tmp ? tmp : "/tmp", name, (int)getpid());
-    wipe();
+    char dir[400];
+    T_EQ_INT(tp_tempdir(dir, sizeof dir), 0);
+    snprintf(g_db, sizeof g_db, "%s/%s.sqlite", dir, name);
 }
 
 // A scalar of the database's own, read through the store's read-only console statement.
@@ -103,7 +97,6 @@ static void a_schema_10_database_upgrades(void) {
     T_EQ_INT(sqlite3_exec(raw, "PRAGMA user_version = 14;", NULL, NULL, NULL), SQLITE_OK);
     sqlite3_close(raw);
     T_CHECK(t_open_sqlite(g_db, &s) != CB_OK);
-    wipe();
 }
 
 static void expired_rows_go_at_the_next_write(void) {
@@ -158,7 +151,6 @@ static void expired_rows_go_at_the_next_write(void) {
     T_EQ_INT(CB_STORE_CALL(s, oauth_grant_put, &gr), CB_OK);
     T_EQ_INT(scalar(s, "SELECT count(*) FROM oauth_grants"), 1);
     cb_store_close(s);
-    wipe();
 }
 
 int main(void) {

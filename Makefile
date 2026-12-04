@@ -95,6 +95,12 @@ build/tz_bench: lib/tz/tz_bench.c lib/tz/tz.c lib/tz/tzhist.c lib/tz/tz.h
 PYTHON ?= python3
 ics-oracle: build/ics_test
 	$(PYTHON) -I lib/ics/test/ics_oracle.py lib/ics/test/golden
+# Every test run of RUN_ALL is tools/run_one.sh's, in a TMPDIR of its own removed when the run ends; the test
+# crashes a run on purpose (unit_tempdir --abort, a SIGKILL) and finds nothing left (tools/run_one_test.sh).
+.PHONY: run-one-test
+run-one-test: build/test/unit_tempdir
+	bash tools/run_one_test.sh build/test/unit_tempdir
+check: run-one-test
 # The repository's own rules over its files (tools/repo_gate_test.sh): nothing reaches outside it.
 repo-gate:
 	bash tools/repo_gate_test.sh

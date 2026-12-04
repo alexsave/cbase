@@ -2,6 +2,7 @@
 // inline comment, as Node reads one, among them), the environment's precedence, and every
 // refusal's sentence with its line number.
 #include "t.h"
+#include "lib_proc.h"
 
 #include "cbase/app.h"
 #include "config.h"
@@ -192,9 +193,7 @@ static void read_before_the_configuration(void) {
 }
 
 int main(void) {
-    const char *t = getenv("TMPDIR");
-    snprintf(g_dir, sizeof g_dir, "%s/envfile-XXXXXX", t && *t ? t : "/tmp");
-    if (!mkdtemp(g_dir)) { perror("mkdtemp"); return 1; }
+    if (tp_tempdir(g_dir, sizeof g_dir) != 0) { perror("tp_tempdir"); return 1; }
     snprintf(g_path, sizeof g_path, "%s/.env.local", g_dir);
     T_RUN(values_as_written);
     T_RUN(inline_comments);
@@ -204,7 +203,5 @@ int main(void) {
     T_RUN(a_refused_file_sets_nothing);
     T_RUN(unreadable_and_oversized);
     T_RUN(read_before_the_configuration);
-    unlink(g_path);
-    rmdir(g_dir);
     return T_DONE();
 }
