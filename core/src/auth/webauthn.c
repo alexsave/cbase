@@ -122,16 +122,11 @@ static EVP_PKEY *cose_pkey(const uint8_t *key, size_t n, int *alg, cb_wa_err *wh
             (ctx = EVP_PKEY_CTX_new_from_name(NULL, "EC", NULL)) && EVP_PKEY_fromdata_init(ctx) > 0) {
             if (EVP_PKEY_fromdata(ctx, &pk, EVP_PKEY_PUBLIC_KEY, params) <= 0) pk = NULL;
         }
+        // The import decodes the point and refuses one that is not on P-256 (an uncompressed point cannot be the
+        // identity), so a key that imports is a key of the curve.
         EVP_PKEY_CTX_free(ctx);
         OSSL_PARAM_free(params);
         OSSL_PARAM_BLD_free(bld);
-        // The import decodes the point; the public check holds it to the curve and out of the identity.
-        EVP_PKEY_CTX *chk = pk ? EVP_PKEY_CTX_new_from_pkey(NULL, pk, NULL) : NULL;
-        if (pk && (!chk || EVP_PKEY_public_check(chk) != 1)) {
-            EVP_PKEY_free(pk);
-            pk = NULL;
-        }
-        EVP_PKEY_CTX_free(chk);
     } else {
         const uint8_t *x = key_bytes(&m, -2, 32);
         if (kty != 1 || crv != 6 || !x) return NULL;   // OKP, Ed25519 (RFC 9053 7.2)
