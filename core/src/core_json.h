@@ -358,4 +358,27 @@ int cb_js_mcp_input_schema(cb_buf *b, const cb_mcp_tool *tool);
 // than the writer goes); CB_E_NOMEM. Nothing is appended but on CB_OK.
 int cb_js_mcp_call_result(cb_buf *b, cb_span id, cb_mcp_result *r);
 
+// =====================================================================================
+// WebAuthn's client data (auth/webauthn.h): the clientDataJSON a browser hands back from
+// navigator.credentials.create and .get, which the authenticator's signature covers. Read strictly
+// (WebAuthn Level 3 sections 5.8.1 and 7.1 step 6, 7.2 step 10): a JSON object of at most
+// CB_WA_CLIENT_DATA_MAX bytes, well-formed UTF-8, with
+//   type         a string of at most 31 bytes (the caller compares it with "webauthn.create" or "webauthn.get");
+//   challenge    a string of at most 127 bytes (base64url, which the caller decodes);
+//   origin       a string of at most 255 bytes;
+//   crossOrigin  absent, or true or false;
+//   topOrigin    absent, or anything (its presence is reported; the caller refuses it).
+// Other members are allowed (a browser may add some, and says a relying party must not compare the
+// text against a template) but no member at the top level may appear twice, by any spelling.
+// false, with out zeroed, for anything else.
+#define CB_WA_CLIENT_DATA_MAX 2048
+typedef struct {
+    char type[32];
+    char challenge[128];
+    char origin[256];
+    bool cross_origin;
+    bool has_top_origin;
+} cb_js_webauthn_client;
+bool cb_js_webauthn_client_data(const char *json, size_t n, cb_js_webauthn_client *out);
+
 #endif

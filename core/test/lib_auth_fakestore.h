@@ -26,4 +26,10 @@ int auth_fakestore_clients(cb_store *s);
 // A code row as stored (by the SHA-256 hex of the code): CB_OK or CB_E_NOT_FOUND. Not a take: used stays as it is.
 int auth_fakestore_code(cb_store *s, const char *hash, cb_oauth_code_row *out);
 
+// The passkeys (store.h passkey_*): the challenges stored now (none past its time is counted out: the sweep runs at a
+// put), the i-th passkey row as stored, and the store made one without the passkey entries (as the item layout is).
+int auth_fakestore_challenges(cb_store *s);
+int auth_fakestore_passkey_at(cb_store *s, int i, cb_passkey_row *out);
+void auth_fakestore_drop_passkey_ops(cb_store *s);
+
 #endif

@@ -1645,3 +1645,57 @@ int cb_js_mcp_call_result(cb_buf *b, cb_span id, cb_mcp_result *r) {
     cb_buf_free(&out);
     return rc;
 }
+
+// =====================================================================================
+// WebAuthn's client data (core_json.h cb_js_webauthn_client_data). A block of its own: it shares only
+// utf8_well_formed and oauth_skip_value with the OAuth reader above.
+
+#define WA_MEMBERS_MAX 16   // top-level members read for the duplicate check; a browser writes 4 or 5
+
+static void wa_ws(const char *json, size_t n, size_t *i) {
+    while (*i < n && (json[*i] == ' ' || json[*i] == '\t' || json[*i] == '\n' || json[*i] == '\r')) (*i)++;
+}
+
+// Does any member name appear twice at the top level of the validated object json (compared unescaped, so an escape
+// is no new name)? Also true for more than WA_MEMBERS_MAX members or a name too long to compare: refused, not guessed.
+static bool wa_dup_or_too_many(const char *json, size_t n) {
+    char names[WA_MEMBERS_MAX][64];
+    int count = 0;
+    size_t i = 0;
+    wa_ws(json, n, &i);
+    if (i >= n || json[i] != '{') return true;
+    for (i++;;) {
+        wa_ws(json, n, &i);
+        if (i < n && json[i] == ',') { i++; wa_ws(json, n, &i); }
+        if (i >= n || json[i] != '"') return false;   // the closing brace
+        size_t ks = i;
+        for (i++; i < n && json[i] != '"'; i++)
+            if (json[i] == '\\') i++;
+        i++;
+        if (count == WA_MEMBERS_MAX) return true;
+        if (cb_json_unescape(cb_span_of(json + ks, i - ks), names[count], sizeof names[count]) < 0) return true;
+        for (int k = 0; k < count; k++)
+            if (strcmp(names[k], names[count]) == 0) return true;
+        count++;
+        while (i < n && json[i] != ':') i++;
+        i++;
+        wa_ws(json, n, &i);
+        oauth_skip_value(json, n, &i);
+    }
+}
+
+bool cb_js_webauthn_client_data(const char *json, size_t n, cb_js_webauthn_client *out) {
+    memset(out, 0, sizeof *out);
+    if (!json || n == 0 || n > CB_WA_CLIENT_DATA_MAX || !utf8_well_formed(json, n) || !cb_json_valid(json, n) ||
+        cb_json_find(json, n, "", NULL) != CB_JSON_OBJ || wa_dup_or_too_many(json, n))
+        return false;
+    bool ok = oauth_reg_str(json, n, "type", out->type, sizeof out->type, true) == 1 &&
+              oauth_reg_str(json, n, "challenge", out->challenge, sizeof out->challenge, true) == 1 &&
+              oauth_reg_str(json, n, "origin", out->origin, sizeof out->origin, true) == 1;
+    cb_json_type t = cb_json_find(json, n, "crossOrigin", NULL);
+    if (t == CB_JSON_BOOL) ok = ok && cb_json_get_bool(json, n, "crossOrigin", &out->cross_origin);
+    else if (t != CB_JSON_MISSING) ok = false;
+    out->has_top_origin = cb_json_find(json, n, "topOrigin", NULL) != CB_JSON_MISSING;
+    if (!ok) memset(out, 0, sizeof *out);
+    return ok;
+}
