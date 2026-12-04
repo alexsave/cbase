@@ -1146,6 +1146,47 @@ static void the_login_page_get_is_limited_and_writes_no_row(void) {
     teardown();
 }
 
+// Boot says, next to the admin token's warning, when passkeys are on where they cannot work: an issuer whose host is an
+// IP address (a browser refuses one as an RP ID), and an app that has no OAuth server (no login page at all).
+static void boot_warns_where_passkeys_cannot_work(void) {
+    static const struct { const char *url; const char *warn; } IPS[] = {
+        { "http://127.0.0.1:8642", "is an IP address" },
+        { "https://203.0.113.9/openloops", "is an IP address" },
+        { "https://[::1]:8443", "is an IP address" },
+        { "http://localhost:8642", NULL },
+        { "https://api.example", NULL },
+        { "https://203.0.113.9.example", NULL },   // a name that starts like an address is a name
+    };
+    const char *saved = g_public_url;
+    for (size_t i = 0; i < sizeof IPS / sizeof IPS[0]; i++) {
+        g_public_url = IPS[i].url;
+        uint64_t seq = cb_log_last_seq();
+        setup();
+        T_CHECK(logged(seq, "CBASE_OAUTH_PASSKEYS=1") == (IPS[i].warn != NULL));
+        if (IPS[i].warn) T_CHECK(logged(seq, IPS[i].warn));
+        T_CHECK(!logged(seq, "declares no oauth_server"));
+        teardown();
+    }
+    g_public_url = saved;
+    // No oauth_server in the app: the setting does nothing, and the line says so (and no other).
+    setup();
+    cb_router_free(g_ctx.router);
+    g_ctx.router = cb_router_new();
+    g_app.oauth_server = false;
+    uint64_t seq = cb_log_last_seq();
+    T_EQ_INT(cb_routes_register(&g_ctx), CB_OK);
+    T_CHECK(logged(seq, "declares no oauth_server"));
+    T_CHECK(!logged(seq, "is an IP address"));
+    // Passkeys off: neither line, whatever the app and the issuer are.
+    g_cfg.oauth_passkeys = false;
+    cb_router_free(g_ctx.router);
+    g_ctx.router = cb_router_new();
+    seq = cb_log_last_seq();
+    T_EQ_INT(cb_routes_register(&g_ctx), CB_OK);
+    T_CHECK(!logged(seq, "CBASE_OAUTH_PASSKEYS=1"));
+    teardown();
+}
+
 // A store that keeps no passkeys (its entries NULL, as the item layout's) refuses to start with passkeys on, naming
 // the setting; with them off it starts.
 static void a_store_without_passkeys_refuses_to_start(void) {
@@ -1198,6 +1239,7 @@ int main(void) {
     T_RUN(add_refusals);
     T_RUN(passkey_attempts_are_limited);
     T_RUN(the_login_page_get_is_limited_and_writes_no_row);
+    T_RUN(boot_warns_where_passkeys_cannot_work);
     T_RUN(a_store_without_passkeys_refuses_to_start);
     T_RUN(logs_hold_no_passkey_bytes);
     return T_DONE();

@@ -69,6 +69,10 @@ bool cb_oauth_prm_url(const cb_ctx *ctx, char *out, size_t cap);
 // false when there is no issuer, it is not an http(s) URL, or either does not fit.
 bool cb_oauth_passkey_rp(const cb_ctx *ctx, char *rp_id, size_t rp_cap, char *origin, size_t origin_cap);
 
+// Is this RP ID (as cb_oauth_passkey_rp writes it) an IP address? A browser refuses one as an RP ID, so passkeys cannot
+// work on such an issuer; boot says so (routes.c).
+bool cb_oauth_rp_id_is_address(const char *rp_id);
+
 // RFC 8707 canonical form of an absolute http(s) URL, into out: the scheme and host in lowercase,
 // a port written as given unless it is the scheme's default (80, 443), no trailing slash on the
 // path (a path of only slashes is none), the path itself as given (a path is case-sensitive).
