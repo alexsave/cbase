@@ -582,7 +582,7 @@ static int step_register(void) {
     if (!d) return 1;
     const char *id = fcj_get_str(d, "client_id");
     const char *method = fcj_get_str(d, "token_endpoint_auth_method");
-    if (!id || !id[0] || strlen(id) >= sizeof S.client_id) rc = fail(S_REGISTER, "a client_id / %s", id ? "one that does not fit" : "none");
+    if (!id || !id[0] || strlen(id) >= sizeof S.client_id) rc = fail(S_REGISTER, "a client_id / %s", !id ? "none" : !id[0] ? "an empty one" : "one that does not fit");
     else if (!fcj_has_str(fcj_get(d, "redirect_uris"), O.redirect_uri)) rc = fail(S_REGISTER, "redirect_uris holding %s / not echoed", O.redirect_uri);
     else if (method && strcmp(method, "none") != 0) rc = fail(S_REGISTER, "token_endpoint_auth_method none / %s", method);
     else {
