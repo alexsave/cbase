@@ -26,11 +26,11 @@ ifeq ($(origin WASM_CC),undefined)
   endif
 endif
 
-# The pinned major, matching tools/ci_llvm.sh LLVM_VERSION. A warning
-# and not a refusal: a different point release is a few bytes, a different
-# MAJOR is kilobytes, and both are worth saying out loud without stopping
-# someone who knows why they are doing it.
-WASM_LLVM_MAJOR ?= 23
+# The pinned release: tools/wasm_toolchain, its one home, which tools/ci_llvm.sh installs exactly. A warning
+# and not a refusal here: a different point release can be kilobytes (the OAuth pages' client: 35018 B on
+# 23.1.5 and 23.1.6, 37878 B on 23.1.7), and a check that holds bytes to the pin (the client's
+# check-oauth-client) says so itself.
+WASM_LLVM_VERSION := $(strip $(shell cat '$(dir $(lastword $(MAKEFILE_LIST)))wasm_toolchain'))
 
 .PHONY: wasm-cc-check
 wasm-cc-check:
@@ -44,8 +44,8 @@ wasm-cc-check:
 	    exit 1;; \
 	esac; \
 	case "$$v" in \
-	  *"clang version $(WASM_LLVM_MAJOR)."*) ;; \
-	  *) echo "wasm: WASM_CC is $$v, not the pinned clang $(WASM_LLVM_MAJOR) - sizes will differ from CI" >&2;; \
+	  *"clang version $(WASM_LLVM_VERSION) "*|*"clang version $(WASM_LLVM_VERSION)") ;; \
+	  *) echo "wasm: WASM_CC is $$v, not the pinned clang $(WASM_LLVM_VERSION) (tools/wasm_toolchain) - bytes may differ from CI" >&2;; \
 	esac
 
 # THE SAME FILES FOR wasm32, freestanding, as a `wasm` target: the proof that a

@@ -12,8 +12,10 @@
 #                         page and its linked module, and the page in Chrome through cdom's
 #                         tools/cdp.mjs, e2e.mjs); in check-host-cdom too
 #   make gen-oauth-client  builds oauth_login/ (the OAuth pages' browser client, login.c) against this cdom
-#                         and writes core/src/oauth/oauth_client.html, the file the server embeds
-#   make check-oauth-client  builds it again from scratch and compares it with that file byte for byte
+#                         and writes core/src/oauth/oauth_client.html, the file the server embeds, and its
+#                         inputs stamp (core/src/oauth/oauth_client.inputs)
+#   make check-oauth-client  builds it again from scratch: the inputs stamp everywhere, the bytes on the pinned
+#                         toolchain (tools/wasm_toolchain), a failure off the pin under CI, a skip line elsewhere
 #                         (in check-host-cdom too)
 #   make check-cdom-pin-doc   README.md here names CDOM_PIN (pin_doc_check.sh); in `make check` too
 #   make check-cdom-adapter-mk  adapter.mk refuses to be read without cdom.mk, no file is in two
@@ -21,6 +23,8 @@
 #                         order (adapter_mk_check.sh); in `make check` too
 #   make check-cdom-readme-quotes  every block README.md here marks as quoted is a run of lines of
 #                         the file it names (quote_check.sh); in `make check` too
+#   make check-oauth-client-inputs  core/src/oauth/oauth_client.html against its inputs stamp, and the rule's own
+#                         test (oauth_client.sh, oauth_client_test.sh); no toolchain; in `make check` too
 #   make check-cdom-readme-code  the blocks README.md here marks as compiled build, and its
 #                         key=value reader reads (compile_check.sh); in `make check` too
 #
@@ -54,7 +58,13 @@ check-cdom-readme-quotes:
 	@bash hosts/cdom/quote_check.sh hosts/cdom/README.md ..
 check-cdom-readme-code:
 	@bash hosts/cdom/compile_check.sh hosts/cdom/README.md .. '$(CC)'
-check: check-cdom-pin-doc check-cdom-adapter-mk check-cdom-readme-quotes check-cdom-readme-code
+# The OAuth pages' client against its inputs stamp (hosts/cdom/oauth_client.sh, the rule's one owner): no
+# toolchain, nothing fetched.
+.PHONY: check-oauth-client-inputs
+check-oauth-client-inputs:
+	@bash hosts/cdom/oauth_client.sh inputs ..
+	@bash hosts/cdom/oauth_client_test.sh ..
+check: check-cdom-pin-doc check-cdom-adapter-mk check-cdom-readme-quotes check-cdom-readme-code check-oauth-client-inputs
 
 # The rest reads cdom.mk, so it is read only once cdom is here: at the pin (its stamp) when fetched,
 # or a CDOM checkout that has cdom.mk. Before that, each of its goals fetches cdom and runs make
@@ -127,8 +137,11 @@ check-minimal-example: wasm-cc-check
 	WASM_CC='$(WASM_CC)' bash ../example/minimal/check.sh '$(MAKE)' '$(abspath $(CDOM))'
 # THE OAUTH PAGES' BROWSER CLIENT (oauth_login/): a build product the server embeds, kept in the tree
 # (core/src/oauth/oauth_client.html) so the server's own build needs neither a wasm32 compiler nor this cdom.
-# gen-oauth-client writes it; check-oauth-client builds it again from scratch and refuses a file that is not what
-# the sources and this pin make (the policy of the pages that carry it hashes its text, so it is never edited by hand).
+# Its bytes depend on the toolchain's exact release, so hosts/cdom/oauth_client.sh owns what is checked: gen
+# writes the file and its inputs stamp (core/src/oauth/oauth_client.inputs); check-oauth-client builds it again
+# from scratch, holds it to the stamp everywhere, and to the built bytes on the pinned toolchain
+# (tools/wasm_toolchain): another toolchain fails under CI and says it skipped the byte check elsewhere. The
+# policy of the pages that carry it hashes its text, so it is never edited by hand.
 OAUTH_LOGIN       := hosts/cdom/oauth_login
 OAUTH_CLIENT_HTML := ../core/src/oauth/oauth_client.html
 OAUTH_LOGIN_MAKE   = $(MAKE) --no-print-directory -C $(OAUTH_LOGIN) CDOM='$(abspath $(CDOM))' WASM_CC='$(WASM_CC)'
@@ -136,11 +149,10 @@ OAUTH_LOGIN_MAKE   = $(MAKE) --no-print-directory -C $(OAUTH_LOGIN) CDOM='$(absp
 gen-oauth-client: wasm-cc-check
 	$(OAUTH_LOGIN_MAKE) clean page
 	cp $(OAUTH_LOGIN)/build/login.html $(OAUTH_CLIENT_HTML)
+	@bash hosts/cdom/oauth_client.sh stamp .. '$(WASM_CC)'
 check-oauth-client: wasm-cc-check
 	$(OAUTH_LOGIN_MAKE) clean page
-	@cmp -s $(OAUTH_LOGIN)/build/login.html $(OAUTH_CLIENT_HTML) || { \
-	  echo "check-oauth-client: $(OAUTH_CLIENT_HTML) is not what $(OAUTH_LOGIN) builds at this pin: run make -C client gen-oauth-client" >&2; exit 1; }
-	@echo "check-oauth-client: $(OAUTH_CLIENT_HTML) is what $(OAUTH_LOGIN) builds ($$(wc -c < $(OAUTH_CLIENT_HTML) | tr -d ' ') bytes)"
+	@bash hosts/cdom/oauth_client.sh bytes .. '$(WASM_CC)' $(OAUTH_LOGIN)/build/login.html
 check-host-cdom: check-cdom-pin-doc check-cdom-adapter-mk check-cdom-readme-quotes check-cdom-readme-code test-host-cdom host-cdom-wasm check-minimal-example check-oauth-client
 endif
 HOST_CHECKS += check-host-cdom

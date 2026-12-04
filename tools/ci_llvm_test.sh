@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ci_llvm_test.sh - tools/ci_llvm.sh's bound on a stalled download (ci, run 47234726353: llvm.sh's own apt refresh
 # sat 29 minutes until GitHub cancelled the job): `bounded` kills a stalled attempt and runs the next, gives up
-# after its attempts with timeout's status, every network step of the toolchain install goes through it, and the
-# apt.conf that reaches llvm.sh's nested apt calls holds APT_ACQUIRE_OPTS' values.
+# after its attempts with timeout's status, and every apt step of the toolchain install goes through it (LLVM itself
+# is a pinned release tarball, fetched by fetch_verified, whose curl bounds each attempt).
 # Needs GNU timeout (Linux; CI runs it in make check's job).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -41,17 +41,14 @@ took=$((SECONDS - start))
 [ "$took" -lt 30 ] || fail "three stalled attempts took ${took} s"
 [ "$(grep -c 'retry: attempt' "$tmp/err2")" -eq 3 ] || fail "not 3 attempts: $(cat "$tmp/err2")"
 
-# Every apt-get and llvm.sh run of the install goes through bounded (a bare `retry` or a bare call can hang).
-# shellcheck disable=SC2016 # the patterns match the script's literal text, $LLVM_SH included
-bare="$(grep -nE '(apt-get|"\$LLVM_SH")' "$here/ci_llvm.sh" | grep -vE '^[0-9]+: *#' | grep -E '^[0-9]+: +[^#]*(apt-get [^-]|apt-get "|bash "\$LLVM_SH")' | grep -v 'bounded ' || true)"
+# Every apt-get run of the install goes through bounded (a bare `retry` or a bare call can hang).
+bare="$(grep -nE 'apt-get' "$here/ci_llvm.sh" | grep -vE '^[0-9]+: *#' | grep -E '^[0-9]+: +[^#]*(apt-get [^-]|apt-get ")' | grep -v 'bounded ' || true)"
 [ -z "$bare" ] || fail "a network step of the install is not bounded: $bare"
-[ "$(grep -c '^  bounded ' "$here/ci_llvm.sh")" -eq 4 ] || fail "not 4 bounded steps in the install: $(grep -n '^  bounded ' "$here/ci_llvm.sh")"
-
-# The conf llvm.sh's own apt calls read: the same values as the -o options.
-want='Acquire::Retries "3";
-Acquire::http::Timeout "30";
-Acquire::https::Timeout "30";'
-[ "$(apt_acquire_conf)" = "$want" ] || fail "apt_acquire_conf wrote: $(apt_acquire_conf)"
+[ "$(grep -c '^  bounded ' "$here/ci_llvm.sh")" -eq 2 ] || fail "not 2 bounded steps in the install: $(grep -n '^  bounded ' "$here/ci_llvm.sh")"
+# And LLVM is the pinned release's tarball, by its SHA-256, on both arches.
+for la in ARM64 X64; do
+    llvm_sha256 "$(tr -d ' \n' < "$here/wasm_toolchain")" "$la" > /dev/null || fail "no pinned SHA-256 for tools/wasm_toolchain's LLVM on $la"
+done
 
 if [ "$fails" -ne 0 ]; then echo "ci_llvm_test: $fails failed"; exit 1; fi
-echo "ok   ci_llvm_test: a stalled toolchain step is killed at its bound and retried, every install step is bounded, the apt.conf holds the read timeouts"
+echo "ok   ci_llvm_test: a stalled toolchain step is killed at its bound and retried, every apt step is bounded, LLVM is the pinned release on both arches"

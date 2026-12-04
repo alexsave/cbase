@@ -13,7 +13,14 @@
 # So a lane that type-checks, tests, builds the web or deploys the functions
 # needs this, not only a lane that builds a module.
 #
-# ONE TOOLCHAIN, AND IT IS PINNED - clang 23 from apt.llvm.org plus binaryen 130
+# THE EXACT RELEASE (2026-12-04): tools/wasm_toolchain names it (23.1.6), its one home, and this script
+# installs that release and no other, from LLVM's own release tarball, pinned by SHA-256. It used to be
+# apt.llvm.org's clang-23, which is whatever 23.x that repository serves this week: a point release moved
+# the OAuth pages' client (core/src/oauth/oauth_client.html) from 35018 B (23.1.5, 23.1.6) to 37878 B
+# (23.1.7), so a build product held byte for byte would have gone red in CI the day apt moved, with no change
+# in this repository. apt cannot pin a point release: its index keeps only the newest.
+#
+# ONE TOOLCHAIN, AND IT IS PINNED - clang 23 (the release above) plus binaryen 130
 # from its GitHub release. It used to be Ubuntu's own clang 18 with apt's
 # binaryen, and raising it is the price of the wasm modules becoming build
 # outputs instead of committed files.
@@ -62,20 +69,19 @@
 # Idempotent: safe to run again in a job that has already run it.
 #
 # EVERY DOWNLOAD IS PINNED BY SHA-256, because what this script fetches runs as
-# root in the job that builds the shipped wasm. llvm.sh comes from an immutable
-# commit of its source repository (apt.llvm.org serves the same script from
-# there, and its copy changes without notice); the packages it then installs
-# are GPG-verified by apt. The binaryen tarballs are checked against the
-# hashes the release publishes. Raising a pin is: fetch, hash, edit below.
+# root in the job that builds the shipped wasm. The LLVM tarballs are checked
+# against the SHA-256 digests GitHub publishes for the release's assets, and
+# the binaryen tarballs against the hashes the release publishes. Raising a pin
+# is: tools/wasm_toolchain, then fetch, hash, edit llvm_sha256 below, and
+# regenerate the OAuth pages' client on it (make -C client gen-oauth-client).
 #
 #   ci_llvm.sh --verify-downloads   fetch and verify every pinned download
 #                                   into a temporary directory, install
 #                                   nothing (runs on a Mac too)
 set -euo pipefail
 
-LLVM_VERSION="${LLVM_VERSION:-23}"
+LLVM_RELEASE="$(tr -d ' \n' < "$(dirname "${BASH_SOURCE[0]}")/wasm_toolchain")"
 BINARYEN_VERSION="${BINARYEN_VERSION:-130}"
-LLVM="/usr/lib/llvm-$LLVM_VERSION"
 BINARYEN="/opt/binaryen-version_$BINARYEN_VERSION"
 
 # The directory fetch_verified caches the pinned downloads in (see there).
@@ -84,8 +90,15 @@ BINARYEN="/opt/binaryen-version_$BINARYEN_VERSION"
 # to turn it off, or to a directory to use that one.
 CI_LLVM_CACHE="${CI_LLVM_CACHE-${RUNNER_TEMP:+$RUNNER_TEMP/ci-llvm-cache}}"
 
-LLVM_SH_URL="https://raw.githubusercontent.com/opencollab/llvm-jenkins.debian.net/076c86e05ebae0ab66edeecd2f0f438ae15de0bb/llvm.sh"
-LLVM_SH_SHA256="da89c676166fd38eebc669b6355c7da27eb3971437059580e86161256d603dc5"
+# LLVM's release tarball for an arch (X64, ARM64): zstd at --long=31 (1.1 to 1.2 GB), unpacked in part below.
+llvm_url() { echo "https://github.com/llvm/llvm-project/releases/download/llvmorg-$1/LLVM-$1-Linux-$2.tar.zst"; }
+llvm_sha256() {  # llvm_sha256 RELEASE ARCH: the digest GitHub publishes for the asset
+  case "$1-$2" in
+    23.1.6-ARM64) echo be9ce7840a8f5273cb22305cc6227f737f05735d84df889dad0e123660902698 ;;
+    23.1.6-X64)   echo 59e14234f145927f982b50627e8bafaf2fca50151b7d973d6a0b40796ddcfe9a ;;
+    *) echo "::error::no pinned SHA-256 for LLVM $1 on $2; add one to ${BASH_SOURCE[0]}" >&2; return 1 ;;
+  esac
+}
 binaryen_url() { echo "https://github.com/WebAssembly/binaryen/releases/download/version_$1/binaryen-version_$1-$2-linux.tar.gz"; }
 binaryen_sha256() {  # binaryen_sha256 VERSION ARCH
   case "$1-$2" in
@@ -99,7 +112,7 @@ sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
   else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
-# fetch_verified URL SHA256 DEST - put the pinned file at DEST, from the cache
+# fetch_verified URL SHA256 DEST [SECONDS] - put the pinned file at DEST (each attempt bounded at SECONDS, 300 by default), from the cache
 # when it holds it, else downloaded as the invoking user; either way refuse
 # anything whose hash is not the pinned one. This is the one owner of both the
 # cache and the download: nothing else here reads or fills the cache.
@@ -135,7 +148,7 @@ fetch_verified() {
   # --connect-timeout/--max-time (wget: --timeout, per read): a host that accepts and then stalls ends the
   # attempt, so retry can start the next one.
   if command -v curl >/dev/null 2>&1; then
-    retry 4 curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 300 -o "$3" "$1" || return 1
+    retry 4 curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time "${4:-300}" -o "$3" "$1" || return 1
   else retry 4 wget -q --timeout=30 -O "$3" "$1" || return 1; fi
   got="$(sha256_of "$3")"
   if [ "$got" != "$2" ]; then
@@ -192,16 +205,8 @@ bounded() {
   retry "$n" timeout -k 10 "$s" "$@"
 }
 
-# apt's own read timeouts, for every apt-get this repository runs. ci_apt.sh passes them with -o; llvm.sh runs
-# apt-get and add-apt-repository itself, where no -o reaches, so install_llvm also writes them to apt.conf.d.
+# apt's own read timeouts, for every apt-get this repository runs (ci_apt.sh passes them too).
 APT_ACQUIRE_OPTS=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
-# apt_acquire_conf - APT_ACQUIRE_OPTS as apt.conf lines (Acquire::Retries "3";), for llvm.sh's nested calls.
-apt_acquire_conf() {
-  local i kv
-  for ((i = 1; i < ${#APT_ACQUIRE_OPTS[@]}; i += 2)); do
-    kv="${APT_ACQUIRE_OPTS[$i]}"; echo "${kv%%=*} \"${kv#*=}\";"
-  done
-}
 
 # For the test (ci_llvm_test.sh): define the functions above and stop.
 if [ "${BASH_SOURCE[0]}" != "$0" ] && [ -n "${CI_LLVM_DEFINE_ONLY:-}" ]; then return 0; fi
@@ -212,8 +217,11 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--verify-downloads" ]; then
   # The point is to prove the hosts still serve the pinned bytes: no cache.
   CI_LLVM_CACHE=""
   D="$(mktemp -d)"; trap 'rm -rf "$D"' EXIT
-  fetch_verified "$LLVM_SH_URL" "$LLVM_SH_SHA256" "$D/llvm.sh" || exit 1
-  echo "ok llvm.sh $LLVM_SH_SHA256"
+  for la in ARM64 X64; do
+    sha="$(llvm_sha256 "$LLVM_RELEASE" "$la")" || exit 1
+    fetch_verified "$(llvm_url "$LLVM_RELEASE" "$la")" "$sha" "$D/llvm-$la.tar.zst" 1800 || exit 1
+    echo "ok llvm $LLVM_RELEASE $la $sha"
+  done
   for ba in aarch64 x86_64; do
     sha="$(binaryen_sha256 "$BINARYEN_VERSION" "$ba")" || exit 1
     fetch_verified "$(binaryen_url "$BINARYEN_VERSION" "$ba")" "$sha" "$D/binaryen-$ba.tar.gz" || exit 1
@@ -227,11 +235,15 @@ SUDO=()
 s="$(command -v sudo || true)"
 [ -z "$s" ] || SUDO=("$s")
 
+case "$(uname -m)" in
+  aarch64|arm64) la=ARM64 ;;
+  x86_64|amd64)  la=X64 ;;
+  *) echo "::error::no LLVM $LLVM_RELEASE release for $(uname -m)" >&2; exit 1 ;;
+esac
+LLVM="/opt/LLVM-$LLVM_RELEASE-Linux-$la"
 if [ ! -f "$LLVM/include/clang-c/Index.h" ] || [ ! -x "$LLVM/bin/wasm-ld" ] || [ ! -x "$LLVM/bin/llvm-nm" ]; then
-  # llvm.sh's nested apt calls read these; the same values as APT_ACQUIRE_OPTS, written from it.
-  apt_acquire_conf | ${SUDO[@]+"${SUDO[@]}"} tee /etc/apt/apt.conf.d/80ci-acquire-timeouts > /dev/null
-  # The bounds: an update takes seconds, llvm.sh (a refresh and clang's packages) and an install a minute or
-  # two. CI_LLVM_UPDATE_S and CI_LLVM_INSTALL_S change them.
+  # The bounds: an update takes seconds, an install a minute or two. CI_LLVM_UPDATE_S and CI_LLVM_INSTALL_S
+  # change them.
   up_s="${CI_LLVM_UPDATE_S:-90}"
   in_s="${CI_LLVM_INSTALL_S:-600}"
   bounded "$up_s" 4 ${SUDO[@]+"${SUDO[@]}"} apt-get "${APT_ACQUIRE_OPTS[@]}" update -qq
@@ -239,17 +251,27 @@ if [ ! -f "$LLVM/include/clang-c/Index.h" ] || [ ! -x "$LLVM/bin/wasm-ld" ] || [
   # $(CC), which defaults to cc. ubuntu-latest has it; the swift:6.2.4-noble
   # image this also runs in has Swift's clang at /usr/bin/clang and no cc at
   # all, and a container that is merely `make`-equipped has neither. Name it
-  # rather than inherit it. wget/gnupg/lsb-release are what llvm.sh itself
-  # needs.
+  # rather than inherit it. zstd unpacks LLVM's tarball; curl fetches it.
   bounded "$in_s" 4 ${SUDO[@]+"${SUDO[@]}"} apt-get "${APT_ACQUIRE_OPTS[@]}" install -y --no-install-recommends \
-      make gcc gzip wget gnupg lsb-release software-properties-common ca-certificates
-  LLVM_SH="$(mktemp)"
-  fetch_verified "$LLVM_SH_URL" "$LLVM_SH_SHA256" "$LLVM_SH"
-  bounded "$in_s" 4 ${SUDO[@]+"${SUDO[@]}"} bash "$LLVM_SH" "$LLVM_VERSION"
-  rm -f "$LLVM_SH"
-  bounded "$in_s" 4 ${SUDO[@]+"${SUDO[@]}"} apt-get "${APT_ACQUIRE_OPTS[@]}" install -y --no-install-recommends \
-      "clang-$LLVM_VERSION" "lld-$LLVM_VERSION" "llvm-$LLVM_VERSION" "libclang-$LLVM_VERSION-dev"
+      make gcc gzip zstd curl ca-certificates
+  TARBALL="$(mktemp)"
+  fetch_verified "$(llvm_url "$LLVM_RELEASE" "$la")" "$(llvm_sha256 "$LLVM_RELEASE" "$la")" "$TARBALL" 1800
+  # The parts this repository runs, not the whole release (flang alone is 450 MB): clang and its resource
+  # directory (headers, the sanitizer runtimes), wasm-ld, the binutils the gates call, and libclang for
+  # structgen. --long=31: the release is compressed with a window zstd refuses by default.
+  zstd -dc --long=31 "$TARBALL" | ${SUDO[@]+"${SUDO[@]}"} tar -x -C /opt --wildcards \
+      "LLVM-$LLVM_RELEASE-Linux-$la/bin/clang*" "LLVM-$LLVM_RELEASE-Linux-$la/bin/lld" \
+      "LLVM-$LLVM_RELEASE-Linux-$la/bin/ld.lld" "LLVM-$LLVM_RELEASE-Linux-$la/bin/wasm-ld" \
+      "LLVM-$LLVM_RELEASE-Linux-$la/bin/llvm-*" "LLVM-$LLVM_RELEASE-Linux-$la/lib/clang/*" \
+      "LLVM-$LLVM_RELEASE-Linux-$la/lib/lib*.so*" "LLVM-$LLVM_RELEASE-Linux-$la/include/clang-c/*"
+  rm -f "$TARBALL"
 fi
+# The release itself, or the job stops: nothing else may stand in for the pin.
+got="$("$LLVM/bin/clang" --version | head -1)"
+case "$got" in
+  *"clang version $LLVM_RELEASE "*|*"clang version $LLVM_RELEASE") ;;
+  *) echo "::error::$LLVM/bin/clang is \"$got\", not the pin $LLVM_RELEASE (tools/wasm_toolchain)" >&2; exit 1 ;;
+esac
 
 # binaryen from the GitHub release, not apt: Ubuntu 24.04 ships 108 and the pin
 # is 130, and wasm-opt's version is worth 244 raw bytes of shipped module.
