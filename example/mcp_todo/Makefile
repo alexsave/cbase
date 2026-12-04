@@ -29,9 +29,11 @@ gates: $(addprefix build/test/,$(GATE_UNITS))
 # loopback redirect_uri with the code, which only a browser that enforces the pages' Content-Security-Policy can
 # show. It needs Node 22 or later and Google Chrome (CHROME names one); without them it says skip.
 # OAUTH_BROWSER=1 makes a missing browser a failure.
+# The prefix walk runs behind cbase's own prefix-stripping proxy (tools/prefix_proxy), built in cbase's tree.
 .PHONY: oauth-browser
 oauth-browser: build/cbase
-	@node test/oauth_browser.mjs build/cbase; rc=$$?; \
+	@$(MAKE) --no-print-directory -C $(CBASE) build/prefix_proxy
+	@node test/oauth_browser.mjs build/cbase $(CBASE)/build/prefix_proxy; rc=$$?; \
 	if [ $$rc = 2 ]; then \
 	  if [ "$(OAUTH_BROWSER)" = 1 ]; then echo "FAIL  oauth browser: OAUTH_BROWSER=1 and no Node 22 or later or no Chrome"; exit 1; fi; \
 	  echo "skip  oauth browser: it needs Node 22 or later and Google Chrome (CHROME names one)"; \
