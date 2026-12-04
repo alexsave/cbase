@@ -73,12 +73,17 @@ check_inputs() {
     if [ ! -f "$stamp" ]; then
         echo "oauth-client: $stamp is missing: run make -C client gen-oauth-client" >&2; return 1
     fi
-    if ! diff -u "$stamp" <(stamp_text) > /dev/null; then
+    # The stamp as it is now goes to a file, then both diffs read files: a bash echo feeding a process
+    # substitution's pipe can be cut short by a signal (EINTR, "echo: write error"), a file write is not.
+    now="$(mktemp "${TMPDIR:-/tmp}/oauth_client_stamp.XXXXXX")"
+    stamp_text > "$now"
+    if ! diff -u "$stamp" "$now" > /dev/null; then
         echo "oauth-client: core/src/oauth/oauth_client.html is not what its inputs make (these changed since it was generated):" >&2
-        diff "$stamp" <(stamp_text) | sed -n 's/^> /  now: /p' >&2 || true
+        diff "$stamp" "$now" | sed -n 's/^> /  now: /p' >&2 || true
         echo "oauth-client: run make -C client gen-oauth-client on clang and wasm-ld $toolchain (tools/wasm_toolchain)" >&2
-        return 1
+        rm -f "$now"; return 1
     fi
+    rm -f "$now"
     echo "oauth-client: inputs stamp matches (${#INPUTS[@]} files, cdom ${pin:0:8}, toolchain $toolchain)"
 }
 
