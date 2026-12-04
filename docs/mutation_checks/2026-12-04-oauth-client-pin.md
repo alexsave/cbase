@@ -21,3 +21,6 @@ Each mutant was applied alone to oauth_client.sh, the test run, and the file res
 The same cases by hand on the real tree: login.c edited without a regeneration, and one byte of oauth_client.html edited, each make `make oauth-client-inputs` exit 1 naming the file.
 CI's half (the tarball install, and the byte check on 23.1.6 from that tarball) has not run: CI is off until one final run, which is the first to do the byte check.
 Its failure branch under CI=true is held here by the fake toolchain (the first and fifth mutants above).
+
+check-oauth-client ran `make clean page` as one run, which under -j4 built the page while clean deleted its build/ ("page.html: cannot read the string table build/login.wasm.lits").
+`make -j4 -C client check-oauth-client`, five times each: the old recipe failed once, the two runs (clean, then page) never.
