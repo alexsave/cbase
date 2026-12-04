@@ -50,12 +50,6 @@ static char g_conf[320], g_daily[320];
 static char g_endpoint[64];
 static unsigned char g_bytes[DAILY_LEN];
 
-static void rm_dir(const char *d) {
-    char cmd[300];
-    snprintf(cmd, sizeof cmd, "rm -rf '%s'", d);
-    if (system(cmd) != 0) fprintf(stderr, "could not remove %s\n", d);
-}
-
 static bool start_fake(void) {
     char portf[300], logf[300], data[300];
     snprintf(portf, sizeof portf, "%s/port", g_dir);
@@ -378,12 +372,7 @@ int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     // The hook runs with serve's environment minus the withheld names; this test's own is scrubbed to match, so
     // a developer's real AWS_* never reaches the fake or the hook.
-    static char *empty_env[] = { NULL };
-    const char *tmp = getenv("TMPDIR");
-    static char tmp_env[300];
-    if (tmp) snprintf(tmp_env, sizeof tmp_env, "%s", tmp);
-    environ = empty_env;
-    if (tmp) setenv("TMPDIR", tmp_env, 1);
+    tp_scrub_env();
     T_EQ_INT(tp_tempdir(g_dir, sizeof g_dir), 0);
     char data[300];
     snprintf(data, sizeof data, "%s/data", g_dir);
@@ -408,6 +397,5 @@ int main(int argc, char **argv) {
     } else {
         T_CHECK(!"the fake started");
     }
-    rm_dir(g_dir);
     return T_DONE();
 }

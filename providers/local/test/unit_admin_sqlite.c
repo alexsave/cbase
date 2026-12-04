@@ -13,6 +13,7 @@
 //   - a write statement needs the typed confirmation, and a backup is a file beside the database;
 //   - logs tails the warnings the console itself wrote.
 #include "t.h"
+#include "lib_proc.h"
 #include "lib_platform_store.h"
 #include "cbase/app.h"
 #include "cbase/provider.h"
@@ -61,11 +62,8 @@ static void setup(void) {
     strcpy(g_cfg.jwt_secret, "unit-admin-sqlite-secret-with-enough-bytes");
     strcpy(g_cfg.allowed_origins, "*");
     snprintf(g_cfg.table, sizeof g_cfg.table, "cbase");
-    const char *tmp = getenv("TMPDIR");
-    snprintf(g_dir, sizeof g_dir, "%s/cbase-admin-sqlite-%d", tmp && *tmp ? tmp : "/tmp", (int)getpid());
-    mkdir(g_dir, 0700);
+    T_EQ_INT(tp_tempdir(g_dir, sizeof g_dir), 0);   // each setup its own, removed at exit
     snprintf(g_cfg.db_path, sizeof g_cfg.db_path, "%s/cbase.sqlite", g_dir);
-    unlink(g_cfg.db_path);
     memset(&g_ctx, 0, sizeof g_ctx);
     g_ctx.cfg = &g_cfg;
     g_ctx.prov = &cb_provider_local;
@@ -94,9 +92,6 @@ static void teardown(void) {
     cb_auth_free(g_ctx.auth);
     cb_store_close(g_ctx.store);
     memset(&g_ctx, 0, sizeof g_ctx);
-    char cmd[400];
-    snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);
-    T_EQ_INT(system(cmd), 0);
 }
 
 // One request; `auth` is the whole Authorization header, NULL for none.

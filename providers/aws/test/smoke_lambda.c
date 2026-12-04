@@ -136,9 +136,6 @@ static void one_invocation(const char *bin) {
     body = cb_buf_cstr(fr_posted_body(fr, 4));
     T_EQ_STR(fr_posted_path(fr, 4), "/2018-06-01/runtime/invocation/req-5/response");
     T_EQ_STR(body, "{\"isAuthenticated\":false}");
-    char cmd[300];
-    snprintf(cmd, sizeof cmd, "rm -rf '%s'", db);
-    T_EQ_INT(system(cmd), 0);
 
     fr_stop(fr);
 }

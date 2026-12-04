@@ -48,7 +48,15 @@ int tp_stop(tp_child *c, int sig, int timeout_ms);
 // yet (a killed descendant reparented to a PID 1 that does not reap, as in a container). 1 when it
 // is gone, 0 when it still runs.
 int tp_gone(int pid, int timeout_ms);
-// A fresh temporary directory (removed by tp_stop with its contents).
+// A fresh temporary directory, $TMPDIR/cbase-test-XXXXXX (/tmp without TMPDIR), into out. 0, or -1.
+// It is removed with its contents when the process that made it exits (main's return or exit(), a failed check
+// included), and only by that process: a forked child's exit leaves it. The one owner of a test's scratch space:
+// tests make every temporary path in one of these (unit_temp_gate enforces it) and never remove it themselves.
 int tp_tempdir(char *out, size_t cap);
+// Removes path and everything under it, never following a link. A missing path is not an error.
+void tp_rm_tree(const char *path);
+// Empties this process's environment but for TMPDIR, so tp_tempdir and the children a test starts keep the same
+// scratch base (a test that must hand its children a scrubbed environment: smoke_offsite_s3.c).
+void tp_scrub_env(void);
 
 #endif

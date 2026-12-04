@@ -15,6 +15,7 @@
 #include "store/store.h"
 #include "store/store_sql.h"
 #include "t.h"
+#include "lib_proc.h"
 #include "lib_platform_store.h"
 #include "util/err.h"
 
@@ -133,11 +134,10 @@ static long file_size(const char *path) {
 }
 
 static void a_busy_writer_on_a_slow_disk_keeps_the_wal_bounded(void) {
-    char path[128], wal[140], rm[400];
-    snprintf(path, sizeof path, "/tmp/unit_ck_%d.db", (int)getpid());
+    char dir[100], path[128], wal[140];
+    T_EQ_INT(tp_tempdir(dir, sizeof dir), 0);
+    snprintf(path, sizeof path, "%s/ck.db", dir);
     snprintf(wal, sizeof wal, "%s-wal", path);
-    snprintf(rm, sizeof rm, "rm -f %s %s-wal %s-shm", path, path, path);
-    T_CHECK(system(rm) == 0);
     slow_disk(true);
     cb_store *st = NULL;
     T_EQ_INT(t_open_sqlite(path, &st), CB_OK);
@@ -191,7 +191,6 @@ static void a_busy_writer_on_a_slow_disk_keeps_the_wal_bounded(void) {
     T_EQ_INT(cb_sql_write(st, all_rows, &changed), CB_OK);
     T_EQ_INT(changed, 1);
     cb_store_close(st);
-    T_CHECK(system(rm) == 0);
 }
 
 // The first open of the main file is the writer's connection, the second the checkpointer's: refused.
@@ -199,11 +198,10 @@ static void a_busy_writer_on_a_slow_disk_keeps_the_wal_bounded(void) {
 // goes on counting. (SQLite's own wal_autocheckpoint would have replaced the hook: the meter froze, and
 // a WAL at the cap would have waited forever for a pass.)
 static void a_checkpointer_that_cannot_open_leaves_the_writer_checkpointing_and_the_meter_counting(void) {
-    char path[128], wal[140], rm[400];
-    snprintf(path, sizeof path, "/tmp/unit_ck_nothread_%d.db", (int)getpid());
+    char dir[100], path[128], wal[140];
+    T_EQ_INT(tp_tempdir(dir, sizeof dir), 0);
+    snprintf(path, sizeof path, "%s/ck.db", dir);
     snprintf(wal, sizeof wal, "%s-wal", path);
-    snprintf(rm, sizeof rm, "rm -f %s %s-wal %s-shm", path, path, path);
-    T_CHECK(system(rm) == 0);
     slow_disk(true);
     g_main_opens = 0;
     g_refuse_open = 2;
@@ -235,7 +233,6 @@ static void a_checkpointer_that_cannot_open_leaves_the_writer_checkpointing_and_
     T_EQ_INT(cb_sql_write(st, all_rows, &changed), CB_OK);
     T_EQ_INT(changed, 1);
     cb_store_close(st);
-    T_CHECK(system(rm) == 0);
 }
 
 int main(void) {

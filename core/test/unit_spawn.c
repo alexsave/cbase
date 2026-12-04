@@ -137,9 +137,7 @@ static const char HELPER_C[] =
     "}\n";
 
 static bool build_helper(void) {
-    const char *tmp = getenv("TMPDIR");
-    snprintf(g_dir, sizeof g_dir, "%s/cb_spawn_XXXXXX", tmp && tmp[0] ? tmp : "/tmp");
-    if (!mkdtemp(g_dir)) return false;
+    if (tp_tempdir(g_dir, sizeof g_dir) != 0) return false;
     char real[PATH_MAX];
     if (realpath(g_dir, real)) snprintf(g_dir, sizeof g_dir, "%s", real);
     char src[PATH_MAX + 16];
@@ -302,13 +300,15 @@ static void grandchild_dies_with_group(void) {
 // was written before is the output. The descendant says it has left (a file it makes) before the
 // leader exits, so the case cannot pass on a descendant the group kill reached first.
 static void a_descendant_outside_the_group_is_drained(void) {
+    char scratch[PATH_MAX + 16];
+    snprintf(scratch, sizeof scratch, "SCRATCH=%s", g_dir);   // the test's directory (tp_tempdir), for the marker
     int64_t t0 = cb_mono_ms();
     res *x = run1((cb_spawn_opts){
-        .argv = SH("f=\"$TMPDIR/cb-drain-$$\"; rm -f \"$f\"; "
+        .argv = SH("f=\"$SCRATCH/cb-drain-$$\"; rm -f \"$f\"; "
                    "/usr/bin/perl -e 'setpgrp(0,0); open(F, \">\", $ARGV[0]) or die; close F; sleep 30' \"$f\" & "
                    "n=0; while [ ! -e \"$f\" ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done; "
                    "rm -f \"$f\"; echo $!; echo done"),
-        .env = ARGV("PATH=/usr/bin:/bin", "TMPDIR=/tmp"),
+        .env = ARGV("PATH=/usr/bin:/bin", scratch),
         .grace_ms = 300 });
     int64_t took = cb_mono_ms() - t0;
     T_EQ_INT(x->r.exit_code, 0);
@@ -564,14 +564,6 @@ static void free_waits_for_a_running_handler(void) {
     R.l = NULL;
 }
 
-static void remove_dir(void) {
-    char p[PATH_MAX + 16];
-    snprintf(p, sizeof p, "%s/helper.c", g_dir);
-    unlink(p);
-    unlink(g_helper);
-    rmdir(g_dir);
-}
-
 int main(void) {
     // Before any spawner, so the spawner's handler calls it (free_waits_for_a_running_handler).
     struct sigaction sa;
@@ -603,6 +595,5 @@ int main(void) {
         T_RUN(child_fds_and_signals);
         T_RUN(shutdown_kills);
     }
-    remove_dir();
     return T_DONE();
 }

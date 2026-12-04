@@ -9,6 +9,7 @@
 #include "store/blob_dir.h"
 #include "store/store.h"
 #include "t.h"
+#include "lib_proc.h"
 #include "lib_platform_store.h"
 #include "lib_tls.h"
 #include "net/https.h"
@@ -62,15 +63,8 @@ static void spawner_down(void) {
     g_sp = NULL;
 }
 
-static void sh(const char *fmt, const char *a, const char *b) {
-    char cmd[1400];
-    snprintf(cmd, sizeof cmd, fmt, a, b);
-    T_CHECK(system(cmd) == 0);
-}
-
 static void fresh(void) {
-    snprintf(g_dir, sizeof g_dir, "/tmp/unit_backup_local_%d", (int)getpid());
-    sh("rm -rf '%s' && mkdir -p '%s'", g_dir, g_dir);
+    T_EQ_INT(tp_tempdir(g_dir, sizeof g_dir), 0);   // each test its own, removed at exit
     snprintf(g_place, sizeof g_place, "%s/place", g_dir);
     T_EQ_INT(mkdir(g_place, 0700), 0);
     snprintf(g_db, sizeof g_db, "%s/db/cbase.sqlite", g_dir);
@@ -1403,8 +1397,5 @@ int main(void) {
     T_RUN(a_start_restores_from_the_directory_and_stops_when_it_cannot);
     T_RUN(an_app_reads_the_status_of_the_backup_serve_runs);
     spawner_down();
-    char cmd[300];
-    snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);
-    T_CHECK(system(cmd) == 0);
     return T_DONE();
 }

@@ -4,6 +4,7 @@
 // Every other platform test opens its stores through core/test/lib_platform_store.h, which sets the platform's
 // defaults; this file alone opens one directly (tools/repo_gate_test.sh), to prove the switch is not lost.
 #include "t.h"
+#include "lib_proc.h"
 
 #include "cbase/app.h"
 #include "store/store.h"
@@ -13,20 +14,11 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-static void wipe(const char *db) {
-    const char *sfx[] = { "", "-wal", "-shm" };
-    for (int i = 0; i < 3; i++) {
-        char p[600];
-        snprintf(p, sizeof p, "%s%s", db, sfx[i]);
-        unlink(p);
-    }
-}
 
 static void one_account_is_the_linked_apps(void) {
-    char db[512];
-    const char *tmp = getenv("TMPDIR");
-    snprintf(db, sizeof db, "%s/cbase-store-switches-%d.sqlite", tmp && *tmp ? tmp : "/tmp", (int)getpid());
-    wipe(db);
+    char dir[400], db[512];
+    T_EQ_INT(tp_tempdir(dir, sizeof dir), 0);
+    snprintf(db, sizeof db, "%s/switches.sqlite", dir);
     cb_store *s = NULL;
     T_EQ_INT(cb_store_open_sqlite(db, &s), CB_OK);
     const bool want = cb_main_app && cb_main_app->one_account;
@@ -34,7 +26,6 @@ static void one_account_is_the_linked_apps(void) {
            want ? "on" : "off");
     T_CHECK(s != NULL && s->one_account == want);
     if (s) cb_store_close(s);
-    wipe(db);
 }
 
 int main(void) {

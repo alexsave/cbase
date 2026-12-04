@@ -1,5 +1,6 @@
 // lib_h2_srv.c - a local HTTP/2 server for the client's tests: see lib_h2_srv.h.
 #include "lib_h2_srv.h"
+#include "lib_proc.h"
 
 #include "b64/b64.h"
 #include "lib_tls.h"
@@ -651,9 +652,9 @@ h2srv *h2srv_start(const h2srv_opts *o) {
         X509_free(x);
         EVP_PKEY_free(k);
         SSL_CTX_set_alpn_select_cb(s->ctx, alpn_select, s);
-        const char *tmp = getenv("TMPDIR");
-        snprintf(s->ca_file, sizeof s->ca_file, "%s/cbase_h2_ca_%d_%p.pem", tmp && *tmp ? tmp : "/tmp", (int)getpid(),
-                 (void *)s);
+        char dir[200];
+        if (tp_tempdir(dir, sizeof dir) != 0) { close(s->lfd); free(s); return NULL; }
+        snprintf(s->ca_file, sizeof s->ca_file, "%s/ca.pem", dir);
         FILE *f = fopen(s->ca_file, "w");
         if (!f) { close(s->lfd); free(s); return NULL; }
         fputs(tls_test_cert_pem, f);
@@ -672,7 +673,6 @@ void h2srv_stop(h2srv *s) {
     while (s->threads) pthread_cond_wait(&s->cv, &s->mu);
     pthread_mutex_unlock(&s->mu);
     if (s->ctx) SSL_CTX_free(s->ctx);
-    if (s->ca_file[0]) unlink(s->ca_file);
     pthread_mutex_destroy(&s->mu);
     pthread_cond_destroy(&s->cv);
     free(s);

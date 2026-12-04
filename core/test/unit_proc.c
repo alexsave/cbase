@@ -81,9 +81,6 @@ static void a_chatty_child_never_blocks(void) {
     T_EQ_INT(stat(echo_path, &st), 0);
     if (st.st_size >= 4096) fprintf(stderr, "     the pump echoed %lld bytes\n", (long long)st.st_size);
     T_CHECK(st.st_size < 4096);
-    unlink(echo_path);
-    *strrchr(echo_path, '/') = 0;
-    rmdir(echo_path);
 }
 
 // ---- a child nothing outside the test can name ----------------------------------

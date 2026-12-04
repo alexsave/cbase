@@ -311,8 +311,5 @@ int main(void) {
     T_RUN(list_strings_read_back);
     T_RUN(values_compare_by_kind_and_value);
     T_RUN(shapes_ignore_what_an_id_looks_like);
-    char cmd[300];
-    snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);
-    if (system(cmd) != 0) return 1;
     return T_DONE();
 }

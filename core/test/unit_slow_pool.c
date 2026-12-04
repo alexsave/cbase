@@ -224,8 +224,6 @@ static void fast_routes_answer_while_the_slow_pool_is_held(void) {
     T_EQ_INT(quick(port, "POST", "/t/release", NULL, 0, NULL, NULL, 0), 200);
     T_EQ_INT(join_released(m, SLOW_N), SLOW_N);
     T_EQ_INT(tp_stop(&c, SIGTERM, 30000), 0);
-    unlink(file);
-    rmdir(dir);
 }
 
 // The slow pool's two workers held and its one queued place taken (CBASE_SLOW_WORKERS and
@@ -285,8 +283,6 @@ static void the_drain_waits_for_the_slow_handlers(void) {
     T_EQ_INT(join_released(m, 3), 3);
     T_EQ_INT(tp_wait_line(&c, "serve_close: 3 slow answered", 20000, line, sizeof line), 0);
     T_EQ_INT(tp_stop(&c, 0, 30000), 0);
-    unlink(go);
-    rmdir(dir);
 }
 
 #define AUTH_CLIENT "com.example.app"

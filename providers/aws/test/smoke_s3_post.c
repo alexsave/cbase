@@ -50,12 +50,6 @@ static tp_child g_fake;
 static int g_port;
 static char g_dir[256];     // port file, log and --data: outlives a fake
 
-static void rm_dir(const char *d) {
-    char cmd[300];
-    snprintf(cmd, sizeof cmd, "rm -rf '%s'", d);
-    if (system(cmd) != 0) fprintf(stderr, "could not remove %s\n", d);
-}
-
 static bool start_fake(const char *bin) {
     char portf[300], logf[300], data[300];
     snprintf(portf, sizeof portf, "%s/port", g_dir);
@@ -358,6 +352,5 @@ int main(int argc, char **argv) {
     } else {
         T_CHECK(!"the fake started");
     }
-    rm_dir(g_dir);
     return T_DONE();
 }

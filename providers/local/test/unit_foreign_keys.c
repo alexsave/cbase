@@ -4,6 +4,7 @@
 // to the COMMIT) but may not leave a dangling child (the open fails and rolls back); a database
 // that already holds a dangling child is refused at the next open, naming the table and the count.
 #include "t.h"
+#include "lib_proc.h"
 #include "lib_platform_store.h"
 
 #include "store/store.h"
@@ -19,19 +20,12 @@
 
 static char g_db[512];
 
-static void wipe(void) {
-    const char *sfx[] = { "", "-wal", "-shm", ".pre-app2", ".pre-app2.tmp", ".pre-app3", ".pre-app3.tmp" };
-    for (size_t i = 0; i < sizeof sfx / sizeof *sfx; i++) {
-        char p[600];
-        snprintf(p, sizeof p, "%s%s", g_db, sfx[i]);
-        unlink(p);
-    }
-}
 
+// A database named for the test, in a fresh directory of its own (tp_tempdir: removed at exit).
 static void use_db(const char *name) {
-    const char *tmp = getenv("TMPDIR");
-    snprintf(g_db, sizeof g_db, "%s/cbase-%s-%d.sqlite", tmp && *tmp ? tmp : "/tmp", name, (int)getpid());
-    wipe();
+    char dir[400];
+    T_EQ_INT(tp_tempdir(dir, sizeof dir), 0);
+    snprintf(g_db, sizeof g_db, "%s/%s.sqlite", dir, name);
 }
 
 // A scalar of the file, on a connection of its own (-1: no such thing).
@@ -121,7 +115,6 @@ static void every_connection_enforces(void) {
     T_EQ_INT(cb_sql_write(s, fk_pragma, &w), CB_OK);
     T_EQ_INT(w, 1);
     cb_store_close(s);
-    wipe();
 }
 
 static void a_dangling_child_is_refused_and_a_parent_cascades(void) {
@@ -142,7 +135,6 @@ static void a_dangling_child_is_refused_and_a_parent_cascades(void) {
     T_EQ_INT(scalar("SELECT count(*) FROM parent"), 0);
     T_EQ_INT(scalar("SELECT count(*) FROM child"), 0);   // ON DELETE CASCADE
     cb_store_close(s);
-    wipe();
 }
 
 // Migration 1 makes the tables and two children of two parents; 2 rebuilds the parent (the children
@@ -171,7 +163,6 @@ static void a_migration_may_rebuild_a_referenced_table(void) {
     T_EQ_INT(scalar("SELECT count(*) FROM parent"), 2);
     T_EQ_INT(scalar("SELECT count(*) FROM child"), 2);
     T_EQ_INT(scalar("SELECT count(*) FROM pragma_foreign_key_check"), 0);
-    wipe();
 }
 
 static void a_migration_that_leaves_a_dangling_child_fails_the_open(void) {
@@ -194,7 +185,6 @@ static void a_migration_that_leaves_a_dangling_child_fails_the_open(void) {
     T_EQ_INT(scalar("SELECT version FROM cb_app_schema"), 1);
     T_EQ_INT(scalar("SELECT pid FROM child WHERE id = 2"), 2);
     T_EQ_INT(scalar("SELECT count(*) FROM sqlite_schema WHERE name = 'later'"), 0);
-    wipe();
 }
 
 static void a_database_that_breaks_its_schema_is_refused(void) {
@@ -223,7 +213,6 @@ static void a_database_that_breaks_its_schema_is_refused(void) {
     raw_exec("DELETE FROM child;");
     T_EQ_INT(open_app(&SCHEMA_APP, &s), CB_OK);
     cb_store_close(s);
-    wipe();
 }
 
 // The database's own violations are named as its own, not as a migration's, when a migration is pending.
@@ -243,7 +232,6 @@ static void what_the_database_held_is_not_blamed_on_a_migration(void) {
     T_CHECK(strstr(logged(seq, "foreign key check: 1 row(s)"), "child rowid 1") != NULL);
     T_CHECK(*logged(seq, "app migrations") == 0);
     T_EQ_INT(scalar("SELECT count(*) FROM sqlite_schema WHERE name = 'm2'"), 0);
-    wipe();
 }
 
 int main(void) {

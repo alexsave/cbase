@@ -1,5 +1,6 @@
 // lib_tls.c - the local TLS stand-in for remote endpoints (lib_tls.h).
 #include "lib_tls.h"
+#include "lib_proc.h"
 
 #include <openssl/err.h>
 #include <openssl/pem.h>
@@ -180,8 +181,9 @@ int tls_srv_start(tls_srv *s, tls_handler fn, void *ud) {
     X509_free(x);
     EVP_PKEY_free(k);
     s->ctx = ctx;
-    const char *tmp = getenv("TMPDIR");
-    snprintf(s->ca_file, sizeof s->ca_file, "%s/cbase_test_ca_%d_%p.pem", tmp && *tmp ? tmp : "/tmp", (int)getpid(), (void *)s);
+    char dir[200];
+    if (tp_tempdir(dir, sizeof dir) != 0) return -1;
+    snprintf(s->ca_file, sizeof s->ca_file, "%s/ca.pem", dir);
     FILE *f = fopen(s->ca_file, "w");
     if (!f) return -1;
     fputs(tls_test_cert_pem, f);
@@ -217,7 +219,6 @@ void tls_srv_stop(tls_srv *s) {
     pthread_join(s->th, NULL);
     close(s->lfd);
     SSL_CTX_free(s->ctx);
-    unlink(s->ca_file);
     cb_buf_free(&s->last);
     pthread_mutex_destroy(&s->lock);
     pthread_mutex_destroy(&s->fn_lock);

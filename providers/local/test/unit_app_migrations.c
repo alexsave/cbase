@@ -3,6 +3,7 @@
 // number; a newer database and a malformed table are refused; the copy "<db>.pre-app<n>" is kept before
 // migrating an existing database; cb_store_app_version answers what is applied.
 #include "t.h"
+#include "lib_proc.h"
 #include "lib_platform_store.h"
 
 #include "store/store.h"
@@ -28,10 +29,11 @@ static void wipe(void) {
     }
 }
 
+// A database named for the test, in a fresh directory of its own (tp_tempdir: removed at exit).
 static void use_db(const char *name) {
-    const char *tmp = getenv("TMPDIR");
-    snprintf(g_db, sizeof g_db, "%s/cbase-%s-%d.sqlite", tmp && *tmp ? tmp : "/tmp", name, (int)getpid());
-    wipe();
+    char dir[400];
+    T_EQ_INT(tp_tempdir(dir, sizeof dir), 0);
+    snprintf(g_db, sizeof g_db, "%s/%s.sqlite", dir, name);
 }
 
 // A scalar of the file `path`, on a connection of its own (-1: no such thing).
@@ -129,7 +131,6 @@ static void a_fresh_database_runs_all_and_a_reopen_none(void) {
     T_EQ_INT(version_of(s), 2);
     cb_store_close(s);
     T_CHECK(!exists(".pre-app2"));             // and nothing was copied
-    wipe();
 }
 
 static void a_new_migration_runs_alone_after_a_copy(void) {
@@ -153,7 +154,6 @@ static void a_new_migration_runs_alone_after_a_copy(void) {
     snprintf(copy, sizeof copy, "%s.pre-app3", g_db);
     T_EQ_INT(scalar_of(copy, "SELECT version FROM cb_app_schema"), 2);
     T_EQ_INT(has_table_in(copy, "m3"), 0);
-    wipe();
 }
 
 static void a_failed_migration_rolls_the_open_back(void) {
@@ -188,7 +188,6 @@ static void a_failed_migration_rolls_the_open_back(void) {
     T_EQ_INT(has_table("m1"), 0);
     T_EQ_INT(has_table("m2"), 0);
     T_EQ_INT(has_table("cb_app_schema"), 0);
-    wipe();
 }
 
 static void a_newer_database_is_refused(void) {
@@ -201,7 +200,6 @@ static void a_newer_database_is_refused(void) {
     T_EQ_INT(open_with(TWO, 2, &s), CB_E_STATE);
     T_CHECK(logged(seq, "app schema 3, this binary knows 2"));
     T_EQ_INT(scalar("SELECT version FROM cb_app_schema"), 3);
-    wipe();
 }
 
 static void a_malformed_table_is_refused_before_the_database_is_touched(void) {
@@ -221,7 +219,6 @@ static void a_malformed_table_is_refused_before_the_database_is_touched(void) {
     T_EQ_INT(open_with(NEITHER, 1, &s), CB_E_INVALID);
     T_CHECK(logged(seq, "neither sql nor fn"));
     T_EQ_INT(has_table("users"), 0);   // none of the refusals made a schema
-    wipe();
 }
 
 static void the_version_and_no_migrations(void) {
