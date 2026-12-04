@@ -378,6 +378,8 @@ A refusal that carries an id is HTTP 200.
 A TOOL'S FUNCTION reads its arguments with the getters (`cb_mcp_arg_str`, `_i64`, `_f64`, `_bool`, `cb_mcp_get`, `cb_mcp_iter_of` and `cb_mcp_next`), each answering `CB_OK`, `CB_E_NOT_FOUND` (absent), `CB_E_NULL` (null), `CB_E_INVALID` (another kind) or, for a string that does not fit, `CB_E_FULL`, and writes its answer with the result calls (`cb_mcp_text`, `cb_mcp_textf`, `cb_mcp_fail`, `cb_mcp_bad_args`, and `cb_mcp_obj` ... `cb_mcp_end` for `structuredContent`).
 An integer is exact: `1` and `-1` read as `int64_t`, and `1.0`, `1e3` and `9223372036854775808` do not.
 
+A tool with `CB_MCP_STRICT` refuses a call whose arguments hold a member its params do not name (-32602, `arguments: has an unknown member "x"`), and its `inputSchema` says `"additionalProperties":false`; a param's `.strict` does the same inside it.
+
 THE SLOW LIMIT.
 A router picks a route's pool before the body is read, so it cannot know which tool a POST calls.
 When any tool is `CB_MCP_SLOW`, the whole route is `CB_ROUTE_SLOW`, so every call, and `initialize`, `ping` and `tools/list`, runs on the slow pool (sized by `slow_workers` and `slow_queue`); otherwise all of it runs on the request pool.
