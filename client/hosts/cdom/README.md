@@ -150,7 +150,8 @@ The repository gate (`tools/repo_gate_test.sh`) allows cdom's name only in this 
 
 `oauth_login/` is a cdom app of its own, not an adapter: the browser client of the OAuth login and consent pages (`login.c`, [docs/OAUTH.md](../../../docs/OAUTH.md) section 4.2), which runs the passkey ceremony on the page's passkey form.
 Its `Makefile` builds it with `cdom.mk`'s `APP_WASM` and `APP_PAGE` rules and `client.mk`'s `CBC_B64_SRC`, on `page.html` (the shim and the module, nothing else).
-`make -C client gen-oauth-client` writes the result to `core/src/oauth/oauth_client.html`, the file the server embeds, and its inputs stamp `core/src/oauth/oauth_client.inputs` (the sha256 of each source, the cdom pin, the toolchain pin and the file itself).
+`make -C client gen-oauth-client` writes the result to `core/src/oauth/oauth_client.html`, the file the server embeds, and its inputs stamp `core/src/oauth/oauth_client.inputs` (the sha256 of each source and of each cbase makefile the build reads, the variables `host.mk` gives the build, the cdom pin, the toolchain pin and the file itself).
+`check-oauth-client` also asks the build for every makefile it reads (its `MAKEFILE_LIST`), and fails on one that is neither cdom's nor in the stamp.
 Its bytes depend on the toolchain's exact release (35018 B on clang 23.1.5 and 23.1.6, 37878 B on 23.1.7), so `oauth_client.sh` here owns what is checked:
 - the stamp, with no toolchain, in every `make check` (`check-oauth-client-inputs`): a source changed without a regeneration, or the file edited, is red anywhere;
 - the bytes, by `make -C client check-oauth-client` (part of `check-host-cdom`), which builds it again and compares on the pinned release, `tools/wasm_toolchain`, the one home of the version, which CI's `tools/ci_llvm.sh` installs exactly.

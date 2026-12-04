@@ -3,7 +3,9 @@
 # toolchain (a clang and a wasm-ld that only print a version): no compiler, nothing fetched.
 #
 #   * the committed stamp matches;
-#   * an input edited without a regeneration, or the file itself edited, is red;
+#   * an input edited without a regeneration (a makefile's flag, host.mk's invocation too), or the file itself
+#     edited, is red;
+#   * a makefile the build reads that is neither cdom's nor an input is red;
 #   * on the pin, built bytes that differ are red and equal bytes are green;
 #   * off the pin: red under CI=true (clang or wasm-ld alone off it too), one skip line elsewhere.
 #
@@ -18,7 +20,8 @@ fail() { echo "FAIL: oauth_client_test: $*"; fails=$((fails + 1)); }
 
 # The scratch tree: every file the rule reads, at its own path.
 for f in client/hosts/cdom/oauth_login/login.c client/hosts/cdom/oauth_login/page.html \
-         client/hosts/cdom/oauth_login/Makefile lib/b64/b64.c lib/b64/b64.h client/hosts/cdom/host.mk \
+         client/hosts/cdom/oauth_login/Makefile client/client.mk lib/b64/b64.c lib/b64/b64.h \
+         client/hosts/cdom/host.mk tools/wasm_cc.mk \
          tools/wasm_toolchain core/src/oauth/oauth_client.html core/src/oauth/oauth_client.inputs; do
     mkdir -p "$T/root/$(dirname "$f")"
     cp "$src/$f" "$T/root/$f"
@@ -79,9 +82,29 @@ grep -q 'login.c' "$T/out" || fail "an edited input: not named: $(cat "$T/out")"
 run 1 "an input edited, on the pin" "${on_pin[@]}" -- bytes "$T/root" "$T/bin/clang" "$html"
 cp "$src/client/hosts/cdom/oauth_login/login.c" "$T/root/client/hosts/cdom/oauth_login/login.c"
 
+# A makefile of the build changed: a flag in client.mk, then the variables host.mk gives the build.
+cp "$T/root/client/client.mk" "$T/client.mk"
+sed -i.bak 's/^CBC_CFLAGS *:=.*/CBC_CFLAGS := -O2/' "$T/root/client/client.mk"
+run 1 "a flag in client.mk changed" -- inputs "$T/root"
+grep -q 'client/client.mk' "$T/out" || fail "a changed client.mk: not named: $(cat "$T/out")"
+cp "$T/client.mk" "$T/root/client/client.mk"
+cp "$T/root/client/hosts/cdom/host.mk" "$T/host.mk"
+sed -i.bak "s/^\(OAUTH_LOGIN_MAKE *=.*\)$/\1 CDOM_OPT=-O2/" "$T/root/client/hosts/cdom/host.mk"
+run 1 "the invocation in host.mk changed" -- inputs "$T/root"
+grep -q 'invocation' "$T/out" || fail "a changed invocation: not named: $(cat "$T/out")"
+cp "$T/host.mk" "$T/root/client/hosts/cdom/host.mk"
+run 0 "the makefiles restored" -- inputs "$T/root"
+
+# The makefiles the build reads, as its MAKEFILE_LIST spells them from oauth_login/.
+mkdir -p "$T/cdom"
+touch "$T/cdom/cdom.mk"
+run 0 "the build's makefiles" -- makefiles "$T/root" "$T/cdom" Makefile "$T/cdom/cdom.mk" ../../../../client/client.mk
+run 1 "a makefile that is not an input" -- makefiles "$T/root" "$T/cdom" Makefile "$T/cdom/cdom.mk" ../../../../client/client.mk ../../../../tools/wasm_cc.mk
+grep -q 'reads tools/wasm_cc.mk, which is neither' "$T/out" || fail "a makefile not an input: not named: $(cat "$T/out")"
+
 printf 'X' | dd of="$html" bs=1 seek=100 conv=notrunc 2> /dev/null
 run 1 "the file edited by hand" -- inputs "$T/root"
 grep -q 'oauth_client.html' "$T/out" || fail "the edited file: not named: $(cat "$T/out")"
 
 if [ "$fails" -gt 0 ]; then echo "oauth_client_test: $fails failed"; exit 1; fi
-echo "ok   oauth_client_test: the stamp, the byte check on the pin, a failure off it under CI and a skip line elsewhere"
+echo "ok   oauth_client_test: the stamp, the makefiles, the byte check on the pin, a failure off it under CI and a skip line elsewhere"

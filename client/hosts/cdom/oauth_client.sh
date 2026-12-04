@@ -17,6 +17,9 @@
 #   bash oauth_client.sh inputs <cbase root>
 #   bash oauth_client.sh bytes  <cbase root> <wasm cc> <built login.html>
 #   bash oauth_client.sh stamp  <cbase root> <wasm cc>      (gen: writes the .inputs file)
+#   bash oauth_client.sh makefiles <cbase root> <cdom dir> <makefile...>
+#           every makefile the oauth_login build reads (its MAKEFILE_LIST, which check-oauth-client asks it
+#           for) is cdom's (under the cdom pin) or in INPUTS; one in neither fails.
 #
 # host.mk's gen-oauth-client and check-oauth-client call it; the top-level Makefile's check calls `inputs`.
 set -euo pipefail
@@ -30,11 +33,13 @@ html="$root/core/src/oauth/oauth_client.html"
 stamp="$root/core/src/oauth/oauth_client.inputs"
 toolchain="$(tr -d ' \n' < "$root/tools/wasm_toolchain")"
 
-# Every file the client's bytes are made from, besides cdom (its pin) and the toolchain (its pin).
+# Every file the client's bytes are made from, besides cdom (its pin) and the toolchain (its pin). Its makefiles
+# are the build's MAKEFILE_LIST less cdom's own (the makefiles mode holds that).
 INPUTS=(
     client/hosts/cdom/oauth_login/login.c
     client/hosts/cdom/oauth_login/page.html
     client/hosts/cdom/oauth_login/Makefile
+    client/client.mk
     lib/b64/b64.c
     lib/b64/b64.h
 )
@@ -49,6 +54,8 @@ stamp_text() {
     local f
     for f in "${INPUTS[@]}"; do echo "$(sha "$root/$f")  $f"; done
     echo "cdom $pin"
+    # how host.mk runs the build: the variables it sets on the build's command line
+    echo "invocation $(sed -n 's/^OAUTH_LOGIN_MAKE *= *//p' "$root/client/hosts/cdom/host.mk")"
     echo "toolchain $toolchain"
     echo "$(sha "$html")  core/src/oauth/oauth_client.html"
 }
@@ -106,8 +113,27 @@ case "$mode" in
         fi
         echo "oauth-client: core/src/oauth/oauth_client.html is what clang $toolchain builds ($(wc -c < "$html" | tr -d ' ') bytes)"
         ;;
+    makefiles)
+        cdom="$(cd "$3" && pwd -P)"
+        top="$(cd "$root" && pwd -P)"
+        shift 3
+        bad=0
+        for mk in "$@"; do
+            abs="$(cd "$root/client/hosts/cdom/oauth_login" && cd "$(dirname "$mk")" && pwd -P)/$(basename "$mk")"
+            case "$abs" in "$cdom"/*) continue;; esac
+            rel="${abs#"$top"/}"
+            found=0
+            for f in "${INPUTS[@]}"; do [ "$f" = "$rel" ] && found=1; done
+            if [ "$found" = 0 ]; then
+                echo "oauth-client: the build reads $rel, which is neither cdom's nor in INPUTS (oauth_client.sh)" >&2
+                bad=1
+            fi
+        done
+        [ "$bad" = 0 ] || exit 1
+        echo "oauth-client: the build reads $# makefiles, each cdom's or an input"
+        ;;
     *)
-        echo "usage: oauth_client.sh inputs|stamp|bytes <cbase root> [<wasm cc> [<built html>]]" >&2
+        echo "usage: oauth_client.sh inputs|stamp|bytes|makefiles <cbase root> [<wasm cc> [<built html>]]" >&2
         exit 2
         ;;
 esac
