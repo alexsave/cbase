@@ -2814,3 +2814,10 @@ Each mutant is one edit, the build and the named program rerun, the file restore
 - test_trip.c: the port a server logs not read back -> `test_trip` "the root server did not start".
 - test_trip.c: the root proxy never told where its server listens -> `test_trip` (1) "the whole trip on the root server passes" and the assertions after it.
 - Makefile: not a mutant, a check: after `touch lib/b64/b64.c` the dry run `make -n build/fake_claude_test/test_stub build/fake_claude_test/test_units` rebuilds `test_stub` (whose sources hold it) and leaves `test_units` alone, and the same for lib/sha256.c.
+## MCP strict top-level arguments
+
+Each was run on core/test/unit_mcp.c, restored by editing back, and the file touched a second later, because make compares whole seconds.
+
+- core/src/mcp/mcp.c: the CB_MCP_STRICT flag ignored (valid_object's strict argument `false`) -> `a_strict_tool_refuses_an_unknown_argument` red (the -32602 code, the message `arguments: has an unknown member "extra"`, and the function not called).
+- core/src/core_json.c: cb_js_mcp_input_schema not emitting `additionalProperties:false` for a strict tool -> `a_strict_tool_refuses_an_unknown_argument` red (the tools/list schema of the strict tool).
+- core/src/mcp/mcp.c: CB_MCP_STRICT left out of MCP_FLAGS_ALL -> `boot_refuses_a_malformed_table` red (a table with the flag refused) and `a_strict_tool_refuses_an_unknown_argument` red (boot refused).
