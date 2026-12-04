@@ -261,6 +261,20 @@ static void assertion_refusals(void) {
     T_EQ_INT(check(&x, &n), CB_WA_E_BACKUP);
     assert_with(&x, UP_UV | CB_WA_FLAG_BE, 1, "webauthn.get");
     T_EQ_INT(check(&x, &n), CB_WA_E_BACKUP);   // eligible now, not at registration
+    // An assertion carries no attested credential data: the AT flag set (with the data it announces, and signed) is
+    // refused by the reader, not read past.
+    {
+        uint8_t cose[128];
+        size_t cn = sa_cose_key(&x.c, cose, sizeof cose);
+        set_challenge(9);
+        x.cdj_len = sa_client_data(x.cdj, sizeof x.cdj, "webauthn.get", g_challenge_b64, ORIGIN, "");
+        sa_auth_data a = { .rp_id = RP_ID, .flags = UP_UV | CB_WA_FLAG_AT, .count = 1, .attested = true, .cred_id = x.c.id,
+                           .cred_id_len = x.c.id_len, .cose = cose, .cose_len = cn };
+        x.ad_len = sa_auth_data_write(x.ad, sizeof x.ad, &a);
+        x.sig_len = sa_sign(&x.c, x.ad, x.ad_len, x.cdj, x.cdj_len, x.sig, sizeof x.sig);
+        T_CHECK(x.sig_len > 0);
+        T_EQ_INT(check(&x, &n), CB_WA_E_AUTH_DATA);
+    }
     // The signature: a byte of the signed data changed, of the signature, of the client data.
     assert_with(&x, UP_UV, 1, "webauthn.get");
     x.ad[36] ^= 0x02;   // the counter, 1 -> 3: still a counter that moves forward
