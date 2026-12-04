@@ -359,7 +359,32 @@ static void auth_data_reader(void) {
     sa_free(&c);
 }
 
+// The software authenticator draws its keys from the seed alone (lib/rng.h), not OpenSSL's RNG: two runs with one seed
+// make the same public key, and the same signature (Ed25519 always, ES256 where OpenSSL has RFC 6979 nonces).
+static void soft_authenticator_is_a_function_of_its_seed(void) {
+    for (int k = 0; k < 2; k++) {
+        int alg = k ? -8 : -7;
+        sa_cred a, b, other;
+        T_CHECK(sa_new(&a, alg, 21, 16));
+        T_CHECK(sa_new(&b, alg, 21, 16));
+        T_CHECK(sa_new(&other, alg, 22, 16));
+        uint8_t ka[128], kb[128], ko[128];
+        size_t na = sa_cose_key(&a, ka, sizeof ka), nb = sa_cose_key(&b, kb, sizeof kb), no = sa_cose_key(&other, ko, sizeof ko);
+        T_CHECK(na > 0 && na == nb);
+        T_CHECK(memcmp(ka, kb, na) == 0);
+        T_CHECK(no != na || memcmp(ka, ko, na) != 0);   // another seed, another key
+        uint8_t ad[37] = { 1 }, s1[80], s2[80];
+        size_t n1 = sa_sign(&a, ad, sizeof ad, "{}", 2, s1, sizeof s1), n2 = sa_sign(&b, ad, sizeof ad, "{}", 2, s2, sizeof s2);
+        T_CHECK(n1 > 0 && n2 > 0);
+        if (alg == -8 || sa_deterministic_ecdsa()) T_CHECK(n1 == n2 && memcmp(s1, s2, n1) == 0);
+        sa_free(&a);
+        sa_free(&b);
+        sa_free(&other);
+    }
+}
+
 int main(void) {
+    T_RUN(soft_authenticator_is_a_function_of_its_seed);
     T_RUN(client_data_passes_and_names_its_challenge);
     T_RUN(client_data_refusals);
     T_RUN(registration_passes);
