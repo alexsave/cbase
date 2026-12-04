@@ -369,6 +369,8 @@ prog_src  = $(lastword $(subst =, ,$(1)))
 # `<dir>/test/<smoke> $(call SMOKE_ARGS_<smoke>,<dir>)`, by default the serve binary.
 CB_SMOKES := smoke_boot $(if $(and $(CB_AWS),$(CB_LOCAL)),smoke_lambda) $(if $(CB_AWS),smoke_s3_post smoke_offsite_s3)
 SMOKES    := $(APP_SMOKES) $(CB_SMOKES)
+# Every smoke links the prefix proxy's library (tools/prefix_proxy/README.md), for a smoke that runs the server behind a path prefix.
+SMOKE_LIB_SRC := $(CB)tools/prefix_proxy/prefix_proxy.c
 SMOKE_ARGS_smoke_boot = $(if $(CB_LOCAL),$(1)/$(APP_SERVE),-) $(if $(CB_AWS),$(1)/$(APP_LAMBDA))
 SMOKE_ARGS_smoke_lambda = $(1)/$(APP_LAMBDA) $(APP_LAMBDA_SCHEDULE) $(APP_LAMBDA_JOB)
 SMOKE_ARGS_smoke_s3_post = $(1)/test/fake_aws
@@ -440,8 +442,8 @@ endif
 $(foreach p,$(APP_PROGS) $(APP_TOOLS),$(call prog,build,build/obj/cbase,build/obj/extra,$(call prog_name,$(p)),$(call prog_src,$(p)),CB_CFLAGS))
 $(foreach u,$(UNITS),$(call prog,build/test,build/obj/cbase,build/obj/extra,$(u),$(call tsrc,$(u)) $(TLIB_SRC),CB_CFLAGS))
 $(foreach u,$(UNITS),$(call prog,build/asan/test,build/obj/asan,build/obj/asan-extra,$(u),$(call tsrc,$(u)) $(TLIB_SRC),ASAN_CB_CFLAGS))
-$(foreach s,$(SMOKES),$(call prog,build/test,build/obj/cbase,build/obj/extra,$(s),$(call tsrc,$(s)) $(TLIB_SRC),CB_CFLAGS))
-$(foreach s,$(SMOKES),$(call prog,build/asan/test,build/obj/asan,build/obj/asan-extra,$(s),$(call tsrc,$(s)) $(TLIB_SRC),ASAN_CB_CFLAGS))
+$(foreach s,$(SMOKES),$(call prog,build/test,build/obj/cbase,build/obj/extra,$(s),$(call tsrc,$(s)) $(TLIB_SRC) $(SMOKE_LIB_SRC),CB_CFLAGS))
+$(foreach s,$(SMOKES),$(call prog,build/asan/test,build/obj/asan,build/obj/asan-extra,$(s),$(call tsrc,$(s)) $(TLIB_SRC) $(SMOKE_LIB_SRC),ASAN_CB_CFLAGS))
 # The session routes' differential proof (core/test/auth_diff.c): run by tools/auth_route_diff.sh
 # against a base binary, never by check (it needs a second build).
 $(call prog,build/test,build/obj/cbase,build/obj/extra,auth_diff,$(CB)core/test/auth_diff.c $(TLIB_SRC),CB_CFLAGS)
@@ -663,7 +665,7 @@ ifneq ($(CB_AWS),)
 $(call prog,build/cov,build/obj/cov,build/obj/cov-extra,$(APP_LAMBDA),$(MAIN_LAMBDA),COV_CB_CFLAGS)
 endif
 $(foreach u,$(UNITS),$(call prog,build/cov/test,build/obj/cov,build/obj/cov-extra,$(u),$(call tsrc,$(u)) $(TLIB_SRC),COV_CB_CFLAGS))
-$(foreach s,$(SMOKES),$(call prog,build/cov/test,build/obj/cov,build/obj/cov-extra,$(s),$(call tsrc,$(s)) $(TLIB_SRC),COV_CB_CFLAGS))
+$(foreach s,$(SMOKES),$(call prog,build/cov/test,build/obj/cov,build/obj/cov-extra,$(s),$(call tsrc,$(s)) $(TLIB_SRC) $(SMOKE_LIB_SRC),COV_CB_CFLAGS))
 build/cov_gate: $(CB)tools/cov_gate.c
 	@mkdir -p $(@D)
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror $< -o $@
