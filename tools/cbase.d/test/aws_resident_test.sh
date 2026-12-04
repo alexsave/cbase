@@ -89,8 +89,11 @@ nonzero "an option error"
 # one) so the child is alive when the signal comes; the second GetObject lets the fake go. The signal is
 # sent only once the fake says the call is inside the gather (GET /_fake/gather, held 1): the server's
 # handler existing (a child of the server) says only that the call was accepted, and a signal sent then
-# could land before the CLI reaches the fake. The gap cases hold the child before its handlers are
-# set, so the fake never sees their call: they wait for the handler, as the gap needs. The client
+# could land before the CLI reaches the fake, where the CLI itself can lose an INT: the KeyboardInterrupt its
+# handler raises while botocore parses endpoints.json never reaches an except, the call runs on, and the gather's
+# 20 s timeout ends it 0. A fresh aws does the same (CPython 3.15.2, awscli 2.37.13; FLK1b,
+# docs/mutation_checks/2026-12-04-aws-resident-int-lost.md), so it is the CLI's, not the resident's. The gap
+# cases hold the child before its handlers are set, so the fake never sees their call: they wait for the handler, as the gap needs. The client
 # ending by the signal proves little (a client that forwards nothing dies of TERM too): the child's end
 # is the check (the server has no child left).
 children() { pgrep -P "$RESIDENT_PID" 2> /dev/null | wc -l | tr -d ' '; }
