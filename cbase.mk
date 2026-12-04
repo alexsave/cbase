@@ -366,11 +366,12 @@ prog_src  = $(lastword $(subst =, ,$(1)))
 # THE SMOKES: the platform's (smoke_boot: both binaries refusing to start; under aws the bootstrap
 # driven through a fake Lambda Runtime API), and the product's (APP_SMOKES). Each runs as
 # `<dir>/test/<smoke> $(call SMOKE_ARGS_<smoke>,<dir>)`, by default the serve binary.
-CB_SMOKES := smoke_boot $(if $(and $(CB_AWS),$(CB_LOCAL)),smoke_lambda) $(if $(CB_AWS),smoke_s3_post)
+CB_SMOKES := smoke_boot $(if $(and $(CB_AWS),$(CB_LOCAL)),smoke_lambda) $(if $(CB_AWS),smoke_s3_post smoke_offsite_s3)
 SMOKES    := $(APP_SMOKES) $(CB_SMOKES)
 SMOKE_ARGS_smoke_boot = $(if $(CB_LOCAL),$(1)/$(APP_SERVE),-) $(if $(CB_AWS),$(1)/$(APP_LAMBDA))
 SMOKE_ARGS_smoke_lambda = $(1)/$(APP_LAMBDA) $(APP_LAMBDA_SCHEDULE) $(APP_LAMBDA_JOB)
 SMOKE_ARGS_smoke_s3_post = $(1)/test/fake_aws
+SMOKE_ARGS_smoke_offsite_s3 = $(1)/test/fake_aws $(1)/$(OFFSITE_S3)
 # THE FAKE S3 (tools/cbase.d/test/fake_aws.c): a stand-in for the object store the aws provider's
 # smoke_s3_post posts an upload to. Its own program in plain flags (libc and lib/sha256.c: a test
 # oracle that shares nothing with the platform's libcrypto), built once for each test tree, and a
@@ -427,6 +428,12 @@ endif
 ifneq ($(CB_AWS),)
 $(call prog,build,build/obj/cbase,build/obj/extra,$(APP_LAMBDA),$(MAIN_LAMBDA),CB_CFLAGS)
 $(call prog,build/asan,build/obj/asan,build/obj/asan-extra,$(APP_LAMBDA),$(MAIN_LAMBDA),ASAN_CB_CFLAGS)
+# THE S3 OFF-SITE HOOK (providers/aws/offsite/offsite_s3.c, RUNBOOK.md): the program a serve on a host with
+# no AWS role names in CBASE_BACKUP_HOOK to put each daily into a bucket. It is built from the same objects
+# as every program here (cbase's own S3 client and signer), is part of `all`, and is what smoke_offsite_s3 runs.
+OFFSITE_S3 := cbase-offsite-s3
+$(call prog,build,build/obj/cbase,build/obj/extra,$(OFFSITE_S3),$(CB)providers/aws/offsite/offsite_s3.c,CB_CFLAGS)
+$(call prog,build/asan,build/obj/asan,build/obj/asan-extra,$(OFFSITE_S3),$(CB)providers/aws/offsite/offsite_s3.c,ASAN_CB_CFLAGS)
 endif
 $(foreach p,$(APP_PROGS) $(APP_TOOLS),$(call prog,build,build/obj/cbase,build/obj/extra,$(call prog_name,$(p)),$(call prog_src,$(p)),CB_CFLAGS))
 $(foreach u,$(UNITS),$(call prog,build/test,build/obj/cbase,build/obj/extra,$(u),$(call tsrc,$(u)) $(TLIB_SRC),CB_CFLAGS))
@@ -463,7 +470,7 @@ client-check:
 CB_CLIENT_CHECK := $(if $(filter 1,$(CBASE_CLIENT_CHECK)),client-check)
 
 .PHONY: coverage all test smoke check check-asan test-asan smoke-asan clean bench test-uring
-all: $(call CB_BINS,build) $(addprefix build/,$(foreach p,$(APP_PROGS),$(call prog_name,$(p)))) $(CB_BENCH)
+all: $(call CB_BINS,build) $(addprefix build/,$(foreach p,$(APP_PROGS),$(call prog_name,$(p)))) $(if $(CB_AWS),build/$(OFFSITE_S3)) $(CB_BENCH)
 bench: $(CB_BENCH)
 
 # THE TEST RUNS, in parallel. Every program is its own process with its own server, port, temporary
@@ -495,7 +502,7 @@ endef
 UNIT_RUNS = $(addprefix $(1)/,$(UNITS)) $(1)/unit_bench
 # $(call SMOKE_RUNS,<build dir>), $(call SMOKE_PROGS,<build dir>)
 SMOKE_RUNS = $(foreach s,$(SMOKES),'$(1)/test/$(s) $(strip $(call smoke_args,$(s),$(1)))')
-SMOKE_PROGS = $(call CB_BINS,$(1)) $(addprefix $(1)/test/,$(SMOKES)) $(if $(CB_AWS),$(1)/test/fake_aws)
+SMOKE_PROGS = $(call CB_BINS,$(1)) $(addprefix $(1)/test/,$(SMOKES)) $(if $(CB_AWS),$(1)/test/fake_aws $(1)/$(OFFSITE_S3))
 
 # Every lib/ test (tools/lib_tests.mk), in the platform's own flags and its sanitized variant.
 # sha256_openssl_test checks lib/sha256.c against the OpenSSL this build links.
