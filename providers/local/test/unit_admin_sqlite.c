@@ -13,6 +13,7 @@
 //   - a write statement needs the typed confirmation, and a backup is a file beside the database;
 //   - logs tails the warnings the console itself wrote.
 #include "t.h"
+#include "lib_platform_store.h"
 #include "cbase/app.h"
 #include "cbase/provider.h"
 
@@ -70,7 +71,7 @@ static void setup(void) {
     g_ctx.prov = &cb_provider_local;
     g_ctx.app = &APP;
     g_ctx.version = "test";
-    T_EQ_INT(cb_store_open_sqlite(g_cfg.db_path, &g_ctx.store), CB_OK);
+    T_EQ_INT(t_open_sqlite(g_cfg.db_path, &g_ctx.store), CB_OK);
     T_EQ_INT(cb_auth_new(&g_ctx, &g_ctx.auth), CB_OK);
     g_ctx.router = cb_router_new();
     T_EQ_INT(cb_admin_routes(&g_ctx), CB_OK);
@@ -303,7 +304,7 @@ static void a_backup_is_a_file_beside_the_database(void) {
     T_CHECK(strncmp(written, want_dir, strlen(want_dir)) == 0);
     // The copy is a database with the accounts in it.
     cb_store *copy = NULL;
-    T_EQ_INT(cb_store_open_sqlite(written, &copy), CB_OK);
+    T_EQ_INT(t_open_sqlite(written, &copy), CB_OK);
     cb_user_row u;
     if (copy) {
         T_EQ_INT(CB_STORE_CALL(copy, user_by_email, EMAILS[2], &u), CB_OK);

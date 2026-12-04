@@ -7,6 +7,7 @@
 // DynamoDB Local itself. The platform's own rows are here (accounts, sessions,
 // identities, the console's collections); a product's are its own tests.
 #include "t.h"
+#include "lib_platform_store.h"
 
 #include "aws_json.h"
 #include "store/store_priv.h"
@@ -72,7 +73,7 @@ static int fake_send(void *ud, const char *target, const uint8_t *b, size_t len,
 #define RUN(script_steps, store_var)                                                                     \
     script sc_ = { .steps = (script_steps), .n = (int)(sizeof(script_steps) / sizeof((script_steps)[0])) }; \
     cb_store *store_var = NULL;                                                                          \
-    T_EQ_INT(cb_store_open_dynamo_with("cbase", fake_send, &sc_, &store_var), CB_OK)
+    T_EQ_INT(t_open_dynamo_with("cbase", fake_send, &sc_, &store_var), CB_OK)
 
 #define USER_ITEM(id, email) \
     "{\"pk\":{\"S\":\"USER#" id "\"},\"sk\":{\"S\":\"PROFILE\"},\"id\":{\"S\":\"" id "\"},\"email\":{\"S\":\"" email "\"}," \
@@ -675,7 +676,7 @@ static void admin_collections_are_the_families(void) {
     static const step none[] = { { "GetItem", NULL, 200, NOITEM } };
     script sc_ = { .steps = none, .n = 0 };
     cb_store *s = NULL;
-    T_EQ_INT(cb_store_open_dynamo_with("cbase", fake_send, &sc_, &s), CB_OK);
+    T_EQ_INT(t_open_dynamo_with("cbase", fake_send, &sc_, &s), CB_OK);
     names_seen w = { 0 };
     T_EQ_INT(CB_STORE_CALL(s, admin_collections, see_name, &w), 6);   // stopped after six
     T_EQ_STR(w.names[0], "USER");
@@ -712,7 +713,7 @@ static void a_products_families_follow_the_platforms(void) {
     };
     script sc_ = { .steps = steps, .n = 2 };
     cb_store *s = NULL;
-    T_EQ_INT(cb_store_open_dynamo_with("cbase", fake_send, &sc_, &s), CB_OK);
+    T_EQ_INT(t_open_dynamo_with("cbase", fake_send, &sc_, &s), CB_OK);
     if (!s) return;
     s->app = &FX;
     char next[64];

@@ -2,6 +2,7 @@
 // 10 opens and upgrades (its rows kept, the copy beside it, the tables made), and the expired rows of each
 // table go at the next write into it past them (store.h cb_oauth_*_row; schema.sql).
 #include "t.h"
+#include "lib_platform_store.h"
 
 #include "store/store.h"
 #include "util/err.h"
@@ -68,7 +69,7 @@ static void client(cb_oauth_client_row *c, const char *id, int64_t created, int6
 static void a_schema_10_database_upgrades(void) {
     use_db("schema11-up");
     cb_store *s = NULL;
-    T_EQ_INT(cb_store_open_sqlite(g_db, &s), CB_OK);
+    T_EQ_INT(t_open_sqlite(g_db, &s), CB_OK);
     cb_user_row u = { .id = "11111111-2222-4333-8444-555555555555", .email = "up@x.example", .created_at = 5 };
     snprintf(u.password_hash, sizeof u.password_hash, "$2b$10$abcdefghijklmnopqrstuuabcdefghijklmnopqrstuvwxyz01234");
     T_EQ_INT(CB_STORE_CALL(s, user_create, &u), CB_OK);
@@ -82,7 +83,7 @@ static void a_schema_10_database_upgrades(void) {
                                "PRAGMA user_version = 10;", NULL, NULL, NULL), SQLITE_OK);
     sqlite3_close(raw);
 
-    T_EQ_INT(cb_store_open_sqlite(g_db, &s), CB_OK);
+    T_EQ_INT(t_open_sqlite(g_db, &s), CB_OK);
     T_EQ_INT(user_version(), CB_SCHEMA_VERSION);
     T_EQ_INT(scalar(s, "SELECT count(*) FROM sqlite_schema WHERE name IN ('oauth_clients', 'oauth_codes', 'oauth_grants')"), 3);
     cb_user_row g;
@@ -101,14 +102,14 @@ static void a_schema_10_database_upgrades(void) {
     T_EQ_INT(sqlite3_open(g_db, &raw), SQLITE_OK);
     T_EQ_INT(sqlite3_exec(raw, "PRAGMA user_version = 14;", NULL, NULL, NULL), SQLITE_OK);
     sqlite3_close(raw);
-    T_CHECK(cb_store_open_sqlite(g_db, &s) != CB_OK);
+    T_CHECK(t_open_sqlite(g_db, &s) != CB_OK);
     wipe();
 }
 
 static void expired_rows_go_at_the_next_write(void) {
     use_db("schema11-sweep");
     cb_store *s = NULL;
-    T_EQ_INT(cb_store_open_sqlite(g_db, &s), CB_OK);
+    T_EQ_INT(t_open_sqlite(g_db, &s), CB_OK);
     const char *hash_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const char *hash_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const char *sess_a = "aaaaaaaa-0000-4000-8000-000000000001", *sess_b = "bbbbbbbb-0000-4000-8000-000000000002";

@@ -4,6 +4,7 @@
 // to the COMMIT) but may not leave a dangling child (the open fails and rolls back); a database
 // that already holds a dangling child is refused at the next open, naming the table and the count.
 #include "t.h"
+#include "lib_platform_store.h"
 
 #include "store/store.h"
 #include "store/store_sql.h"
@@ -79,7 +80,7 @@ static const char *const STMTS[ST_N] = {
     [ST_DEL_PARENT] = "DELETE FROM parent WHERE id = ?1",
 };
 
-static int open_app(const cb_store_app *app, cb_store **s) { return cb_store_open_sql_app(g_db, app, s); }
+static int open_app(const cb_store_app *app, cb_store **s) { return t_open_sql_app(g_db, app, s); }
 
 static const cb_store_app SCHEMA_APP = { .sql_schema = PARENT_CHILD, .sql_stmts = STMTS, .n_sql_stmts = ST_N };
 

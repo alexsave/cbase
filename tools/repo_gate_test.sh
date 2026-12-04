@@ -222,5 +222,16 @@ for f in "$ROOT"/docs/mutation_checks/*.md; do
   [ "$b" = README.md ] || [[ $b =~ ^20[0-9][0-9]-[01][0-9]-[0-3][0-9]-[a-z0-9-]+\.md$ ]] || fail "docs/mutation_checks/$b is not named YYYY-MM-DD-<branch>.md"
 done
 
+# A platform test opens its stores through core/test/lib_platform_store.h, which gives them the platform's switches
+# (one_account off) whatever product links the tests: inside a product's build cb_main_app is the product's, and
+# a direct open would take its switches (store.c cb_store_init). unit_store_switches.c alone opens directly, to
+# prove the product's switch still reaches a store.
+sout="$(cd "$ROOT" && grep -nE 'cb_store_open_(sqlite|sql_app|dynamo|dynamo_with)\(' core/test/*.c core/test/*/*.c providers/*/test/*.c 2>/dev/null \
+  | grep -v '^providers/local/test/unit_store_switches\.c:' | grep -vE '^[^:]+:[0-9]+: *//' || true)"
+if [ -n "$sout" ]; then
+  echo "$sout"
+  fail "a test opens a store directly (above): use core/test/lib_platform_store.h's t_open_*, so the product's switches do not decide a platform test"
+fi
+
 if [ "$fails" -ne 0 ]; then echo "repo_gate_test: $fails failed"; exit 1; fi
 echo "ok   repo_gate_test: $n files, none climbs above the root or names a product's tree; $tn under tools/ include nothing from core/ or providers/; $an name no UI framework"
