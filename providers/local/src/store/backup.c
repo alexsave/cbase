@@ -362,6 +362,7 @@ void cb_backup_get_status(const cb_backup *b, cb_backup_status *out) {
     pthread_mutex_unlock((pthread_mutex_t *)&b->mu);
     out->ok = atomic_load(&b->ok);
     out->failed = atomic_load(&b->failed);
+    out->running = true;
 }
 
 // A failure of `what`, for the status.
@@ -423,6 +424,9 @@ static bool run_hook(cb_backup *b, int64_t now, const char *dkey) {
     pthread_mutex_lock(&b->mu);
     if (rc == CB_OK) b->st.offsite_ok++;
     else b->st.offsite_failed++;
+    b->st.last_hook_ms = now;
+    b->st.last_hook_ok = rc == CB_OK;
+    b->st.last_hook_exit = hr.status;
     pthread_mutex_unlock(&b->mu);
     if (rc == CB_OK) {
         CB_INFO(MOD, "off-site hook exited 0%s%s", tail[0] ? ": " : "", tail);
@@ -816,6 +820,15 @@ int cb_backup_push_pre_upgrade(const cb_blob *blob, const char *key, const char 
 // (a test starts a few).
 static cb_backup *g_serving[8];
 static int g_n_serving;
+// The one serve started last, for the app's read (cbase/backup.h): published once configured, read from any thread.
+static _Atomic(cb_backup *) g_published;
+
+cb_backup *cb_backup_serving(void) { return atomic_load(&g_published); }
+
+void cb_backup_serving_status(cb_backup_status *out) {
+    const cb_backup *b = atomic_load(&g_published);
+    if (b) cb_backup_get_status(b, out);
+}
 
 void cb_backup_serve_start(cb_ctx *ctx) {
     place pl;
@@ -835,6 +848,7 @@ void cb_backup_serve_start(cb_ctx *ctx) {
     if (!b) return;
     if (g_n_serving < (int)(sizeof g_serving / sizeof g_serving[0])) g_serving[g_n_serving++] = b;
     cb_backup_configure(b, &pl.o);
+    atomic_store(&g_published, b);
     char hook[64] = "";
     if (pl.hook[0]) snprintf(hook, sizeof hook, ", off-site hook set (timeout %d s)", pl.o.hook_timeout_s);
     CB_INFO(MOD, "backing up to %s %s every %lld s when the database changed; %d daily copies kept%s%s", pl.dir[0] ? pl.dir : "the bucket",

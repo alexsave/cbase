@@ -4,6 +4,7 @@
 #ifndef CB_BACKUP_H
 #define CB_BACKUP_H
 
+#include "cbase/backup.h"
 #include "ctx.h"
 #include "config.h"
 #include "util/blob.h"
@@ -56,18 +57,14 @@ typedef struct {
 } cb_backup_opts;
 void cb_backup_configure(cb_backup *b, const cb_backup_opts *o);
 
-// WHAT THE LAST BACKUPS DID, for the console and the log (one INFO line per backup says the same). Times are
-// ms since the epoch, 0 for never.
-typedef struct {
-    int64_t last_ok_ms;      // the last backup that finished
-    int64_t last_daily_ms;   // the last daily copy kept
-    int64_t last_fail_ms;    // the last failure of the backup, or of the off-site step
-    char    last_fail_reason[128];
-    long    ok, failed;      // backups that finished, and that failed
-    long    dailies;         // daily copies kept
-    long    offsite_ok, offsite_failed;   // the hook's runs that exited 0, and that did not
-} cb_backup_status;
+// WHAT THE LAST BACKUPS DID, for the console, the app (cbase/backup.h, which holds the struct) and the log (one
+// INFO line per backup says the same). Sets out->running.
 void cb_backup_get_status(const cb_backup *b, cb_backup_status *out);
+// The provider's backup_status (cbase/provider.h): the status of the backup serve started last, running false
+// when serve started none.
+void cb_backup_serving_status(cb_backup_status *out);
+// The backup serve started last, or NULL: what cb_backup_serving_status reads (the tests drive it).
+cb_backup *cb_backup_serving(void);
 
 // THE COPY BEFORE AN UPGRADE, sent once (store.h cb_store_local_pre_upgrade_path): when it exists beside
 // db_path and "<copy>.sent" does not, it is put under "<key>.pre-schema<N>" and the marker written. 1 sent,
