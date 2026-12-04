@@ -2664,22 +2664,22 @@ The CBOR reader's test is lib/cbor/cbor_test.c (its test name "cbor: refusals, o
 - core/src/auth/webauthn.c: no attested credential data answered as a key refusal -> `registration_refusals` reg(&r, &row) == CB_WA_E_NO_CREDENTIAL.
 - core/src/core_json.c: the client data's duplicate member check dropped -> `client_data_refusals` client_check("webauthn.get", cdj) == CB_WA_E_CLIENT_DATA (origin twice).
 - core/src/core_json.c: a crossOrigin that is not a boolean taken -> `client_data_refusals` client_check("webauthn.get", cdj) == CB_WA_E_CLIENT_DATA ("crossOrigin":"no").
-- oauth_authorize.c: the challenge's binding to the authorization request not checked -> `sign_in_refusals` sign_in(&fl, &c, handle, &cross) == 401.
-- oauth_authorize.c: the challenge's kind not checked -> `add_refusals` sign_in(&fl, &c, bob_handle, &kind) == 401 (a register challenge used to sign in).
-- oauth_authorize.c: a register challenge not held to its account -> `add_refusals` add_passkey(&fl, &c, &stolen) == 400.
-- oauth_authorize.c: the userHandle not compared with the credential's account -> `sign_in_refusals` sign_in(&fl, &c, handle, &other) == 401.
-- oauth_authorize.c: the counter not stored after a sign-in (passkey_use skipped) -> `add_then_sign_in_with_the_passkey` (int)row.sign_count == (int)c.count.
-- oauth_authorize.c: step=passkey taken while passkeys are off -> `off_has_no_script_and_no_steps` post("/authorize", f_str(&f)) == 400.
-- oauth_authorize.c: the login page offers a passkey while they are off -> `off_endpoint_pages_are_as_before` b.len == g_a.len && memcmp(b.p, g_a.body, b.len) == 0.
-- oauth_authorize.c: a 429 login page issues a ceremony -> `passkey_attempts_are_limited` body_has("Too many attempts") && !body_has("data-passkey").
-- oauth_authorize.c: the consent page offers a passkey to an account that has one -> `add_then_sign_in_with_the_passkey` body_has("<h1>Allow access?</h1>") && !body_has("data-passkey") && !body_has("<script").
-- oauth_authorize.c: step=passkey's login form token not checked -> `sign_in_refusals` sign_in(&fl, &c, handle, &wrong_csrf) == 403.
-- oauth_http.c: the start refusal on a store without passkeys dropped -> `a_store_without_passkeys_refuses_to_start` cb_oauth_routes(&g_ctx) == CB_E_STATE.
-- oauth_http.c: GET /oauth/passkey.js registered while passkeys are off -> `off_has_no_script_and_no_steps` send_rq(GET /oauth/passkey.js) == 404.
-- oauth_pages.c: the passkey form written without `hidden` -> `on_the_pages_offer_a_passkey` body_has(" hidden>\n").
-- oauth_pages.c: a page with the script sent with the CSP that allows none -> `on_the_pages_offer_a_passkey` has_header("Content-Security-Policy", CSP_PASSKEY).
-- oauth.c: the RP ID keeps the issuer's port -> `relying_party_of_the_issuer` rp == CASES[i].rp_id.
-- oauth.c: the origin taken as the issuer spells it (not canonical) -> `relying_party_of_the_issuer` origin == CASES[i].origin.
+- core/src/oauth/oauth_authorize.c: the challenge's binding to the authorization request not checked -> `sign_in_refusals` sign_in(&fl, &c, handle, &cross) == 401.
+- core/src/oauth/oauth_authorize.c: the challenge's kind not checked -> `add_refusals` sign_in(&fl, &c, bob_handle, &kind) == 401 (a register challenge used to sign in).
+- core/src/oauth/oauth_authorize.c: a register challenge not held to its account -> `add_refusals` add_passkey(&fl, &c, &stolen) == 400.
+- core/src/oauth/oauth_authorize.c: the userHandle not compared with the credential's account -> `sign_in_refusals` sign_in(&fl, &c, handle, &other) == 401.
+- core/src/oauth/oauth_authorize.c: the counter not stored after a sign-in (passkey_use skipped) -> `add_then_sign_in_with_the_passkey` (int)row.sign_count == (int)c.count.
+- core/src/oauth/oauth_authorize.c: step=passkey taken while passkeys are off -> `off_has_no_script_and_no_steps` post("/authorize", f_str(&f)) == 400.
+- core/src/oauth/oauth_authorize.c: the login page offers a passkey while they are off -> `off_endpoint_pages_are_as_before` b.len == g_a.len && memcmp(b.p, g_a.body, b.len) == 0.
+- core/src/oauth/oauth_authorize.c: a 429 login page issues a ceremony -> `passkey_attempts_are_limited` body_has("Too many attempts") && !body_has("data-passkey").
+- core/src/oauth/oauth_authorize.c: the consent page offers a passkey to an account that has one -> `add_then_sign_in_with_the_passkey` body_has("<h1>Allow access?</h1>") && !body_has("data-passkey") && !body_has("<script").
+- core/src/oauth/oauth_authorize.c: step=passkey's login form token not checked -> `sign_in_refusals` sign_in(&fl, &c, handle, &wrong_csrf) == 403.
+- core/src/oauth/oauth_http.c: the start refusal on a store without passkeys dropped -> `a_store_without_passkeys_refuses_to_start` cb_oauth_routes(&g_ctx) == CB_E_STATE.
+- core/src/oauth/oauth_http.c: GET /oauth/passkey.js registered while passkeys are off -> `off_has_no_script_and_no_steps` send_rq(GET /oauth/passkey.js) == 404.
+- core/src/oauth/oauth_pages.c: the passkey form written without `hidden` -> `on_the_pages_offer_a_passkey` body_has(" hidden>\n").
+- core/src/oauth/oauth_pages.c: a page with the script sent with the CSP that allows none -> `on_the_pages_offer_a_passkey` has_header("Content-Security-Policy", CSP_PASSKEY).
+- core/src/oauth/oauth.c: the RP ID keeps the issuer's port -> `relying_party_of_the_issuer` rp == CASES[i].rp_id.
+- core/src/oauth/oauth.c: the origin taken as the issuer spells it (not canonical) -> `relying_party_of_the_issuer` origin == CASES[i].origin.
 - config.c: CBASE_OAUTH_PASSKEYS never read as 1 -> `oauth_passkeys_setting` c.oauth_passkeys.
 - store_sqlite.c: passkey_use without its compare (any counter matches) -> `passkeys_register_once_count_and_move_by_cas` passkey_use(..., 3, 10, ...) == CB_E_CONFLICT.
 - store_sqlite.c: user_delete leaves the account's passkeys -> `passkeys_register_once_count_and_move_by_cas` passkey_get(p.cred_id, ...) == CB_E_NOT_FOUND.
