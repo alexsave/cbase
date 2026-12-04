@@ -14,6 +14,8 @@
 //                                                         consent forms; a form up to 8192 bytes
 //   POST /token                                           authorization_code and refresh_token; up to 4096 bytes
 //   POST /revoke                                          RFC 7009; up to 4096 bytes
+//   GET  /oauth/passkey.js                                the login page's script (passkey.js), registered only
+//                                                         with CBASE_OAUTH_PASSKEYS=1 (docs/OAUTH.md "Passkeys")
 //
 // A request that names no registered client, or a redirect URI that is not byte-equal to a registered one,
 // is answered with an error page and never a redirect. The /authorize pages carry the headers of
@@ -46,7 +48,9 @@
 
 #include "ctx.h"
 
-// The routes above, added to ctx->router (routes.c registers them when cb_app.oauth_server is true).
+// The routes above, added to ctx->router (routes.c registers them when cb_app.oauth_server is true). With
+// CBASE_OAUTH_PASSKEYS=1 and a store that keeps no passkeys (store.h, its passkey entries NULL), CB_E_STATE and a log
+// line naming the setting: the server does not start.
 int cb_oauth_routes(cb_ctx *ctx);
 
 #endif

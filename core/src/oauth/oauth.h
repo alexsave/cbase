@@ -48,9 +48,11 @@ typedef enum {
     CB_OAUTH_EP_TOKEN,
     CB_OAUTH_EP_REGISTER,
     CB_OAUTH_EP_REVOKE,
+    CB_OAUTH_EP_PASSKEY_JS,   // the login page's script, served only with CBASE_OAUTH_PASSKEYS=1
 } cb_oauth_endpoint;
 
-// The absolute URL of an endpoint (the issuer, then "/authorize", "/token", "/register" or "/revoke") into out. false
+// The absolute URL of an endpoint (the issuer, then "/authorize", "/token", "/register", "/revoke" or
+// "/oauth/passkey.js") into out. false
 // when there is no issuer or the URL does not fit. The metadata document and the pages' form actions both read it here.
 bool cb_oauth_endpoint_url(const cb_ctx *ctx, cb_oauth_endpoint ep, char *out, size_t cap);
 
@@ -59,6 +61,13 @@ bool cb_oauth_endpoint_url(const cb_ctx *ctx, cb_oauth_endpoint ep, char *out, s
 // With no issuer path that is the issuer, the well-known segment and the resource path, as it always was. This is what a
 // 401's resource_metadata names. false when there is no issuer or the URL does not fit.
 bool cb_oauth_prm_url(const cb_ctx *ctx, char *out, size_t cap);
+
+// THE PASSKEYS' RELYING PARTY (docs/OAUTH.md, "Passkeys"; auth/webauthn.h). The RP ID is the issuer's host in
+// lowercase, with no port and no path (WebAuthn's RP ID is a domain); the origin is the issuer's scheme, host and port
+// as a browser serializes an origin (lowercase, the scheme's default port dropped), which clientDataJSON's origin must
+// equal byte for byte. Under a path prefix both are the host's: a passkey belongs to the host, as a cookie would.
+// false when there is no issuer, it is not an http(s) URL, or either does not fit.
+bool cb_oauth_passkey_rp(const cb_ctx *ctx, char *rp_id, size_t rp_cap, char *origin, size_t origin_cap);
 
 // RFC 8707 canonical form of an absolute http(s) URL, into out: the scheme and host in lowercase,
 // a port written as given unless it is the scheme's default (80, 443), no trailing slash on the

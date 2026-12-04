@@ -107,12 +107,15 @@ typedef struct cb_config {
     //   CBASE_OAUTH_ALLOW_SIGNUP   0 or 1, default 0: the login page may create an account
     //   CBASE_OAUTH_CODE_TTL_S     default 60, 10..600: an authorization code's life in seconds
     //   CBASE_OAUTH_REGISTER_BURST default 20, 1..10000: client registrations per address an hour
+    //   CBASE_OAUTH_PASSKEYS       0 or 1, default 0: the login page offers passkeys beside the password
+    //                              (docs/OAUTH.md, "Passkeys"); off, the pages and routes are as they were
     char oauth_resource_path[132];
     char oauth_redirect_allow[1028];
     char oauth_scopes[256];
     bool oauth_allow_signup;
     int  oauth_code_ttl_s;
     int  oauth_register_burst;
+    bool oauth_passkeys;
     // Tunables, each CBASE_<NAME> with these defaults:
     int  req_workers;     // CBASE_REQ_WORKERS 1, or the app's (cbase/app.h req_workers): serve's request pool (config.c THE THREADS)
     int  job_workers;     // CBASE_JOB_WORKERS 1: serve's job pool (an app's jobs, cbase/app.h cb_job)

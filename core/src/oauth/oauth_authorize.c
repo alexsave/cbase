@@ -24,6 +24,7 @@
 #include "auth/auth.h"
 #include "auth/auth_http.h"
 #include "auth/names.h"
+#include "auth/webauthn.h"
 #include "b64/b64.h"
 #include "cbase/app.h"
 #include "cbase/auth_wire.h"
@@ -33,6 +34,7 @@
 #include "util/uuid.h"
 
 #include <openssl/crypto.h>
+#include <openssl/sha.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -267,7 +269,65 @@ static void fill_view(const azq *a, const char *csrf, cb_page_view *v) {
     v->client_name = a->client.name;
 }
 
-// The login page with `status`; `error` is its visible line (NULL: none); retry_s > 0 adds Retry-After.
+// ---- passkeys (CBASE_OAUTH_PASSKEYS=1; docs/OAUTH.md "Passkeys", auth/webauthn.h) --------------------------
+
+#define PASSKEY_CHALLENGE_MS (5LL * 60 * 1000)   // a challenge's life (decision 6)
+#define PASSKEY_ALGS         "-7 -8"              // ES256 and EdDSA, the ones auth/webauthn.c accepts
+
+static bool passkeys_on(const cb_ctx *ctx) { return ctx->cfg->oauth_passkeys; }
+
+// What a page needs to offer a passkey ceremony: the script's URL, the RP ID, and a challenge issued for it.
+typedef struct {
+    char script[700];
+    char rp_id[256];
+    char challenge[64];        // base64url of the 32 bytes
+    char user_handle[32];      // base64url of the account's 16 id bytes (a registration)
+} passkey_offer;
+
+// Draws a challenge for `kind` (and the account, to register), stores its hash bound to the request, and fills *o.
+// false when it could not be (the store failed, the issuer does not fit): the page is then shown without the
+// passkey form, and the password works as before.
+static bool passkey_offer_make(const cb_ctx *ctx, const azq *a, cb_passkey_kind kind, const char *user_id, passkey_offer *o) {
+    memset(o, 0, sizeof *o);
+    char origin[300];
+    if (!cb_oauth_endpoint_url(ctx, CB_OAUTH_EP_PASSKEY_JS, o->script, sizeof o->script) ||
+        !cb_oauth_passkey_rp(ctx, o->rp_id, sizeof o->rp_id, origin, sizeof origin))
+        return false;
+    uint8_t raw[CB_WA_CHALLENGE_LEN], id[CB_UUID_BYTES];
+    cb_passkey_challenge_row r;
+    memset(&r, 0, sizeof r);
+    if (kind == CB_PASSKEY_REGISTER) {
+        if (!cb_uuid_pack(user_id, id) || b64url_encode(id, sizeof id, o->user_handle, sizeof o->user_handle) < 0) return false;
+        cb_strlcpy(r.user_id, user_id, sizeof r.user_id);
+    }
+    cb_random_bytes(raw, sizeof raw);   // the platform's CSPRNG (util/uuid.h)
+    SHA256(raw, sizeof raw, r.challenge_hash);
+    bool encoded = b64url_encode(raw, sizeof raw, o->challenge, sizeof o->challenge) > 0;
+    OPENSSL_cleanse(raw, sizeof raw);
+    r.kind = kind;
+    bind_of(a, r.bind);
+    r.created_at = cb_auth_now();
+    r.expires_at = r.created_at + PASSKEY_CHALLENGE_MS;
+    int rc = encoded ? CB_STORE_CALL(ctx->store, passkey_challenge_put, &r) : CB_E_NOMEM;
+    if (rc != CB_OK) {
+        CB_WARN("oauth", "oauth passkey: client %s: no challenge could be issued, the page goes without: %s", a->client.client_id,
+                cb_strerror(rc));
+        memset(o, 0, sizeof *o);
+        return false;
+    }
+    return true;
+}
+
+static void view_offer(cb_page_view *v, const passkey_offer *o) {
+    v->passkey_script = o->script;
+    v->passkey_challenge = o->challenge;
+    v->passkey_rp_id = o->rp_id;
+    v->passkey_algs = PASSKEY_ALGS;
+    v->passkey_user_handle = o->user_handle;
+}
+
+// The login page with `status`; `error` is its visible line (NULL: none); retry_s > 0 adds Retry-After. With passkeys
+// on it offers one, but on a 429: an address past its bucket is shown no new ceremony (and costs no write).
 static void render_login(const cb_ctx *ctx, const azq *a, cb_http_res *res, int status, const char *error, int retry_s) {
     uint8_t bind[32];
     char csrf[CB_OAUTH_FORM_TOKEN_MAX];
@@ -281,10 +341,14 @@ static void render_login(const cb_ctx *ctx, const azq *a, cb_http_res *res, int 
     fill_view(a, csrf, &v);
     v.error = error;
     v.offer_signup = ctx->cfg->oauth_allow_signup && ctx->app && ctx->app->account_domain && ctx->app->account_domain[0];
+    passkey_offer o;
+    bool offer = passkeys_on(ctx) && status != 429 && passkey_offer_make(ctx, a, CB_PASSKEY_AUTHENTICATE, NULL, &o);
+    if (offer) view_offer(&v, &o);
     cb_buf b;
     cb_buf_init(&b);
     cb_page_login(&b, &v);
-    cb_page_send(res, status, &b);
+    if (offer) cb_page_send_passkey(res, status, &b);
+    else cb_page_send(res, status, &b);
     cb_buf_free(&b);
     if (retry_s > 0) {
         char s[16];
@@ -293,7 +357,9 @@ static void render_login(const cb_ctx *ctx, const azq *a, cb_http_res *res, int 
     }
 }
 
-static void render_consent(const cb_ctx *ctx, const azq *a, cb_http_res *res, const cb_user_row *u) {
+// The consent page for the account that just signed in; `error` its visible line (a passkey that could not be added),
+// NULL for none. With passkeys on and an account that has none, it offers to add one.
+static void render_consent(const cb_ctx *ctx, const azq *a, cb_http_res *res, const cb_user_row *u, int status, const char *error) {
     uint8_t bind[32];
     char csrf[CB_OAUTH_FORM_TOKEN_MAX], host[256];
     bind_of(a, bind);
@@ -313,10 +379,24 @@ static void render_consent(const cb_ctx *ctx, const azq *a, cb_http_res *res, co
     v.localhost = rd.loopback;
     v.username = u->username;
     v.user_id = u->id;
+    v.error = error;
+    passkey_offer o;
+    bool offer = false;
+    if (passkeys_on(ctx)) {
+        int64_t n = 0;
+        int rc = CB_STORE_CALL(ctx->store, passkey_count, u->id, &n);
+        if (rc != CB_OK) CB_WARN("oauth", "oauth passkey: client %s: the account's passkeys could not be counted: %s", a->client.client_id, cb_strerror(rc));
+        offer = rc == CB_OK && n == 0 && passkey_offer_make(ctx, a, CB_PASSKEY_REGISTER, u->id, &o);
+    }
+    if (offer) {
+        view_offer(&v, &o);
+        v.offer_passkey_add = true;
+    }
     cb_buf b;
     cb_buf_init(&b);
     cb_page_consent(&b, &v);
-    cb_page_send(res, 200, &b);
+    if (offer) cb_page_send_passkey(res, status, &b);
+    else cb_page_send(res, status, &b);
     cb_buf_free(&b);
 }
 
@@ -436,7 +516,7 @@ static void step_login(cb_ctx *ctx, azq *a, cb_http_res *res, const char *ip, bo
         if (rc != CB_OK) { send_server_page(res, rc); return; }
         CB_INFO("oauth", "oauth login: client %s: password accepted", a->client.client_id);
     }
-    render_consent(ctx, a, res, &row);
+    render_consent(ctx, a, res, &row, 200, NULL);
 }
 
 // The person's answer: deny is a redirect with access_denied; allow makes the code and redirects with it.
@@ -488,6 +568,202 @@ static void step_consent(cb_ctx *ctx, azq *a, cb_http_res *res) {
     OPENSSL_cleanse(code, sizeof code);
 }
 
+// ---- the passkey steps ----------------------------------------------------------------------------
+
+static const char ERR_PASSKEY[] = "That passkey did not work. Try again, or sign in with your password";
+static const char ERR_PASSKEY_ADD[] = "The passkey could not be added. Try again, or continue without one";
+
+// The passkey fields of a POST, base64url as passkey.js writes them, decoded. Read from the body beside the OAuth
+// parameters (form.h): the one form reader, each key at most once.
+enum { PF_ID, PF_CLIENT_DATA, PF_AUTH_DATA, PF_SIGNATURE, PF_USER_HANDLE, PF_ATTESTATION, PF__COUNT };
+static const char *const PF_NAMES[PF__COUNT] = { "passkey_id", "passkey_client_data", "passkey_auth_data", "passkey_signature",
+                                                  "passkey_user_handle", "passkey_attestation" };
+// Each field's largest decoded size (a form value is at most CB_FORM_VAL_MAX characters, 1536 bytes of base64url).
+static const size_t PF_CAP[PF__COUNT] = { CB_PASSKEY_ID_MAX, CB_WA_CLIENT_DATA_MAX, CB_WA_AUTH_DATA_MAX, CB_WA_SIG_MAX, 64,
+                                          CB_WA_ATT_OBJ_MAX };
+typedef struct {
+    uint8_t *v[PF__COUNT];
+    size_t   n[PF__COUNT];
+    uint32_t seen;
+    bool     bad;   // a value that is not canonical base64url of at most its cap
+} pk_fields;
+
+// base64url without padding, the canonical text of its bytes: what passkey.js writes, and nothing else.
+static int b64url_strict(const char *s, size_t n, uint8_t *out, size_t cap) {
+    for (size_t i = 0; i < n; i++)
+        if (!((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '-' || s[i] == '_'))
+            return -1;
+    int k = b64_decode(s, n, out, cap);
+    if (k < 0 || b64url_len((size_t)k) != n) return -1;
+    // The last character's unused bits must be zero, or two texts would be the one value.
+    char again[CB_FORM_VAL_MAX + 4];
+    if (b64url_encode(out, (size_t)k, again, sizeof again) < 0 || memcmp(again, s, n) != 0) return -1;
+    return k;
+}
+
+static int take_pk_field(const char *key, const char *val, size_t vlen, void *ud) {
+    pk_fields *f = ud;
+    for (int i = 0; i < PF__COUNT; i++) {
+        if (strcmp(key, PF_NAMES[i]) != 0) continue;
+        if (f->seen & (1u << i)) return CB_E_INVALID;   // given twice
+        f->seen |= 1u << i;
+        int k = b64url_strict(val, vlen, f->v[i], PF_CAP[i]);
+        if (k < 0) f->bad = true;
+        else f->n[i] = (size_t)k;
+        return CB_OK;
+    }
+    return CB_OK;
+}
+
+static pk_fields *pk_fields_read(const cb_http_req *req) {
+    pk_fields *f = calloc(1, sizeof *f);
+    if (!f) return NULL;
+    for (int i = 0; i < PF__COUNT; i++)
+        if (!(f->v[i] = calloc(1, PF_CAP[i] + 3))) f->bad = true;   // +3: b64_decode's last group
+    if (cb_form_each((const char *)req->body, req->body_len, take_pk_field, f) != CB_OK) f->bad = true;
+    return f;
+}
+
+static void pk_fields_free(pk_fields *f) {
+    if (!f) return;
+    for (int i = 0; i < PF__COUNT; i++) free(f->v[i]);
+    free(f);
+}
+
+// The relying party of this issuer, or false (logged) when there is none.
+static bool rp_of(const cb_ctx *ctx, char *rp_id, size_t rp_cap, char *origin, size_t origin_cap) {
+    if (cb_oauth_passkey_rp(ctx, rp_id, rp_cap, origin, origin_cap)) return true;
+    CB_ERROR("oauth", "oauth passkey: no relying party: CBASE_PUBLIC_URL is not an http(s) URL that fits");
+    return false;
+}
+
+// The client data's checks and the challenge's: the one issued for this kind, this request and (to register) this
+// account, taken from the store so it is spent whatever happens next (L3 7.1 step 8, 7.2 step 12). CB_WA_OK, a
+// refusal, or (in *rc) the store's failure.
+static cb_wa_err challenge_check(cb_ctx *ctx, const azq *a, const cb_wa_rp *rp, const pk_fields *f, cb_passkey_kind kind,
+                                 const char *user_id, int *rc) {
+    *rc = CB_OK;
+    uint8_t ch[CB_WA_CHALLENGE_LEN], hash[32];
+    cb_wa_err e = cb_wa_client_data_check(rp, kind == CB_PASSKEY_REGISTER ? "webauthn.create" : "webauthn.get", f->v[PF_CLIENT_DATA],
+                                          f->n[PF_CLIENT_DATA], ch);
+    if (e != CB_WA_OK) return e;
+    SHA256(ch, sizeof ch, hash);
+    cb_passkey_challenge_row c;
+    *rc = CB_STORE_CALL(ctx->store, passkey_challenge_take, hash, cb_auth_now(), &c);
+    if (*rc == CB_E_NOT_FOUND) {   // never issued, used already, or past its five minutes
+        *rc = CB_OK;
+        return CB_WA_E_CHALLENGE;
+    }
+    if (*rc != CB_OK) return CB_WA_E_CHALLENGE;
+    uint8_t bind[32];
+    bind_of(a, bind);
+    if (c.kind != (int)kind || CRYPTO_memcmp(c.bind, bind, sizeof bind) != 0 ||
+        (kind == CB_PASSKEY_REGISTER && strcmp(c.user_id, user_id) != 0))
+        return CB_WA_E_CHALLENGE;   // issued for another ceremony, another request or another account
+    return CB_WA_OK;
+}
+
+// step=passkey: a passkey signs its account in, and the answer is the consent page, as a password's is.
+static void step_passkey(cb_ctx *ctx, azq *a, const cb_http_req *req, cb_http_res *res) {
+    uint8_t bind[32];
+    bind_of(a, bind);
+    if (!cb_oauth_form_verify(ctx, CB_OAUTH_FORM_LOGIN, a->p.csrf, bind, "", now_s())) {
+        CB_INFO("oauth", "oauth passkey: client %s: form token refused", a->client.client_id);
+        expired_page(res);
+        return;
+    }
+    char rp_id[256], origin[300];
+    if (!rp_of(ctx, rp_id, sizeof rp_id, origin, sizeof origin)) { send_server_page(res, CB_E_STATE); return; }
+    cb_wa_rp rp = { rp_id, origin };
+    pk_fields *f = pk_fields_read(req);
+    cb_passkey_row cred;
+    cb_user_row u;
+    memset(&cred, 0, sizeof cred);
+    int rc = CB_OK;
+    cb_wa_err e = !f ? CB_WA_E_CLIENT_DATA : f->bad ? CB_WA_E_CLIENT_DATA : CB_WA_OK;
+    if (e == CB_WA_OK) e = challenge_check(ctx, a, &rp, f, CB_PASSKEY_AUTHENTICATE, NULL, &rc);
+    // 7.2 steps 6 and 7: the credential record by its id, and the account the userHandle names is its account.
+    if (e == CB_WA_OK && rc == CB_OK) {
+        rc = CB_STORE_CALL(ctx->store, passkey_get, f->v[PF_ID], f->n[PF_ID], &cred);
+        if (rc == CB_E_NOT_FOUND) { rc = CB_OK; e = CB_WA_E_UNKNOWN_CREDENTIAL; }
+    }
+    if (e == CB_WA_OK && rc == CB_OK) {
+        uint8_t id[CB_UUID_BYTES];
+        if (!cb_uuid_pack(cred.user_id, id) || f->n[PF_USER_HANDLE] != sizeof id || CRYPTO_memcmp(id, f->v[PF_USER_HANDLE], sizeof id) != 0)
+            e = CB_WA_E_USER_HANDLE;
+    }
+    // 7.2 steps 16 to 25.
+    int64_t count = 0;
+    bool bs = false;
+    if (e == CB_WA_OK && rc == CB_OK)
+        e = cb_wa_assert(&rp, &cred, f->v[PF_AUTH_DATA], f->n[PF_AUTH_DATA], f->v[PF_CLIENT_DATA], f->n[PF_CLIENT_DATA],
+                         f->v[PF_SIGNATURE], f->n[PF_SIGNATURE], &count, &bs);
+    // Step 27: the record moves on, only from the counter this check read (a sign-in that raced it is refused).
+    if (e == CB_WA_OK && rc == CB_OK) {
+        rc = CB_STORE_CALL(ctx->store, passkey_use, cred.cred_id, cred.cred_id_len, cred.sign_count, count, bs, cb_auth_now());
+        if (rc == CB_E_CONFLICT || rc == CB_E_NOT_FOUND) { rc = CB_OK; e = CB_WA_E_SIGN_COUNT; }
+    }
+    if (e == CB_WA_OK && rc == CB_OK) {
+        rc = cb_auth_user_row(ctx->auth, cred.user_id, &u);
+        if (rc == CB_E_NOT_FOUND) { rc = CB_OK; e = CB_WA_E_UNKNOWN_CREDENTIAL; }   // the account is gone
+    }
+    pk_fields_free(f);
+    if (rc != CB_OK) { send_server_page(res, rc); return; }
+    if (e != CB_WA_OK) {
+        if (e == CB_WA_E_SIGN_COUNT)
+            CB_WARN("oauth", "oauth passkey: client %s: refused: sign count (the counter did not move forward: a cloned passkey?)",
+                    a->client.client_id);
+        else CB_INFO("oauth", "oauth passkey: client %s: refused: %s", a->client.client_id, cb_wa_err_name(e));
+        render_login(ctx, a, res, 401, ERR_PASSKEY, 0);
+        return;
+    }
+    CB_INFO("oauth", "oauth passkey: client %s: passkey accepted", a->client.client_id);
+    render_consent(ctx, a, res, &u, 200, NULL);
+}
+
+// step=passkey_add: the account the consent page is for registers a passkey; the answer is the consent page again.
+static void step_passkey_add(cb_ctx *ctx, azq *a, const cb_http_req *req, cb_http_res *res) {
+    const cb_oauth_params *p = &a->p;
+    uint8_t bind[32];
+    bind_of(a, bind);
+    if (!p->user[0] || !cb_oauth_form_verify(ctx, CB_OAUTH_FORM_CONSENT, p->csrf, bind, p->user, now_s())) {
+        CB_INFO("oauth", "oauth passkey add: client %s: form token refused", a->client.client_id);
+        expired_page(res);
+        return;
+    }
+    cb_user_row u;
+    int rc = cb_auth_user_row(ctx->auth, p->user, &u);
+    if (rc == CB_E_NOT_FOUND) { expired_page(res); return; }
+    if (rc != CB_OK) { send_server_page(res, rc); return; }
+    char rp_id[256], origin[300];
+    if (!rp_of(ctx, rp_id, sizeof rp_id, origin, sizeof origin)) { send_server_page(res, CB_E_STATE); return; }
+    cb_wa_rp rp = { rp_id, origin };
+    pk_fields *f = pk_fields_read(req);
+    cb_passkey_row *row = calloc(1, sizeof *row);
+    cb_wa_err e = !f || !row || f->bad ? CB_WA_E_CLIENT_DATA : CB_WA_OK;
+    if (e == CB_WA_OK) e = challenge_check(ctx, a, &rp, f, CB_PASSKEY_REGISTER, u.id, &rc);
+    // 7.1 steps 12 to 25.
+    if (e == CB_WA_OK && rc == CB_OK) e = cb_wa_register(&rp, f->v[PF_ATTESTATION], f->n[PF_ATTESTATION], row);
+    // Steps 26 and 27: stored for the account, refused when the credential id is registered already.
+    bool taken = false;
+    if (e == CB_WA_OK && rc == CB_OK) {
+        cb_strlcpy(row->user_id, u.id, sizeof row->user_id);
+        row->created_at = cb_auth_now();
+        rc = CB_STORE_CALL(ctx->store, passkey_put, row);
+        if (rc == CB_E_CONFLICT) { rc = CB_OK; taken = true; }
+    }
+    pk_fields_free(f);
+    free(row);
+    if (rc != CB_OK) { send_server_page(res, rc); return; }
+    if (e != CB_WA_OK || taken) {
+        CB_INFO("oauth", "oauth passkey add: client %s: refused: %s", a->client.client_id, taken ? "credential id registered" : cb_wa_err_name(e));
+        render_consent(ctx, a, res, &u, 400, ERR_PASSKEY_ADD);
+        return;
+    }
+    CB_INFO("oauth", "oauth passkey add: client %s: passkey added", a->client.client_id);
+    render_consent(ctx, a, res, &u, 200, NULL);
+}
+
 void cb_oauth_h_authorize_post(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
     if (!is_form(req)) {
         send_error_page(res, 415, BAD_LINK_HEAD, "The form could not be read.");
@@ -513,7 +789,9 @@ void cb_oauth_h_authorize_post(cb_ctx *ctx, const cb_http_req *req, cb_http_res 
     if (strcmp(step, "login") == 0) step_login(ctx, a, res, ip, false);
     else if (strcmp(step, "signup") == 0 && ctx->cfg->oauth_allow_signup) step_login(ctx, a, res, ip, true);
     else if (strcmp(step, "consent") == 0) step_consent(ctx, a, res);
-    else send_error_page(res, 400, BAD_LINK_HEAD, BAD_LINK_TEXT);   // no step, an unknown one, or sign-up where it is off
+    else if (strcmp(step, "passkey") == 0 && passkeys_on(ctx)) step_passkey(ctx, a, req, res);
+    else if (strcmp(step, "passkey_add") == 0 && passkeys_on(ctx)) step_passkey_add(ctx, a, req, res);
+    else send_error_page(res, 400, BAD_LINK_HEAD, BAD_LINK_TEXT);   // no step, an unknown one, or sign-up or a passkey where it is off
 out:
     cb_oauth_params_clear(&a->p);
     free(a);
