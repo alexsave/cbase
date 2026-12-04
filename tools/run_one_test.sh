@@ -43,6 +43,29 @@ case "$(cat "$outer/passes.log")" in
 esac
 case_ fails nonzero 'mkdir "$TMPDIR/z" && exit 3'
 
+# A run that reads stdin ends at once: its stdin is /dev/null. A job of its own (set -m) that read the terminal would
+# stop on SIGTTIN for good; here run_one's stdin is a pipe held open for 60 s, which would block the read the same way.
+stdin_case() {
+    local base="$outer/stdin" log="$outer/stdin.log" fifo="$outer/stdin.fifo" rc=0
+    mkdir "$base"
+    mkfifo "$fifo"
+    sleep 60 > "$fifo" &   # the writer that holds run_one's stdin open
+    local writer=$! t0=$SECONDS
+    TMPDIR=$base bash "$run_one" "$log" 'read x; echo "read ended: [$x]"' < "$fifo" || rc=$?
+    local took=$((SECONDS - t0)) left
+    left=$(find "$base" -mindepth 1 | wc -l | tr -d ' ')
+    kill "$writer" 2> /dev/null
+    wait "$writer" 2> /dev/null
+    if [ $took -gt 10 ] || ! grep -q 'read ended: \[\]' "$log"; then
+        echo "FAIL stdin: the run's read took $took s (want at once, from /dev/null): $(cat "$log")"; fails=$((fails + 1))
+    elif [ "$left" != 0 ]; then
+        echo "FAIL stdin: $left entries left under the base"; fails=$((fails + 1))
+    else
+        echo "ok   stdin: the read ended at once (exit $rc), nothing left"
+    fi
+}
+stdin_case
+
 # A signal to run_one.sh itself mid-run (make check stopped with kill, or its terminal closed): the run directory goes,
 # and run_one dies of that same signal. The command is still running when the signal comes.
 signal_case() {
