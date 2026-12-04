@@ -115,7 +115,7 @@ static void teardown(void) {
 
 typedef struct {
     int    status;
-    char   body[24576];
+    char   body[65536];   // a page that carries the browser client is about 40 KB
     size_t len;
     char   headers[4096];
 } answer;
@@ -452,13 +452,54 @@ static bool body_has(const char *s) { return strstr(g_a.body, s) != NULL; }
 // form-action too, so they name the request's redirect URI there (oauth_pages.h cb_page_csp_for).
 #define CSP_TO "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' " REDIRECT "; frame-ancestors 'none'; base-uri 'none'"
 
+// The page's inline scripts as a policy names them: for each <script> element, in page order, ` 'sha256-<base64 of the
+// SHA-256 of its text>'`. Worked out here from the page itself, with OpenSSL, so the server's list is held to what the
+// browser will hash and not to the server's own reading of its client. The number of scripts is returned.
+static int script_sources(const char *html, char *out, size_t cap) {
+    int n = 0;
+    out[0] = 0;
+    for (const char *p = html; (p = strstr(p, "<script>")) != NULL;) {
+        p += strlen("<script>");
+        const char *end = strstr(p, "</script>");
+        T_CHECK(end != NULL);
+        if (!end) break;
+        uint8_t d[SHA256_DIGEST_LENGTH];
+        SHA256((const uint8_t *)p, (size_t)(end - p), d);
+        char b[64];
+        T_CHECK(b64_encode(d, sizeof d, b, sizeof b) > 0);
+        size_t used = strlen(out);
+        snprintf(out + used, cap - used, " 'sha256-%s'", b);
+        n++;
+        p = end;
+    }
+    return n;
+}
+
+// The policy of a page that carries the browser client, exactly: its two scripts by hash (never 'unsafe-inline'), the
+// module's compile and its data: URL, and the request's redirect URI in form-action (the string docs/OAUTH.md section 4.2 shows).
+static void csp_client(const char *redirect, char *out, size_t cap) {
+    char src[256];
+    T_EQ_INT(script_sources(g_a.body, src, sizeof src), 2);
+    snprintf(out, cap,
+             "default-src 'none'; style-src 'unsafe-inline'; script-src%s 'wasm-unsafe-eval'; connect-src data:; "
+             "form-action 'self' %s; frame-ancestors 'none'; base-uri 'none'",
+             src, redirect);
+}
+
 // Every header a page of this endpoint carries, exactly, and no cache of it anywhere. A page with the sign-in's
-// forms (a step or a decision to post) and no passkey carries CSP_TO, every other answer CSP.
+// forms (a step or a decision to post) and no passkey carries CSP_TO, every other answer CSP; a page that offers a
+// passkey carries the browser client and the policy that lets it run (csp_client).
 static void check_page_headers(void) {
     T_CHECK(has_header("Cache-Control", "no-store"));
     T_CHECK(has_header("Pragma", "no-cache"));
     const bool forms = strstr(g_a.body, "name=\"step\"") || strstr(g_a.body, "name=\"decision\"");
-    T_CHECK(has_header("Content-Security-Policy", forms ? CSP_TO : CSP));
+    if (strstr(g_a.body, "data-passkey")) {
+        char want[1024];
+        csp_client(REDIRECT, want, sizeof want);
+        T_CHECK(has_header("Content-Security-Policy", want));
+    } else {
+        T_CHECK(has_header("Content-Security-Policy", forms ? CSP_TO : CSP));
+    }
     T_CHECK(has_header("X-Frame-Options", "DENY"));
     T_CHECK(has_header("Referrer-Policy", "no-referrer"));
     T_CHECK(has_header("X-Content-Type-Options", "nosniff"));
@@ -466,10 +507,22 @@ static void check_page_headers(void) {
 static void check_page(void) {
     check_page_headers();
     T_CHECK(has_header("Content-Type", "text/html; charset=utf-8"));
-    T_CHECK(!body_has("<script"));
-    // Nothing external: no image, frame, link, import or url() (an address appears only as a form's value).
-    T_CHECK(!body_has("<img") && !body_has("<iframe") && !body_has("<link") && !body_has("src=") && !body_has("href="));
-    T_CHECK(!body_has("url(") && !body_has("@import") && !body_has("<object") && !body_has("<embed"));
+    // A script only on a page that offers a passkey: the two inline scripts of the browser client, and nothing else.
+    char src[256];
+    T_EQ_INT(script_sources(g_a.body, src, sizeof src), body_has("data-passkey") ? 2 : 0);
+    T_EQ_INT(body_has("<script"), body_has("data-passkey"));
+    // Nothing external: no image, frame, link, import or url() (an address appears only as a form's value). The
+    // client's scripts are text the policy hashes, so what they hold is not the page's markup.
+    static char markup[sizeof g_a.body];
+    cb_strlcpy(markup, g_a.body, sizeof markup);
+    for (char *s = strstr(markup, "<script>"); s; s = strstr(s, "<script>")) {
+        char *e = strstr(s, "</script>");
+        if (!e) break;
+        memmove(s, e + strlen("</script>"), strlen(e + strlen("</script>")) + 1);
+    }
+    T_CHECK(!strstr(markup, "<img") && !strstr(markup, "<iframe") && !strstr(markup, "<link") && !strstr(markup, "src=") &&
+            !strstr(markup, "href="));
+    T_CHECK(!strstr(markup, "url(") && !strstr(markup, "@import") && !strstr(markup, "<object") && !strstr(markup, "<embed"));
 }
 
 
@@ -758,19 +811,33 @@ static void off_has_no_steps(void) {
     g_passkeys = true;
 }
 
-// ON: the login page offers a passkey beside the password, with the policy every login page has (the request's
-// redirect URI in form-action, exactly, and no script: the browser's side is the browser client, U10b); no page
-// carries a script and nothing serves one.
+// ON: the login page offers a passkey beside the password and carries the browser client, with the policy that lets
+// exactly that client run: the header as one whole string (the two scripts by hash, 'wasm-unsafe-eval', connect-src
+// data:, and the request's redirect URI in form-action), and no route serves a script.
 static void on_the_pages_offer_a_passkey(void) {
     setup();
     flow fl;
     fresh(&fl, "none", REDIRECT);
     login_page(&fl);
-    T_CHECK(has_header("Content-Security-Policy", CSP_TO));
+    {
+        char src[256], want[1024], got[1024];
+        T_EQ_INT(script_sources(g_a.body, src, sizeof src), 2);
+        T_CHECK(strlen(src) > 2 * strlen(" 'sha256-'") + 2 * 43);   // two digests, each 44 characters of base64
+        snprintf(want, sizeof want,
+                 "default-src 'none'; style-src 'unsafe-inline'; script-src%s 'wasm-unsafe-eval'; connect-src data:; "
+                 "form-action 'self' " REDIRECT "; frame-ancestors 'none'; base-uri 'none'", src);
+        T_EQ_STR(header_value("Content-Security-Policy", got, sizeof got), want);
+        // 'unsafe-inline' is style-src's alone, and no script may be eval'd as text.
+        const char *inl = strstr(got, "'unsafe-inline'");
+        T_CHECK(inl && inl == strstr(got, "style-src 'unsafe-inline'") + strlen("style-src ") && !strstr(inl + 1, "'unsafe-inline'"));
+        T_CHECK(!strstr(got, "'unsafe-eval'") && !strstr(got, "script-src *") && !strstr(got, "script-src 'self'"));
+        // The scripts follow the markup of the page: the form it reads is parsed before they run.
+        T_CHECK(strstr(g_a.body, "<script>") > strstr(g_a.body, "Sign in with a passkey"));
+        T_CHECK(strstr(g_a.body, "</script>\n</body></html>\n") != NULL);
+    }
     T_CHECK(body_has("<form method=\"post\" action=\"" ISSUER "/authorize\" data-passkey=\"get\""));
     T_CHECK(body_has(" hidden>\n"));   // shown by the browser's client only
     T_CHECK(body_has("<input type=\"hidden\" name=\"step\" value=\"passkey\">"));
-    T_CHECK(!body_has("<script"));
     T_CHECK(body_has("autocomplete=\"current-password\" required"));   // the password form, as it was
     char v[128];
     T_EQ_INT((int)strlen(attr_of("challenge", v, sizeof v)), 43);
@@ -836,8 +903,9 @@ static void whole_trip(const char *public_url, const char *resource) {
         take_page(&fl);
         T_EQ_INT(do_login(&fl, "alice", PASSWORD), 200);
         take_page(&fl);
-        // The consent page offers the passkey for this account.
-        T_CHECK(has_header("Content-Security-Policy", CSP_TO));
+        // The consent page offers the passkey for this account, and carries the client that runs the ceremony.
+        check_page_headers();
+        T_CHECK(body_has("<script>"));
         T_CHECK(body_has("data-passkey=\"create\""));
         char v[128], handle[32];
         uint8_t id[CB_UUID_BYTES];
