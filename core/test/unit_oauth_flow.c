@@ -1390,6 +1390,35 @@ static void form_action_names_the_redirect_uri(void) {
     }
 }
 
+// cb_page_csp_source refuses parts the parse never gives (a port past 65535 or of 0, a host with a separator, another
+// scheme) without writing a byte, so cb_page_csp_for's one refusal path leaves 'self' alone and never the origin.
+static void csp_source_refuses_whole(void) {
+    static const struct { const char *scheme, *host; int port; bool ok; const char *src; } CASES[] = {
+        { "http", "127.0.0.1", 57002, true, "http://127.0.0.1:57002/cb" },
+        { "https", "app.example", -1, true, "https://app.example/cb" },
+        { "http", "127.0.0.1", 65535, true, "http://127.0.0.1:65535/cb" },
+        { "http", "127.0.0.1", 70000, false, "" },
+        { "http", "127.0.0.1", 0, false, "" },
+        { "http", "127.0.0.1", -2, false, "" },
+        { "http", "a.example;b", 80, false, "" },
+        { "http", "", 80, false, "" },
+        { "ftp", "app.example", 21, false, "" },
+    };
+    for (size_t i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
+        cb_redirect r;
+        memset(&r, 0, sizeof r);
+        snprintf(r.scheme, sizeof r.scheme, "%s", CASES[i].scheme);
+        snprintf(r.host, sizeof r.host, "%s", CASES[i].host);
+        r.port = CASES[i].port;
+        snprintf(r.path, sizeof r.path, "/cb");
+        cb_buf b;
+        cb_buf_init(&b);
+        T_EQ_INT(cb_page_csp_source(&b, &r), CASES[i].ok);
+        T_EQ_STR(cb_buf_cstr(&b), CASES[i].src);
+        cb_buf_free(&b);
+    }
+}
+
 static void pages_escape_and_carry_headers(void) {
     setup();
     flow fl;
@@ -1511,6 +1540,7 @@ int main(void) {
     T_RUN(revoke_rules);
     T_RUN(pages_escape_and_carry_headers);
     T_RUN(form_action_names_the_redirect_uri);
+    T_RUN(csp_source_refuses_whole);
     T_RUN(consent_page_notes);
     T_RUN(logs_hold_no_secrets);
     T_RUN(every_token_answer_is_no_store);
