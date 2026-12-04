@@ -60,6 +60,8 @@ const tz_zone tz_zones[] = {
     { "Test/Many", "CCC-0:17", &h_many },
 };
 const int tz_zone_count = 11;
+/* tz_find's index (tz.h): the positions above in strcmp's order of the names, as the generators write it. */
+const uint16_t tz_zone_order[] = { 1, 0, 3, 4, 2, 10, 7, 9, 6, 5, 8 };
 
 static FILE *open_data(const char *rel)
 {

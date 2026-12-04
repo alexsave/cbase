@@ -22,6 +22,7 @@ const tz_zone tz_zones[] = {
     { "Africa/Cairo", "EET-2EEST,M4.5.5/0,M10.5.4/24", 0 },
 };
 const int tz_zone_count = 4;
+const uint16_t tz_zone_order[] = { 3, 0, 2, 1 };   /* tz_find's index (lib/tz/tz.h): the names in strcmp's order */
 
 #define S(x) ((ics_str){ (x), sizeof(x) - 1 })
 
