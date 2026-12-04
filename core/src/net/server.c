@@ -112,6 +112,9 @@ struct cb_server {
     bool inline_confirm;        // the last run looked over its budget by the wall clock: time the next by CPU too
     int64_t refused;        // connections the cap turned away since the last log line
     int64_t refused_log_ms; // when that line was last written
+    int reserve_fd;         // a spare fd (/dev/null) given up to accept and turn away one connection when the process is out of fds
+    int64_t shed;           // accept failures (connections turned away for want of an fd among them) since the last log line
+    int64_t shed_log_ms;    // when that line was last written
     bool draining;
     int64_t drain_deadline;
     uint64_t sweep_timer;
@@ -962,6 +965,31 @@ static void conn_io(cb_loop *l, int fd, int ev, void *ud) {
     }
 }
 
+// Accept failed with `err`: counted, and said out loud at most once a minute with how many since the
+// last line, as the connection cap's refusals are.
+static void accept_failed(cb_server *s, int err) {
+    s->shed++;
+    int64_t now = cb_now_ms();
+    if (now - s->shed_log_ms < 60000) return;
+    if (err == EMFILE || err == ENFILE)
+        CB_WARN("net", "out of fds (%s): %lld connections shed since the last report", strerror(err), (long long)s->shed);
+    else
+        CB_WARN("net", "accept: %s (%lld since the last report)", strerror(err), (long long)s->shed);
+    s->shed = 0;
+    s->shed_log_ms = now;
+}
+
+// Out of fds with a connection pending: gives up the reserve fd, accepts that connection and closes
+// it, takes the reserve back. True when a connection was taken (and so more may be queued). A reserve that cannot be
+// reopened stays closed, and the next call tries again.
+static bool shed_one(cb_server *s, int lfd) {
+    if (s->reserve_fd >= 0) { close(s->reserve_fd); s->reserve_fd = -1; }
+    int fd = accept(lfd, NULL, NULL);
+    if (fd >= 0) close(fd);
+    s->reserve_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    return fd >= 0;
+}
+
 static void on_accept(cb_loop *l, int lfd, int ev, void *ud) {
     cb_server *s = ud;
     for (;;) {
@@ -969,9 +997,16 @@ static void on_accept(cb_loop *l, int lfd, int ev, void *ud) {
         socklen_t sl = sizeof sa;
         int fd = accept(lfd, (struct sockaddr *)&sa, &sl);
         if (fd < 0) {
-            if (errno == EINTR) continue;
-            if (errno != EAGAIN && errno != EWOULDBLOCK) CB_WARN("net", "accept: %s", strerror(errno));
-            return;
+            int e = errno;
+            if (e == EINTR) continue;
+            if (e == EAGAIN || e == EWOULDBLOCK) return;
+            if (e != EMFILE && e != ENFILE) { accept_failed(s, e); return; }
+            // Out of fds. Linux leaves the pending connection queued, so the listener stays readable
+            // until it is taken: shed it (its peer sees the close, not a hang) and go on until the
+            // backlog is empty. macOS drops that connection itself, and shed_one finds none.
+            accept_failed(s, e);
+            if (!shed_one(s, lfd)) return;
+            continue;
         }
         if (s->n >= s->o.max_conns && !s->draining) {
             // The cap, said out loud: at most one line a minute, with how many were turned away since the last.
@@ -1119,6 +1154,7 @@ cb_server *cb_server_new(cb_ctx *ctx, const cb_server_opts *opts) {
     s->ctx = ctx;
     if (opts) s->o = *opts; else cb_server_opts_default(&s->o);
     s->lfd = -1;
+    s->reserve_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
     return s;
 }
 
@@ -1227,6 +1263,7 @@ void cb_server_free(cb_server *s) {
     if (s->sweep_timer) cb_loop_cancel(s->ctx->loop, s->sweep_timer);
     reap(s->ctx->loop, s);
     if (s->lfd >= 0) close(s->lfd);
+    if (s->reserve_fd >= 0) close(s->reserve_fd);
     free(s->dirty);
     while (s->job_chunks) { job_chunk *k = s->job_chunks; s->job_chunks = k->next; free(k); }
     while (s->n_spare) free(s->spare[--s->n_spare]);

@@ -147,8 +147,8 @@ typedef struct cb_config {
     // cb_boot refuses any other value under a provider without a test clock
     // (Lambda), so a stray variable cannot make production hurry.
     int  clock_speedup;
-    // Serve's connection limits (net/server.h): CBASE_MAX_CONNS 4096 open
-    // connections (a new one past it is refused, and logged), CBASE_LISTEN_BACKLOG 512.
+    // Serve's connection limits (net/server.h): CBASE_MAX_CONNS 16384 open
+    // connections (a new one past it is refused, and logged; serve clamps it to the fd limit less 64), CBASE_LISTEN_BACKLOG 512.
     int  max_conns;
     int  listen_backlog;
     // Inline dispatch (net/server.h): a CB_ROUTE_INLINE request runs on the loop
