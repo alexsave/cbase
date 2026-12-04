@@ -152,6 +152,20 @@ static void seeds_webauthn(void) {
     put1("webauthn", "attestation-packed-ed", 2, att, n);
     adn = wa_auth_data(ad, 0x1d, false, false);           // UP, UV, BE, BS: an assertion's
     put1("webauthn", "auth-data-assertion", 0, ad, adn);
+    // Mode 4's inputs: a DER-shaped ES256 signature taken whole, an EdDSA-sized one, and an edit script (flip one byte of
+    // the genuine signature) for each algorithm. The genuine signatures are made by the target itself.
+    static const uint8_t DER[] = { 4, 0, 0x30, 0x44, 0x02, 0x20, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+                                   24, 25, 26, 27, 28, 29, 30, 31, 32, 0x02, 0x20, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+                                   18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32 };
+    put("webauthn", "signature-der", DER, sizeof DER);
+    uint8_t ed[2 + 64];
+    ed[0] = 4;
+    ed[1] = 1;
+    for (int i = 0; i < 64; i++) ed[2 + i] = (uint8_t)(i * 3);
+    put("webauthn", "signature-eddsa", ed, sizeof ed);
+    static const uint8_t EDIT_ES[] = { 4, 2, 10, 1 }, EDIT_ED[] = { 4, 3, 5, 0x80 };
+    put("webauthn", "signature-edit-es256", EDIT_ES, sizeof EDIT_ES);
+    put("webauthn", "signature-edit-eddsa", EDIT_ED, sizeof EDIT_ED);
     puts_("webauthn", "client-data-get-x",
           "\x03{\"type\":\"webauthn.get\",\"challenge\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"origin\":\"https://api.example\","
           "\"crossOrigin\":false,\"other_keys_can_be_added_here\":\"do not compare clientDataJSON against a template\"}");
