@@ -7,7 +7,7 @@
  * and tools/tz_gen.py (lib/tz/tzhist.c) write the results as the `parsed` field of their zone tables. */
 #include <stdio.h>
 #include <string.h>
-#include "tz/tz.h"
+#include "../lib/tz/tz.h"
 
 /* lib/tz/tz.c links against a zone table; this tool has no zones. */
 const tz_zone tz_zones[] = { { 0, 0, 0, 0 } };
