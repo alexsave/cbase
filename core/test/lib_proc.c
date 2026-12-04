@@ -136,7 +136,19 @@ static int rm_one(const char *path, const struct stat *st, int flag, struct FTW 
 }
 
 void tp_rm_tree(const char *path) {
-    // Depth first and without following links: a link to outside the directory is removed, never what it names.
+    // Only a real directory is walked: a root that is a link (or a file) is removed as it is. FTW_PHYS keeps nftw off
+    // the links inside the tree, but on macOS it still descends a root that is a link to a directory, and would empty
+    // what the link names.
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        if (errno != ENOENT) fprintf(stderr, "could not stat %s: %s\n", path, strerror(errno));
+        return;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        if (remove(path) != 0 && errno != ENOENT) fprintf(stderr, "could not remove %s: %s\n", path, strerror(errno));
+        return;
+    }
+    // Depth first and without following links: a link inside the directory is removed, never what it names.
     if (nftw(path, rm_one, 16, FTW_DEPTH | FTW_PHYS) != 0 && errno != ENOENT)
         fprintf(stderr, "could not walk %s: %s\n", path, strerror(errno));
 }

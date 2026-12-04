@@ -147,6 +147,20 @@ static void a_forked_childs_exit_leaves_its_parents_directories(void) {
     T_CHECK(!gone(p));
 }
 
+// tp_rm_tree handed a link as its root removes the link, never what it names (nftw with FTW_PHYS still descends a
+// symlinked root on macOS).
+static void a_root_that_is_a_link_is_removed_as_a_link(void) {
+    char outside[PATH_MAX], d[PATH_MAX], link[PATH_MAX + 8];
+    outside_dir(outside, sizeof outside);
+    T_EQ_INT(tp_tempdir(d, sizeof d), 0);
+    snprintf(link, sizeof link, "%s/root-link", d);
+    T_EQ_INT(symlink(outside, link), 0);
+    tp_rm_tree(link);
+    T_CHECK(gone(link));
+    T_CHECK(kept(outside));
+    T_CHECK(!gone(outside));
+}
+
 static void removing_a_missing_tree_is_quiet(void) {
     char d[PATH_MAX];
     T_EQ_INT(tp_tempdir(d, sizeof d), 0);
@@ -173,6 +187,7 @@ int main(int argc, char **argv) {
     T_RUN(a_passing_run_leaves_no_directory);
     T_RUN(a_crash_leaves_its_directories);
     T_RUN(a_forked_childs_exit_leaves_its_parents_directories);
+    T_RUN(a_root_that_is_a_link_is_removed_as_a_link);
     T_RUN(removing_a_missing_tree_is_quiet);
     return T_DONE();
 }
