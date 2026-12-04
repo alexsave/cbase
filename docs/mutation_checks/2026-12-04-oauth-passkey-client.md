@@ -10,6 +10,8 @@ The policy and the pages (`core/src/oauth/oauth_pages.{h,c}`, `oauth_authorize.c
 - `oauth_pages.c` `script-src ` with `'unsafe-inline'` added -> unit red at the same assertion.
 - `oauth_pages.c` `client_script_sources` hashing the `<script>` tag with the text (`a += sizeof OPEN - 1;` removed) -> unit red at the same assertion; e2e red: the page never showed the form (Chrome refused both scripts).
 - `oauth_pages.c` `client_script_sources` naming only the first script (a `break` after the first) -> unit red at the same assertion; e2e red: the same.
+- `oauth_pages.c` `cb_page_csp_client_for` calling `csp_for` with `false` (the policy without the client) -> unit red: `on_the_pages_offer_a_passkey` `cb_buf_cstr(&b) == CASES[i].ok ? want : CB_PAGE_CSP`.
+- `oauth_pages.c` `cb_page_csp_client_for` returning the negation of `csp_for` -> unit red: `on_the_pages_offer_a_passkey` `cb_page_csp_client_for(&b, CASES[i].uri) == CASES[i].ok` (all four cases).
 - `oauth_authorize.c` the login page sent with `cb_page_send_to` for a page that offers a passkey -> unit red at the same assertion; e2e red: the same.
 - `oauth_authorize.c` the consent page sent with `cb_page_send_client_to` when nothing is offered -> unit red: `off_endpoint_pages_are_as_before` `has_header("Content-Security-Policy", forms ? CSP_TO : CSP)`.
 - `oauth_pages.c` `tail_client` leaving the client out of the page -> unit red: `whole_trip_under_a_path_prefix` `has_header("Content-Security-Policy", want)` (a policy that names two scripts the page lacks, held by `check_page_headers`); e2e red: the page never showed the form.
