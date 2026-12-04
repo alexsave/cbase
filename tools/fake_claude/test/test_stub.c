@@ -106,9 +106,12 @@ static const char *expected_scope(void) {
 /* ---- discovery and registration ---- */
 
 static void answer_prm(int fd) {
-    char b[600];
-    snprintf(b, sizeof b, "{\"resource\":\"%s/%s\",\"authorization_servers\":[%s%s%s],\"scopes_supported\":[\"mcp\"%s]}", G.issuer,
-             m("bad_resource") ? "other" : "mcp", m("no_as") ? "" : "\"", m("no_as") ? "" : G.issuer, m("no_as") ? "" : "\"",
+    char b[600], res[200];
+    if (m("no_resource_member")) res[0] = 0;
+    else if (m("resource_not_url")) snprintf(res, sizeof res, "\"resource\":\"nonsense\",");
+    else snprintf(res, sizeof res, "\"resource\":\"%s/%s\",", G.issuer, m("bad_resource") ? "other" : "mcp");
+    snprintf(b, sizeof b, "{%s\"authorization_servers\":[%s%s%s],\"scopes_supported\":[\"mcp\"%s]}", res,
+             m("no_as") ? "" : "\"", m("no_as") ? "" : G.issuer, m("no_as") ? "" : "\"",
              m("prm_has_more") || m("prm_scopes_only") ? ",\"other\"" : "");
     respond(fd, 200, m("prm_text_plain") ? "text/plain" : "application/json", NULL, b);
 }
@@ -116,13 +119,15 @@ static void answer_prm(int fd) {
 static void answer_as(int fd) {
     char b[1800];
     const char *token_ep = m("ep_outside") ? G.origin : G.issuer;
+    const char *authz_path = m("ep_dotdot") ? "/x/../authorize" : m("ep_dotdot_pct") ? "/%2e%2E/stub/authorize" : m("ep_dot_pct") ? "/%2E/authorize"
+                             : m("ep_dotted_name") ? "/a.b" : "/authorize";
     snprintf(b, sizeof b,
-             "{\"issuer\":\"%s\",\"authorization_endpoint\":\"%s/authorize\",\"token_endpoint\":\"%s%s/token\",\"registration_endpoint\":\"%s/register\","
+             "{\"issuer\":\"%s\",\"authorization_endpoint\":\"%s%s\",\"token_endpoint\":\"%s%s/token\",\"registration_endpoint\":\"%s/register\","
              "%s\"code_challenge_methods_supported\":[%s],\"scopes_supported\":[\"mcp\"%s],"
              "\"authorization_response_iss_parameter_supported\":%s,\"token_endpoint_auth_methods_supported\":[\"none\"]}",
-             m("as_issuer") ? G.origin : G.issuer, G.issuer, token_ep, m("ep_outside") ? "" : "", G.issuer,
+             m("as_issuer") ? G.origin : G.issuer, G.issuer, authz_path, token_ep, m("ep_outside") ? "" : "", G.issuer,
              m("no_revocation_endpoint") ? "" : "\"revocation_endpoint\":\"", m("no_s256") ? "\"plain\"" : "\"S256\"",
-             m("scope_without_offline") ? "" : ",\"offline_access\"", m("iss_unadvertised") ? "false" : "true");
+             m("scope_without_offline") ? "" : ",\"offline_access\"", m("iss_unadvertised") || m("deny_bad_iss_unadv") ? "false" : "true");
     /* the revocation endpoint's URL, when there is one, is spliced in after its key */
     if (!m("no_revocation_endpoint")) {
         char fix[1900];
@@ -146,7 +151,7 @@ static void answer_register(int fd, const char *head, const char *body) {
     snprintf(b, sizeof b, "{%s\"client_name\":\"Claude\",\"redirect_uris\":[%s],\"token_endpoint_auth_method\":\"%s\"}",
              m("register_no_id") ? "" : m("register_empty_id") ? "\"client_id\":\"\"," : "\"client_id\":\"c_stub\",", m("register_no_redirect_echo") ? "" : "\"" REDIRECT "\"",
              m("register_auth_basic") ? "client_secret_basic" : "none");
-    json(fd, 201, b);
+    json(fd, m("register_200") ? 200 : 201, b);
 }
 
 /* ---- the authorization pages ---- */
@@ -204,6 +209,10 @@ static void answer_authorize_get(int fd, const char *query) {
     else if (m("action_sibling")) snprintf(action, sizeof action, "%s/stubby/authorize", G.origin);
     else if (m("action_other_host")) snprintf(action, sizeof action, "//evil.example/authorize");
     else if (m("action_relative")) snprintf(action, sizeof action, "authorize");
+    else if (m("action_dotdot")) snprintf(action, sizeof action, "%s/../authorize", G.issuer);
+    else if (m("action_dotdot_pct")) snprintf(action, sizeof action, "%s/%%2e%%2E/stub/authorize", G.issuer);
+    else if (m("action_dot_pct")) snprintf(action, sizeof action, "%s/%%2E/authorize", G.issuer);
+    else if (m("action_relative_nested")) snprintf(action, sizeof action, "%s/auth/login", G.issuer);
     else snprintf(action, sizeof action, "%s/authorize", G.issuer);
     send_page(fd, 200, action, false, NULL, "Set-Cookie: sid=abc123; Path=/; HttpOnly\r\n");
 }
@@ -235,15 +244,19 @@ static void answer_authorize_post(int fd, const char *head, const char *body) {
             send_page(fd, m("login_200") ? 200 : 401, "authorize", false, "Wrong username or password", NULL);
             return;
         }
-        send_page(fd, 200, m("action_root_consent") ? "/authorize" : "authorize", true, NULL, NULL);
+        /* In action_relative_nested the login post went to /stub/auth/login, so "consent" is /stub/auth/consent. */
+        send_page(fd, 200, m("action_root_consent") ? "/authorize" : m("action_relative_nested") ? "consent" : "authorize", true, NULL, NULL);
         return;
     }
     if (strcmp(step, "consent") == 0 && decision[0]) {
         bool deny = strcmp(decision, "deny") == 0 && !m("deny_gives_code");
         const char *loc_base = m("consent_wrong_redirect") ? "https://claude.ai/api/mcp/auth_callback2" : REDIRECT;
         char enc[200], iss_part[300] = "", loc[900];
-        percent_encode(m("bad_iss") ? "http://evil.example" : G.issuer, enc, sizeof enc);
-        if (!m("no_iss") && !m("iss_unadvertised")) snprintf(iss_part, sizeof iss_part, "&iss=%s", enc);
+        bool bad = m("bad_iss") || (deny && (m("deny_bad_iss") || m("deny_bad_iss_unadv")));
+        bool send_iss = !m("no_iss") && !m("iss_unadvertised") && !(deny && m("deny_no_iss"));
+        if (deny && m("deny_bad_iss_unadv")) send_iss = true;
+        percent_encode(bad ? "http://evil.example" : G.issuer, enc, sizeof enc);
+        if (send_iss) snprintf(iss_part, sizeof iss_part, "&iss=%s", enc);
         const char *state = m("state_mismatch") || (deny && m("deny_other_state")) ? "other-state-other-state" : st;
         if (deny) snprintf(loc, sizeof loc, "%s?error=access_denied&state=%s%s", loc_base, state, iss_part);
         else if (m("allow_gives_error")) snprintf(loc, sizeof loc, "%s?error=server_error&state=%s%s", loc_base, state, iss_part);
@@ -260,18 +273,13 @@ static void answer_authorize_post(int fd, const char *head, const char *body) {
 /* ---- tokens and revocation ---- */
 
 static void token_json(int fd, const char *at, const char *rt) {
-    char b[700];
-    snprintf(b, sizeof b, "{\"access_token\":\"%s\",\"token_type\":\"%s\",%s%s\"scope\":\"mcp\"%s}", at, m("token_type_mac") ? "mac" : "Bearer",
-             m("no_expires") ? "" : m("expires_zero") ? "\"expires_in\":0," : "\"expires_in\":3600,", m("no_refresh_token") ? "" : "\"refresh_token\":\"", "");
-    if (!m("no_refresh_token")) {
-        char fix[800];
-        const char *k = strstr(b, "\"refresh_token\":\"");
-        size_t pre = (size_t)(k - b) + strlen("\"refresh_token\":\"");
-        snprintf(fix, sizeof fix, "%.*s%s\",%s", (int)pre, b, rt, b + pre);
-        respond(fd, 200, "application/json", "Cache-Control: no-store\r\n", fix);
-        return;
-    }
-    respond(fd, 200, "application/json", "Cache-Control: no-store\r\n", b);
+    char b[700], rtm[80] = "";
+    if (!m("no_refresh_token")) snprintf(rtm, sizeof rtm, "\"refresh_token\":\"%s\",", rt);
+    snprintf(b, sizeof b, "{\"access_token\":\"%s\",\"token_type\":\"%s\",%s%s\"scope\":\"%s\"}", at, m("token_type_mac") ? "mac" : "Bearer",
+             m("no_expires") ? "" : m("expires_zero") ? "\"expires_in\":0," : "\"expires_in\":3600,", rtm, m("token_empty_scope") ? "" : "mcp");
+    const char *cc = m("token_no_cache_control") ? NULL : m("token_cache_private") ? "Cache-Control: private, max-age=0\r\n"
+                     : m("token_cache_list") ? "Cache-Control: no-cache, No-Store\r\n" : "Cache-Control: no-store\r\n";
+    respond(fd, 200, "application/json", cc, b);
 }
 
 static void answer_token(int fd, const char *body) {
@@ -301,7 +309,14 @@ static void answer_token(int fd, const char *body) {
         bool ok = form_get(body, "client_id", v, sizeof v) && strcmp(v, "c_stub") == 0 && form_get(body, "refresh_token", tokstr, sizeof tokstr);
         tk *t = ok ? tk_find(tokstr, true) : NULL;
         bool reuse_ok = m("no_rotation");
-        if (!t || !t->alive || (t->spent && !reuse_ok)) { json(fd, 400, "{\"error\":\"invalid_grant\"}"); return; }
+        bool revoked = t && !t->alive, reused = t && t->alive && t->spent && !reuse_ok;
+        if (!t || revoked || reused) {
+            if ((reused && m("reuse_401_invalid_grant")) || (revoked && m("revoked_401_invalid_grant"))) json(fd, 401, "{\"error\":\"invalid_grant\"}");
+            else if ((reused && m("reuse_invalid_client")) || (revoked && m("revoked_invalid_client"))) json(fd, 401, "{\"error\":\"invalid_client\"}");
+            else if ((reused && m("reuse_invalid_request")) || (revoked && m("revoked_invalid_request"))) json(fd, 400, "{\"error\":\"invalid_request\"}");
+            else json(fd, 400, "{\"error\":\"invalid_grant\"}");
+            return;
+        }
         t->spent = true;
         new_pair(at, rt);
         token_json(fd, at, m("refresh_same") ? tokstr : rt);
@@ -343,19 +358,20 @@ static void answer_mcp(int fd, const char *head, const char *body) {
         char rmv[200], sc[40] = "";
         snprintf(rmv, sizeof rmv, rm, G.origin);
         if (!m("no_challenge_scope") && !m("prm_scopes_only")) snprintf(sc, sizeof sc, ", scope=\"mcp\"");
-        if (m("no_rm")) snprintf(chall, sizeof chall, "WWW-Authenticate: Bearer realm=\"stub\"\r\n");
+        if (m("challenge_quoted_scope")) snprintf(chall, sizeof chall, "WWW-Authenticate: Bearer realm=\"x, scope=\", %s, scope=\"mcp\"\r\n", rmv);
+        else if (m("no_rm")) snprintf(chall, sizeof chall, "WWW-Authenticate: Bearer realm=\"stub\"\r\n");
         else if (m("rm_not_first")) snprintf(chall, sizeof chall, "WWW-Authenticate: Bearer error_resource_metadata=\"%s/x\", %s%s\r\n", G.origin, rmv, sc);
         else snprintf(chall, sizeof chall, "WWW-Authenticate: Bearer %s%s\r\n", rmv, sc);
         if (m("no_challenge_header")) chall[0] = 0;
         respond(fd, m("challenge_200") ? 200 : 401, "text/plain", chall, "unauthorized");
         return;
     }
-    int id = m("mcp_bad_id") ? 99 : rpc_id(body);
+    int id = m("mcp_bad_id") || m("mcp_sse_bad_id") ? 99 : rpc_id(body);
     char out[700], ver[40];
     if (strstr(body, "\"method\":\"initialize\"")) {
         snprintf(out, sizeof out, "{\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"protocolVersion\":\"2025-06-18\",\"serverInfo\":{\"name\":\"stub\",\"version\":\"1\"},\"capabilities\":{}}}", id);
     } else if (strstr(body, "\"method\":\"notifications/initialized\"")) {
-        respond(fd, 202, "text/plain", NULL, "");
+        respond(fd, m("initialized_200") ? 200 : 202, "text/plain", NULL, "");
         return;
     } else {
         if (!hdr_get(head, "MCP-Protocol-Version", ver, sizeof ver) || strcmp(ver, "2025-06-18") != 0) {
@@ -371,7 +387,26 @@ static void answer_mcp(int fd, const char *head, const char *body) {
                      m("mcp_is_error") ? "true" : "false");
         }
     }
-    if (m("mcp_sse")) {
+    char notif[] = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{\"level\":\"info\"}}";
+    if (m("mcp_sse_notify")) {
+        /* A request of the server's own with the same id first, then the response, then a notification: only the response is the answer. */
+        char ev[2000];
+        snprintf(ev, sizeof ev, ": a comment\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"ping\"}\n\nevent: message\ndata: %s\n\nevent: message\ndata: %s\n\n", id, out,
+                 notif);
+        respond(fd, 200, "text/event-stream", NULL, ev);
+    } else if (m("mcp_sse_split")) {
+        /* One event over two data lines, CRLF line ends: the lines join with a newline, which JSON allows between tokens. */
+        char ev[2000], *comma = strchr(out, ',');
+        *comma = 0;
+        snprintf(ev, sizeof ev, "event: message\r\ndata: %s,\r\ndata: %s\r\n\r\n", out, comma + 1);
+        respond(fd, 200, "text/event-stream", NULL, ev);
+    } else if (m("mcp_sse_split_string")) {
+        /* The split falls inside the "2.0" string: joined with a newline that is a control byte in a string, so no event is JSON. */
+        char ev[2000], *dot = strstr(out, ".0\"");
+        *dot = 0;
+        snprintf(ev, sizeof ev, "event: message\ndata: %s\ndata: %s\n\n", out, dot + 1);
+        respond(fd, 200, "text/event-stream", NULL, ev);
+    } else if (m("mcp_sse") || m("mcp_sse_bad_id")) {
         char ev[900];
         snprintf(ev, sizeof ev, "event: message\ndata: %s\n\n", out);
         respond(fd, 200, "text/event-stream", NULL, ev);
@@ -424,7 +459,9 @@ static void serve_one(int cfd) {
     else if (get && strcmp(target, "/stub/.well-known/oauth-authorization-server") == 0 && !m("as_404_both")) answer_as(cfd);
     else if (post && strcmp(target, "/stub/register") == 0) answer_register(cfd, head, body);
     else if (get && strcmp(target, "/stub/authorize") == 0) answer_authorize_get(cfd, query ? query : "");
-    else if (post && strcmp(target, "/stub/authorize") == 0) answer_authorize_post(cfd, head, body);
+    else if (get && strcmp(target, "/stub/a.b") == 0 && m("ep_dotted_name")) answer_authorize_get(cfd, query ? query : "");
+    else if (post && (strcmp(target, "/stub/authorize") == 0 || (m("action_relative_nested") && (strcmp(target, "/stub/auth/login") == 0 || strcmp(target, "/stub/auth/consent") == 0))))
+        answer_authorize_post(cfd, head, body);
     else if (post && strcmp(target, "/stub/token") == 0) answer_token(cfd, body);
     else if (post && strcmp(target, "/stub/revoke") == 0) answer_revoke(cfd, body);
     else if (post && strcmp(target, "/stub/mcp") == 0) answer_mcp(cfd, head, body);
@@ -480,6 +517,13 @@ static const stub_case CASES[] = {
     { "scope_without_offline", NULL, PASS, "offline_access not advertised" },
     { "iss_unadvertised", NULL, PASS, "iss in redirects not advertised" },
     { "rm_not_first", NULL, PASS, "ok challenge:" },
+    { "challenge_quoted_scope", NULL, PASS, ", scope mcp\n" },
+    { "action_relative_nested", NULL, PASS, "ok consent: Allow answered 302" },
+    { "ep_dotted_name", NULL, PASS, "ok asmeta:" },
+    { "mcp_sse_notify", NULL, PASS, "ok mcp: call echo: echoed line" },
+    { "mcp_sse_split", NULL, PASS, "ok mcp: call echo: echoed line" },
+    { "token_cache_list", NULL, PASS, "ok token:" },
+    { "iss_unadvertised", "deny", "consent", "the person denied" },
     /* 1 challenge */
     { "challenge_200", NULL, "challenge", "401 for an initialize with no token / 200" },
     { "no_rm", NULL, "challenge", "resource_metadata=" },
@@ -488,13 +532,19 @@ static const stub_case CASES[] = {
     { "bad_resource", NULL, "resource", "resource equal to the MCP URL" },
     { "prm_text_plain", NULL, "resource", "a JSON content type" },
     { "no_as", NULL, "resource", "authorization_servers with a first entry" },
+    { "no_resource_member", NULL, "resource", "FAIL resource: resource equal to the MCP URL ORIGIN/stub/mcp / no resource member\n" },
+    { "resource_not_url", NULL, "resource", "FAIL resource: resource equal to the MCP URL ORIGIN/stub/mcp / nonsense\n" },
     /* 3 asmeta */
     { "as_issuer", NULL, "asmeta", "issuer ORIGIN/stub / ORIGIN" },
     { "no_s256", NULL, "asmeta", "S256 in code_challenge_methods_supported" },
     { "ep_outside", NULL, "asmeta", "token_endpoint inside the issuer" },
     { "as_404_both", NULL, "asmeta", "200 from" },
+    { "ep_dotdot", NULL, "asmeta", "authorization_endpoint with no . or .. segment in its path / ORIGIN/stub/x/../authorize" },
+    { "ep_dotdot_pct", NULL, "asmeta", "authorization_endpoint with no . or .. segment in its path / ORIGIN/stub/%2e%2E/stub/authorize" },
+    { "ep_dot_pct", NULL, "asmeta", "authorization_endpoint with no . or .. segment in its path / ORIGIN/stub/%2E/authorize" },
     /* 4 register */
     { "register_400", NULL, "register", "201 from" },
+    { "register_200", NULL, "register", "201 from ORIGIN/stub/register / 200" },
     { "register_no_id", NULL, "register", "a client_id / none" },
     { "register_empty_id", NULL, "register", "a client_id / an empty one" },
     { "register_no_redirect_echo", NULL, "register", "redirect_uris holding" },
@@ -506,6 +556,9 @@ static const stub_case CASES[] = {
     { "action_root", NULL, "login", "a form action inside the issuer ORIGIN/stub / ORIGIN/authorize" },
     { "action_sibling", NULL, "login", "a form action inside the issuer ORIGIN/stub / ORIGIN/stubby/authorize" },
     { "action_other_host", NULL, "login", "a form action that resolves to an http URL" },
+    { "action_dotdot", NULL, "login", "a form action with no . or .. segment in its path / ORIGIN/stub/../authorize" },
+    { "action_dotdot_pct", NULL, "login", "a form action with no . or .. segment in its path / ORIGIN/stub/%2e%2E/stub/authorize" },
+    { "action_dot_pct", NULL, "login", "a form action with no . or .. segment in its path / ORIGIN/stub/%2E/authorize" },
     { "login_200", NULL, "login", "200 and the consent page / 200" },
     /* 7 consent */
     { "action_root_consent", NULL, "consent", "a form action inside the issuer" },
@@ -515,8 +568,11 @@ static const stub_case CASES[] = {
     { "ok", "deny", "consent", "the person denied" },
     { "deny_gives_code", "deny", "consent", "error=access_denied after Deny" },
     { "deny_other_state", "deny", "consent", "the same state on the denial" },
+    { "deny_no_iss", "deny", "consent", "iss ORIGIN/stub on the denial (RFC 9207) / none" },
+    { "deny_bad_iss", "deny", "consent", "iss ORIGIN/stub on the denial (RFC 9207) / http://evil.example" },
+    { "deny_bad_iss_unadv", "deny", "consent", "iss ORIGIN/stub on the denial (RFC 9207) / http://evil.example" },
     /* 8 code */
-    { "state_mismatch", NULL, "code", "state " },
+    { "state_mismatch", NULL, "code", " in the redirect / other-state-other-state\n" },
     { "no_iss", NULL, "code", "iss in the redirect (RFC 9207, advertised) / none" },
     { "bad_iss", NULL, "code", "iss ORIGIN/stub / http://evil.example" },
     { "no_code", NULL, "code", "code in the redirect" },
@@ -526,16 +582,28 @@ static const stub_case CASES[] = {
     { "expires_zero", NULL, "token", "expires_in a positive integer" },
     { "no_refresh_token", NULL, "token", "a refresh_token / none" },
     { "token_400", NULL, "token", "200 from" },
+    { "token_no_cache_control", NULL, "token", "Cache-Control: no-store on a token response (RFC 6749 section 5.1) / 200 application/json" },
+    { "token_cache_private", NULL, "token", "Cache-Control: no-store on a token response (RFC 6749 section 5.1) / 200 application/json" },
+    { "token_empty_scope", NULL, "token", "a scope / an empty one" },
     /* 10 mcp */
     { "mcp_bad_id", NULL, "mcp", "id 1 in the answer" },
     { "mcp_error", NULL, "mcp", "a JSON-RPC error" },
     { "mcp_no_tools", NULL, "mcp", "result.tools, an array" },
     { "mcp_is_error", NULL, "mcp", "isError true: echoed line" },
+    { "mcp_sse_bad_id", NULL, "mcp", "an event answering initialize with id 1 in the event stream" },
+    { "mcp_sse_split_string", NULL, "mcp", "an event answering initialize with id 1 in the event stream" },
+    { "initialized_200", NULL, "mcp", "202 for notifications/initialized / 200" },
     /* 11 refresh */
     { "no_rotation", NULL, "refresh", "the spent refresh token refused" },
     { "refresh_same", NULL, "refresh", "a rotated refresh token" },
+    { "reuse_invalid_client", NULL, "refresh", "the spent refresh token refused (rotation, invalid_grant) / 401 application/json {\"error\":\"invalid_client\"}" },
+    { "reuse_invalid_request", NULL, "refresh", "the spent refresh token refused (rotation, invalid_grant) / 400 application/json {\"error\":\"invalid_request\"}" },
+    { "reuse_401_invalid_grant", NULL, "refresh", "the spent refresh token refused (rotation, invalid_grant) / 401 application/json {\"error\":\"invalid_grant\"}" },
     { "new_access_dead", NULL, "refresh", "200 at the MCP endpoint with the new access token / 401" },
     /* 12 revoke */
+    { "revoked_invalid_client", NULL, "revoke", "a refresh after the revoke refused (invalid_grant) / 401 application/json {\"error\":\"invalid_client\"}" },
+    { "revoked_invalid_request", NULL, "revoke", "a refresh after the revoke refused (invalid_grant) / 400 application/json {\"error\":\"invalid_request\"}" },
+    { "revoked_401_invalid_grant", NULL, "revoke", "a refresh after the revoke refused (invalid_grant) / 401 application/json {\"error\":\"invalid_grant\"}" },
     { "revoke_500", NULL, "revoke", "200 from the revocation endpoint / 500" },
     { "revoke_refresh_alive", NULL, "revoke", "a refresh after the revoke refused" },
     { "revoke_access_alive", NULL, "revoke", "401 at the MCP endpoint after the revoke / 200" },
