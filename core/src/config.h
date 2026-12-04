@@ -81,6 +81,12 @@ typedef struct cb_config {
     // serve` outside dev mode refuses to start without it, because it is the
     // JWT issuer (auth.c) and http://0.0.0.0:8080 is no one's address.
     bool public_url_given;
+    // The origin of CBASE_PUBLIC_URL (cb_config_url_origin): its scheme, host and port as a browser
+    // sends them in Origin, so https://h.example:443/prefix gives https://h.example. A page this
+    // deployment serves is on it, so it is always allowed (cb_config_origin_allowed). Set once, by
+    // cb_config_load after the app's own settings (cb_config_public_origin_set); empty when the
+    // public URL is not an http(s) URL with a host.
+    char public_origin[300];
     // CBASE_DEV=1: the explicit development and test mode of `cbase serve`.
     // Only here may the JWT secret be a random one per process and the public
     // URL be defaulted from the listen address. Production gives both.
@@ -251,8 +257,20 @@ int64_t cb_config_scaled_ms(const cb_config *cfg, int64_t ms);
 // else only for `value` equal to it (constant time). NULL is a missing header.
 bool cb_config_origin_proven(const cb_config *cfg, const char *value);
 
-// Does CBASE_ALLOWED_ORIGINS list `origin`, exactly? Never true for "*" itself.
+// Does the deployment allow `origin`: CBASE_ALLOWED_ORIGINS lists it exactly, or it is the public
+// URL's own origin (public_origin, the default port written or not, scheme and host in any case)?
+// Never true for "*" itself. The one owner of the deployment's side of every Origin check: the
+// router's CORS answers, its preflights and a socket's upgrade (net/router.h), and MCP's origin
+// rule through the upgrade's (mcp/mcp.c), all read it.
 bool cb_config_origin_allowed(const cb_config *cfg, const char *origin);
+// The origin of an http(s) URL as a browser serializes one for Origin: the scheme and host in
+// lowercase, ":port" unless it is the scheme's default (80, 443), and no path, query or slash.
+// false (out empty) for anything else: another scheme, an empty host, userinfo, a bad port, a byte
+// outside printable ASCII, a quote, backslash, "?" or "#" in the authority, or no room in cap.
+bool cb_config_url_origin(const char *url, char *out, size_t cap);
+// cfg->public_origin from cfg->public_url. cb_config_load runs it last; a configuration built by
+// hand (a test) runs it after setting public_url.
+void cb_config_public_origin_set(cb_config *cfg);
 // Does CBASE_ALLOWED_ORIGINS list "*" (any origin)?
 bool cb_config_origin_any(const cb_config *cfg);
 

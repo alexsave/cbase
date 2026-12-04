@@ -68,6 +68,7 @@ Chunked request bodies stay refused (411): every client sends a Content-Length.
 
 CORS is the app's to declare, and the default is deny (`net/router.h`).
 `cb_app.cors_origins` lists the web origins whose pages may call the app, each exactly as a browser sends `Origin`; the deployment may add its own through `CBASE_ALLOWED_ORIGINS` (default empty).
+The origin of `CBASE_PUBLIC_URL` (its scheme, host and port, as a browser sends `Origin`, so `https://h.example/prefix` gives `https://h.example`) is always allowed: a page the deployment serves opens its own socket and calls from there.
 A listed origin is echoed in `Access-Control-Allow-Origin` with `Vary: Origin`; any other gets no `Access-Control-*` header, and its preflight is answered 403.
 `"*"` in either list is any origin, answered `*`; `cors_credentials` adds `Access-Control-Allow-Credentials: true` to an echoed origin, and boot refuses it beside `"*"`.
 A WebSocket upgrade, on every socket path (`/ws`, `/ws/public`, an app's own), is held to the same lists: an `Origin` neither names is answered 403 before the handler runs, so it never gets a 101.
@@ -364,7 +365,7 @@ THE ROUTE.
 When the app declares tools, the platform registers POST and GET at `CBASE_OAUTH_RESOURCE_PATH` (`/mcp` by default), behind its OAuth server (docs/OAUTH.md), so boot refuses `mcp_tools` without `oauth_server`, with a sentence.
 Every request is held, in this order:
 
-1. An `Origin` header listed neither in `cors_origins` nor in `CBASE_ALLOWED_ORIGINS` is answered 403 (the router's own list check, the one a WebSocket upgrade meets); a listed one also gets the router's CORS headers.
+1. An `Origin` header listed neither in `cors_origins` nor in `CBASE_ALLOWED_ORIGINS`, and not the origin of `CBASE_PUBLIC_URL`, is answered 403 (the router's own list check, the one a WebSocket upgrade meets); a listed one also gets the router's CORS headers.
    An allowed origin of `*` (in `cors_origins` or `CBASE_ALLOWED_ORIGINS`) lists every origin, so the check, which is the transport's protection against DNS rebinding, never refuses.
 2. `cb_oauth_require(ctx, req, res, "mcp", &who)`: a 401 or 403 from it starts a client's sign-in.
 3. An `MCP-Protocol-Version` header, when there is one, must be `2025-11-25`, `2025-06-18` or `2025-03-26`, or the answer is 400.

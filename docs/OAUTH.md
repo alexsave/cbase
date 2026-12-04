@@ -540,7 +540,7 @@ Nothing in this section has been run against Claude's connector itself.
   Clients read RFC 8414's document first, and it is answered.
 - **CORS preflights beyond the router's.**
   The router has no per-route CORS policy.
-  An `OPTIONS` request is answered `200` only for an `Origin` the app lists (`cb_app.cors_origins`, or `CBASE_ALLOWED_ORIGINS`), and its `Access-Control-Allow-Headers` is `authorization, content-type` (`core/src/net/router.c`).
+  An `OPTIONS` request is answered `200` only for an `Origin` the app lists (`cb_app.cors_origins`, or `CBASE_ALLOWED_ORIGINS`) or the origin of `CBASE_PUBLIC_URL`, and its `Access-Control-Allow-Headers` is `authorization, content-type` (`core/src/net/router.c`).
   A browser-based client therefore needs its origin in the app's `cors_origins`, and a request header beyond those two is refused by the preflight: `MCP-Protocol-Version` is not allowed, so a browser page that sends it to the MCP route or the metadata cannot pass the preflight.
   This is a known limit, and nothing here changes the router.
   The metadata documents and the token answers carry `Access-Control-Allow-Origin: *`, so a simple cross-origin `GET` of the metadata works; a client that calls from a server, as the SDK's does, sends no `Origin` and meets no preflight.

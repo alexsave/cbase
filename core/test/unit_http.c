@@ -710,6 +710,110 @@ static void upgrade_origins(void) {
     cb_router_free(ctx.router);
 }
 
+// The public URL's own origin is always allowed (config.h cb_config_origin_allowed): a page the
+// deployment serves opens its socket from there, with nothing listed. Seen live: a page under
+// https://<host>/<prefix> opened wss://<host>/<prefix>/ws with Origin https://<host> and was 403.
+// Foreign origins, near misses and a missing Origin are as before.
+static void upgrade_public_origin(void) {
+    cb_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cb_ctx ctx;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.cfg = &cfg;
+    ctx.router = cb_router_new();
+    T_EQ_INT(cb_router_add(ctx.router, "GET", "/ws/public", CB_ROUTE_LOOP, h_sock), CB_OK);
+    strcpy(cfg.public_url, "https://us-east-3.example.com/prefix");   // a path prefix: the origin is the host's
+    cb_config_public_origin_set(&cfg);
+    T_EQ_STR(cfg.public_origin, "https://us-east-3.example.com");
+    T_EQ_INT(upgrade_status(&ctx, "https://us-east-3.example.com"), 101);         // the page's own socket
+    T_EQ_INT(upgrade_status(&ctx, "https://us-east-3.example.com:443"), 101);     // its default port written out
+    T_EQ_INT(upgrade_status(&ctx, "HTTPS://US-East-3.Example.com"), 101);         // scheme and host have no case
+    T_EQ_INT(upgrade_status(&ctx, NULL), 101);                                    // no Origin: as before
+    const char *no[] = { "https://evil.example", "http://us-east-3.example.com", "https://us-east-3.example.com:8443",
+                         "https://us-east-3.example.co", "https://us-east-3.example.com.evil", "https://us-east-3.example.com/",
+                         "https://us-east-3.example.com/prefix", "https://x@us-east-3.example.com", "null", "" };
+    for (size_t i = 0; i < sizeof no / sizeof no[0]; i++) T_EQ_INT(upgrade_status(&ctx, no[i]), 403);
+    // The router's CORS reads the same rule: the own origin is echoed, a foreign one is not.
+    cb_http_res res;
+    cors_run(&ctx, "GET", "https://us-east-3.example.com", &res);
+    T_EQ_STR(heads(&res), "Vary: Origin\r\nAccess-Control-Allow-Origin: https://us-east-3.example.com\r\n");
+    cb_res_free(&res);
+    cors_run(&ctx, "OPTIONS", "https://us-east-3.example.com", &res);
+    T_EQ_INT(res.status, 200);
+    cb_res_free(&res);
+    cors_run(&ctx, "OPTIONS", "https://evil.example", &res);
+    T_EQ_INT(res.status, 403);
+    cb_res_free(&res);
+    // The default port the other way: written in the public URL, not in the Origin; and http's 80.
+    strcpy(cfg.public_url, "https://us-east-3.example.com:443/prefix/");
+    cb_config_public_origin_set(&cfg);
+    T_EQ_STR(cfg.public_origin, "https://us-east-3.example.com");
+    T_EQ_INT(upgrade_status(&ctx, "https://us-east-3.example.com"), 101);
+    strcpy(cfg.public_url, "http://h.example:80");
+    cb_config_public_origin_set(&cfg);
+    T_EQ_STR(cfg.public_origin, "http://h.example");
+    T_EQ_INT(upgrade_status(&ctx, "http://h.example"), 101);
+    T_EQ_INT(upgrade_status(&ctx, "http://h.example:80"), 101);
+    T_EQ_INT(upgrade_status(&ctx, "https://h.example"), 403);
+    strcpy(cfg.public_url, "http://h.example/");
+    cb_config_public_origin_set(&cfg);
+    T_EQ_INT(upgrade_status(&ctx, "http://h.example:80"), 101);
+    T_EQ_INT(upgrade_status(&ctx, "http://h.example:8080"), 403);
+    // A port that is not the default is part of the origin.
+    strcpy(cfg.public_url, "http://127.0.0.1:8642");
+    cb_config_public_origin_set(&cfg);
+    T_EQ_INT(upgrade_status(&ctx, "http://127.0.0.1:8642"), 101);
+    T_EQ_INT(upgrade_status(&ctx, "http://127.0.0.1"), 403);
+    T_EQ_INT(upgrade_status(&ctx, "http://127.0.0.1:8643"), 403);
+    // A public URL that is no http(s) URL allows nothing more.
+    strcpy(cfg.public_url, "ftp://h.example");
+    cb_config_public_origin_set(&cfg);
+    T_EQ_STR(cfg.public_origin, "");
+    T_EQ_INT(upgrade_status(&ctx, "ftp://h.example"), 403);
+    // Beside the lists and "*", unchanged: a listed origin still upgrades, and "*" answers "*".
+    strcpy(cfg.public_url, "https://us-east-3.example.com/prefix");
+    cb_config_public_origin_set(&cfg);
+    strcpy(cfg.allowed_origins, "https://staging.example");
+    T_EQ_INT(upgrade_status(&ctx, "https://staging.example"), 101);
+    T_EQ_INT(upgrade_status(&ctx, "https://us-east-3.example.com"), 101);
+    T_EQ_INT(upgrade_status(&ctx, "https://evil.example"), 403);
+    T_CHECK(!cb_config_origin_allowed(&cfg, "*"));
+    strcpy(cfg.allowed_origins, "*");
+    cors_run(&ctx, "GET", "https://us-east-3.example.com", &res);
+    T_EQ_STR(heads(&res), "Access-Control-Allow-Origin: *\r\n");
+    cb_res_free(&res);
+    cb_router_free(ctx.router);
+}
+
+// The origin of a URL as a browser writes one (config.h cb_config_url_origin).
+static void url_origins(void) {
+    static const struct { const char *url, *origin; } OK[] = {
+        { "https://us-east-3.example.com/prefix", "https://us-east-3.example.com" },
+        { "https://h.example:443/a/b", "https://h.example" },
+        { "http://h.example:80/", "http://h.example" },
+        { "http://h.example:443", "http://h.example:443" },
+        { "https://h.example:80", "https://h.example:80" },
+        { "HTTPS://API.Example:8443/Path", "https://api.example:8443" },
+        { "http://[::1]:8642/x", "http://[::1]:8642" },
+        { "https://h.example/a?b#c", "https://h.example" },
+    };
+    char out[128];
+    for (size_t i = 0; i < sizeof OK / sizeof OK[0]; i++) {
+        T_CHECK(cb_config_url_origin(OK[i].url, out, sizeof out));
+        T_EQ_STR(out, OK[i].origin);
+    }
+    const char *bad[] = { "", "h.example", "ftp://h.example", "https://", "https:///x", "https://u@h.example",
+                          "https://h.example:", "https://h.example:0", "https://h.example:65536", "https://h.example:44x",
+                          "https://h.example?x", "https://h ex", "https://[::1", "https://[::1]x" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        strcpy(out, "x");
+        T_CHECK(!cb_config_url_origin(bad[i], out, sizeof out));
+        T_EQ_STR(out, "");
+    }
+    T_CHECK(!cb_config_url_origin("https://h.example", out, 17));   // does not fit
+    T_CHECK(cb_config_url_origin("https://h.example", out, 18));
+}
+
 // Boot refuses an app origin that no browser would send.
 static void cors_check_shapes(void) {
     cb_app app;
@@ -754,5 +858,7 @@ int main(void) {
     T_RUN(cors_credentials);
     T_RUN(cors_check_shapes);
     T_RUN(upgrade_origins);
+    T_RUN(upgrade_public_origin);
+    T_RUN(url_origins);
     return T_DONE();
 }

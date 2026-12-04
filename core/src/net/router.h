@@ -34,7 +34,10 @@
 //
 // WHAT THE ROUTER DOES ITSELF, so no module repeats it:
 //   * CORS, for the origins the app declares (cbase/app.h cors_origins) and the
-//     deployment adds (config.h CBASE_ALLOWED_ORIGINS), and no other. An OPTIONS
+//     deployment adds (config.h CBASE_ALLOWED_ORIGINS), the public URL's own origin
+//     (config.h public_origin: a page the deployment serves is on it), and no other.
+//     The deployment's side of the rule has one owner, cb_config_origin_allowed,
+//     which the answers, the preflights and a socket's upgrade all read. An OPTIONS
 //     request to any routed path from a listed Origin is answered 200 "ok" with
 //     Access-Control-Allow-Origin (that origin), -Headers (what the web client
 //     sends: authorization, content-type), -Methods and Max-Age 7200; from any

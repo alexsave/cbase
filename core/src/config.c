@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 static const char *env(const char *name, const char *dflt) {
@@ -528,8 +529,76 @@ static bool origin_listed(const char *p, const char *want, size_t on) {
     return false;
 }
 
+static char lower(char ch) { return ch >= 'A' && ch <= 'Z' ? (char)(ch - 'A' + 'a') : ch; }
+
+bool cb_config_url_origin(const char *url, char *out, size_t cap) {
+    if (cap) out[0] = 0;
+    if (!url || !cap) return false;
+    size_t scheme_n;
+    if (strncasecmp(url, "https://", 8) == 0) scheme_n = 5;
+    else if (strncasecmp(url, "http://", 7) == 0) scheme_n = 4;
+    else return false;
+    const char *auth = url + scheme_n + 3;
+    const size_t alen = strcspn(auth, "/");
+    if (alen == 0) return false;
+    for (size_t i = 0; i < alen; i++) {
+        const unsigned char ch = (unsigned char)auth[i];
+        if (ch <= 0x20 || ch >= 0x7f || ch == '"' || ch == '\\' || ch == '?' || ch == '#' || ch == '@') return false;
+    }
+    // host [: port]; an IPv6 literal's colons are inside its brackets
+    const char *host_end = auth + alen, *colon = NULL;
+    if (auth[0] == '[') {
+        const char *rb = memchr(auth, ']', alen);
+        if (!rb) return false;
+        host_end = rb + 1;
+        if (host_end < auth + alen) {
+            if (*host_end != ':') return false;
+            colon = host_end;
+        }
+    } else {
+        colon = memchr(auth, ':', alen);
+        if (colon) host_end = colon;
+    }
+    if (host_end == auth) return false;
+    int64_t port = -1;
+    if (colon) {
+        if (!num_parse_i64(colon + 1, (size_t)(auth + alen - (colon + 1)), 1, 65535, &port)) return false;
+        if ((scheme_n == 5 && port == 443) || (scheme_n == 4 && port == 80)) port = -1;   // the default: not written
+    }
+    const size_t host_n = (size_t)(host_end - auth);
+    char port_s[8] = "";
+    if (port >= 0) snprintf(port_s, sizeof port_s, ":%d", (int)port);
+    const size_t port_n = strlen(port_s);
+    if (scheme_n + 3 + host_n + port_n >= cap) return false;
+    size_t n = 0;
+    for (size_t i = 0; i < scheme_n; i++) out[n++] = lower(url[i]);
+    memcpy(out + n, "://", 3);
+    n += 3;
+    for (size_t i = 0; i < host_n; i++) out[n++] = lower(auth[i]);
+    memcpy(out + n, port_s, port_n + 1);
+    return true;
+}
+
+void cb_config_public_origin_set(cb_config *c) {
+    (void)cb_config_url_origin(c->public_url, c->public_origin, sizeof c->public_origin);   // empty when it is none
+}
+
+// Is `origin` the public URL's own (public_origin)? A browser writes it exactly as public_origin is
+// written; another spelling of the same origin (the default port written out, capitals) is read
+// through cb_config_url_origin, and only when it is an origin: a slash after the authority is a
+// path, which no Origin has.
+static bool own_origin(const cb_config *c, const char *origin) {
+    if (!c->public_origin[0]) return false;
+    if (strcmp(origin, c->public_origin) == 0) return true;
+    const char *auth = strstr(origin, "://");
+    if (!auth || strchr(auth + 3, '/')) return false;
+    char canon[sizeof c->public_origin];
+    return cb_config_url_origin(origin, canon, sizeof canon) && strcmp(canon, c->public_origin) == 0;
+}
+
 bool cb_config_origin_allowed(const cb_config *c, const char *origin) {
-    return strcmp(origin, "*") != 0 && origin_listed(c->allowed_origins, origin, strlen(origin));
+    if (strcmp(origin, "*") == 0) return false;
+    return own_origin(c, origin) || origin_listed(c->allowed_origins, origin, strlen(origin));
 }
 
 bool cb_config_origin_any(const cb_config *c) { return origin_listed(c->allowed_origins, "*", 1); }
@@ -575,6 +644,7 @@ int cb_config_load(cb_config *cfg, const cb_app *app, char *err, size_t cap) {
     if (rc == CB_OK) rc = cb_config_from_env(cfg, err, cap);
     if (rc == CB_OK && app) rc = app_defaults(cfg, app, err, cap);
     if (rc == CB_OK && app && app->config) rc = app->config(cfg, err, cap);
+    if (rc == CB_OK) cb_config_public_origin_set(cfg);   // last: the app's own settings may set the public URL
     return rc;
 }
 

@@ -93,6 +93,8 @@ static void start(void) {
     cb_log_init(CB_LOG_ERROR + 1, 0);
     memset(&g_cfg, 0, sizeof g_cfg);
     strcpy(g_cfg.allowed_origins, "https://ok.example");   // a socket's Origin is checked against it
+    strcpy(g_cfg.public_url, "https://own.example/prefix");   // and the public URL's own origin is always allowed
+    cb_config_public_origin_set(&g_cfg);
     g_ctx.cfg = &g_cfg;
     g_ctx.loop = cb_loop_new();
     g_ctx.req_pool = cb_pool_new(2, "tedge");
@@ -627,7 +629,8 @@ static void no_connection_no_sweep(void) {
 }
 
 // A WebSocket upgrade's Origin, over a real socket (router.h cb_router_upgrade_origin_ok): a listed
-// one upgrades, an unlisted one is 403 and never 101, and none at all (a native client) upgrades.
+// one upgrades, as does the public URL's own origin; an unlisted one is 403 and never 101, and none at
+// all (a native client) upgrades.
 static void upgrades_by_origin(void) {
     int fd = tc_ws_open(g_port, "/ws", "Origin: https://ok.example\r\n");
     T_CHECK(fd >= 0);
@@ -636,6 +639,11 @@ static void upgrades_by_origin(void) {
     T_CHECK(fd >= 0);
     if (fd >= 0) close(fd);
     T_EQ_INT(tc_ws_open(g_port, "/ws", "Origin: https://evil.example\r\n"), -1);
+    // A page the deployment serves under its public URL's path prefix: its own origin upgrades.
+    fd = tc_ws_open(g_port, "/ws", "Origin: https://own.example\r\n");
+    T_CHECK(fd >= 0);
+    if (fd >= 0) close(fd);
+    T_EQ_INT(tc_ws_open(g_port, "/ws", "Origin: https://own.example.evil\r\n"), -1);
     // What the refused one is answered: 403, no handshake.
     fd = tc_connect(g_port);
     const char *q = "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
