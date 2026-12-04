@@ -24,7 +24,7 @@
 // does not start is a failure, with its exit status and stderr.
 import { spawn } from 'node:child_process';
 import { createServer, request as httpRequest } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -244,6 +244,12 @@ async function mcp(pub, token, text) {
     return true;
 }
 
+// OAUTH_BROWSER_SHOTS=<directory> keeps a picture of each page the passkey walks reach, for a person to look at.
+const shot = async (b, name) => {
+    if (!process.env.OAUTH_BROWSER_SHOTS) return;
+    const { data } = await b.send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(process.env.OAUTH_BROWSER_SHOTS, `${walk.replace(/ /g, '-')}-${name}.png`), Buffer.from(data, 'base64'));
+};
 const pageText = async (b) => (await b.evaluate('document.body?.innerText') || '').slice(0, 300);
 
 // WALK 1: passkeys off. Sign up on the login page, press Allow; the pages carry no script.
@@ -302,10 +308,12 @@ async function walkPasskeys(b, label, prefix) {
 
     // (1) The login page: the passkey form is there and shown by the client, the password form is still the page's.
     callback = null;
+    const t0 = performance.now();
     await b.send('Page.navigate', { url: authorizeUrl(pub, client.client_id, 'state-1') });
     if (!await b.waitFor(shown('form[data-passkey=get] button'), 8000)) return fail(`the login page never showed "Sign in with a passkey": ${await pageText(b)}`);
     if (!await b.evaluate("!!document.querySelector('input[name=password]') && !!document.querySelector('button[value=signup]')")) return fail('the password form is gone');
-    ok('the login page shows the passkey form beside the password form');
+    ok(`the login page shows the passkey form beside the password form (${Math.round(performance.now() - t0)} ms from the request)`);
+    await shot(b, 'login');
 
     // (2) Sign up with a password, then add a passkey on the consent page.
     await b.evaluate(`document.getElementById('username').value = 'passkey-owner';
@@ -313,6 +321,7 @@ async function walkPasskeys(b, label, prefix) {
                       document.querySelector('button[value=signup]').click(); true`);
     if (!await b.waitFor(shown('form[data-passkey=create] button'), 8000)) return fail(`the consent page never showed "Add a passkey for next time": ${await pageText(b)}`);
     ok('the consent page offers "Add a passkey for next time"');
+    await shot(b, 'consent');
     await b.click('form[data-passkey=create] button');
     let creds = [];
     for (let t = 0; t < 8000 && !creds.length; t += 100) { creds = (await b.send('WebAuthn.getCredentials', { authenticatorId: auth })).credentials; await sleep(100); }
@@ -341,6 +350,7 @@ async function walkPasskeys(b, label, prefix) {
     if (!await b.waitFor("!!document.querySelector('.error') && /passkey did not work/.test(document.body.innerText)", 8000)) return fail(`an altered signature was not refused: ${await pageText(b)}`);
     if (await b.evaluate("!!document.querySelector('button[value=allow]')")) return fail('an altered signature reached the consent page');
     ok('a passkey answer with an altered signature is refused with the page\'s error line');
+    await shot(b, 'refused');
     if (!await b.waitFor(shown('form[data-passkey=get] button'), 8000)) return fail('the page after a refusal does not show the passkey form again');
     await b.click('form[data-passkey=get] button');
     if (!await b.waitFor("!!document.querySelector('button[value=allow]') && !document.querySelector('form[data-passkey]')", 8000)) return fail(`the passkey did not sign in: ${await pageText(b)}`);
