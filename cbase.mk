@@ -435,6 +435,7 @@ $(call prog,build/asan,build/obj/asan,build/obj/asan-extra,$(APP_LAMBDA),$(MAIN_
 OFFSITE_S3 := cbase-offsite-s3
 $(call prog,build,build/obj/cbase,build/obj/extra,$(OFFSITE_S3),$(CB)providers/aws/offsite/offsite_s3.c,CB_CFLAGS)
 $(call prog,build/asan,build/obj/asan,build/obj/asan-extra,$(OFFSITE_S3),$(CB)providers/aws/offsite/offsite_s3.c,ASAN_CB_CFLAGS)
+$(call prog,build/cov,build/obj/cov,build/obj/cov-extra,$(OFFSITE_S3),$(CB)providers/aws/offsite/offsite_s3.c,COV_CB_CFLAGS)
 endif
 $(foreach p,$(APP_PROGS) $(APP_TOOLS),$(call prog,build,build/obj/cbase,build/obj/extra,$(call prog_name,$(p)),$(call prog_src,$(p)),CB_CFLAGS))
 $(foreach u,$(UNITS),$(call prog,build/test,build/obj/cbase,build/obj/extra,$(u),$(call tsrc,$(u)) $(TLIB_SRC),CB_CFLAGS))
