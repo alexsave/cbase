@@ -159,17 +159,6 @@ static void h_register(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
     OPENSSL_cleanse(&reg, sizeof reg);
 }
 
-// ---- the routes --------------------------------------------------------------------------
-
-// The metadata documents' paths, built at registration from the configuration (a route's pattern outlives the
-// router: statics, set once at boot). The protected resource's document is asked for at
-//   WELL_KNOWN_PRM                                  (the bare form),
-//   WELL_KNOWN_PRM + resource path                  (RFC 9728 for an issuer with no path),
-//   WELL_KNOWN_PRM + issuer path + resource path    (RFC 9728 section 3.1 with the well-known segment inserted
-//                                                    ahead of the path, when the issuer has one)
-// and the authorization server's at WELL_KNOWN_AS and, when the issuer has a path, WELL_KNOWN_AS + issuer path (RFC 8414
-// section 3.1). A proxy that strips the issuer's path prefix forwards the two inserted forms unchanged. Two forms that
-// are the same string (an issuer with no path) are one route.
 // ---- GET /oauth/passkey.js (CBASE_OAUTH_PASSKEYS=1 only) -------------------------------------
 
 extern const char cbase_passkey_js[];   // build/gen/passkey_js.c, from core/src/oauth/passkey.js
@@ -190,6 +179,17 @@ static bool store_keeps_passkeys(const cb_store *s) {
            o->passkey_count;
 }
 
+// ---- the routes --------------------------------------------------------------------------
+
+// The metadata documents' paths, built at registration from the configuration (a route's pattern outlives the
+// router: statics, set once at boot). The protected resource's document is asked for at
+//   WELL_KNOWN_PRM                                  (the bare form),
+//   WELL_KNOWN_PRM + resource path                  (RFC 9728 for an issuer with no path),
+//   WELL_KNOWN_PRM + issuer path + resource path    (RFC 9728 section 3.1 with the well-known segment inserted
+//                                                    ahead of the path, when the issuer has one)
+// and the authorization server's at WELL_KNOWN_AS and, when the issuer has a path, WELL_KNOWN_AS + issuer path (RFC 8414
+// section 3.1). A proxy that strips the issuer's path prefix forwards the two inserted forms unchanged. Two forms that
+// are the same string (an issuer with no path) are one route.
 static char g_prm_path[sizeof CB_OAUTH_WELL_KNOWN_PRM + 132];
 static char g_prm_inserted[sizeof CB_OAUTH_WELL_KNOWN_PRM + 600 + 132];
 static char g_as_inserted[sizeof CB_OAUTH_WELL_KNOWN_AS + 600];
