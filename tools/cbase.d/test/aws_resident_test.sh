@@ -108,20 +108,20 @@ held_signal() {
   held=$!
   until [ "$(children)" = 1 ] || [ $n -ge 50 ]; do sleep 0.1; n=$((n + 1)); done
   [ "$(children)" = 1 ] || fail "$what: the held call has no child in the server (the test would prove nothing)"
-  if [ -z "$gap" ]; then
-    n=0
-    until [ "$(gather_held)" = 1 ] || [ $n -ge 100 ]; do sleep 0.1; n=$((n + 1)); done
-    [ "$(gather_held)" = 1 ] || fail "$what: the held call never reached the fake's gather ($(curl -fsS "$AWS_ENDPOINT_URL/_fake/gather"))"
-  fi
-  local mark_log; mark_log=$(mark)
+    if [ -z "$gap" ]; then
+        n=0
+        until [ "$(gather_held)" = 1 ] || [ $n -ge 100 ]; do sleep 0.1; n=$((n + 1)); done
+        [ "$(gather_held)" = 1 ] || fail "$what: the held call never reached the fake's gather ($(curl -fsS "$AWS_ENDPOINT_URL/_fake/gather"))"
+    fi
+    local mark_log; mark_log=$(mark)
   kill "-$sig" "$held"
   wait "$held" 2> /dev/null || st=$?
-  if [ "$st" != $((128 + num)) ]; then
-    # Explain itself: where the gather stood, and every call the fake answered since the signal.
-    { echo "--- the gather now: $(curl -fsS "$AWS_ENDPOINT_URL/_fake/gather")"; echo "--- the fake's calls since the signal:"
-      since "$mark_log"; echo "--- the call's stderr:"; cat "$t/sig.err"; } >&2
-    fail "$what: the client ended with status $st, not $((128 + num))"
-  fi
+    if [ "$st" != $((128 + num)) ]; then
+        # Explain itself: where the gather stood, and every call the fake answered since the signal.
+        { echo "--- the gather now: $(curl -fsS "$AWS_ENDPOINT_URL/_fake/gather")"; echo "--- the fake's calls since the signal:"
+          since "$mark_log"; echo "--- the call's stderr:"; cat "$t/sig.err"; } >&2
+        fail "$what: the client ended with status $st, not $((128 + num))"
+    fi
   n=0
   until [ "$(children)" = 0 ] || [ $n -ge 30 ]; do sleep 0.1; n=$((n + 1)); done
   [ "$(children)" = 0 ] || fail "$what: the CLI's child is still running 3 s after its client got the signal (not forwarded)"
