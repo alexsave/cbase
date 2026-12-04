@@ -406,7 +406,7 @@ Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-s
 
 - `script-src` holds the two hashes and `'wasm-unsafe-eval'` (the policy's word for compiling WebAssembly, which does not allow `eval` of text); `'unsafe-inline'` stays `style-src`'s alone, and the hashes are the only script sources, so a script a route of the app serves is never run by these pages.
 - `connect-src data:` is the module's own fetch: it is a `data:` URL inside the page, and no network address is contacted.
-- Chosen over serving `/oauth/client.js` and `/oauth/client.wasm` from fixed routes (which would add two routes, `script-src 'self'` and `connect-src 'self'`) by measurement: the client adds 35,002 bytes to a page that offers a passkey (15,569 gzipped, 13,888 with brotli), against a login page of about 5 KB; a person meets it once per authorization, never on an API call, and the pages are `no-store` whichever way they carry it.
+- Chosen over serving `/oauth/client.js` and `/oauth/client.wasm` from fixed routes (which would add two routes, `script-src 'self'` and `connect-src 'self'`) by measurement: the client adds 35,018 bytes to a page that offers a passkey (15,581 gzipped, 13,867 with brotli), against a login page of about 5 KB; a person meets it once per authorization, never on an API call, and the pages are `no-store` whichever way they carry it.
 - The hashes change when the client is rebuilt (`gen-oauth-client`); nothing else changes.
 
 A passkey field is at most 2048 characters of base64url (the form reader's value cap), so a client data or an attestation object is at most 1536 bytes.
