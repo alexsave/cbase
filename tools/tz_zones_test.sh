@@ -194,4 +194,9 @@ if [ "$rc" = 0 ] || ! grep -q 'APP_TZ_HISTORY is 1 or empty, not yes' "$t/mk.out
 fi
 make -C "$prod" -j4 build/tzprobe > "$t/mk.out" 2>&1 || { tail -5 "$t/mk.out" >&2; fail "a product with APP_TZ_HISTORY := 1 does not link"; }
 if [ "$("$prod/build/tzprobe")" != "-17762 LMT" ]; then fail "New York in 1883 under APP_TZ_HISTORY: [$("$prod/build/tzprobe")], not [-17762 LMT]"; fi
+# The rule compiler is cbase.mk's target under APP_TZ_HISTORY too: a product that links tzhist.c builds it by name.
+make -C "$prod" build/gen/tz_rulegen > "$t/mk.out" 2>&1 || { tail -5 "$t/mk.out" >&2; fail "build/gen/tz_rulegen is not a target under APP_TZ_HISTORY := 1"; }
+if [ "$(echo UTC0 | "$prod/build/gen/tz_rulegen" 2>&1)" != "{ \"UTC\", \"\", 0, 0, 0, { '\\0', 0, 0, 0, 0, 0 }, { '\\0', 0, 0, 0, 0, 0 } }" ]; then
+    fail "tz_rulegen under APP_TZ_HISTORY: UTC0 gives [$(echo UTC0 | "$prod/build/gen/tz_rulegen" 2>&1)]"
+fi
 echo "tz_zones_test: ok"
