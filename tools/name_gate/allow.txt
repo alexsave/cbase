@@ -13,7 +13,7 @@
 2 core/src/admin/admin.c /lambda/i
 5 core/src/admin/admin.c /dynamo/i
 1 core/src/admin/admin.c /iot ?core/i
-13 core/src/admin/admin.c /sqlite/i
+12 core/src/admin/admin.c /sqlite/i
 1 core/src/admin/admin.h /lambda/i
 2 core/src/admin/admin.h /dynamo/i
 3 core/src/admin/admin.h /sqlite/i
