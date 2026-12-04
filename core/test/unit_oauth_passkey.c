@@ -448,12 +448,17 @@ static bool body_has(const char *s) { return strstr(g_a.body, s) != NULL; }
 // ---- the exact headers --------------------------------------------------------------------------------
 
 #define CSP "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+// The login and consent pages: their POST can end in the redirect to the client, which a browser holds to
+// form-action too, so they name the request's redirect URI there (oauth_pages.h cb_page_csp_for).
+#define CSP_TO "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' " REDIRECT "; frame-ancestors 'none'; base-uri 'none'"
 
-// Every header a page of this endpoint carries, exactly, and no cache of it anywhere.
+// Every header a page of this endpoint carries, exactly, and no cache of it anywhere. A page with the sign-in's
+// forms (a step or a decision to post) and no passkey carries CSP_TO, every other answer CSP.
 static void check_page_headers(void) {
     T_CHECK(has_header("Cache-Control", "no-store"));
     T_CHECK(has_header("Pragma", "no-cache"));
-    T_CHECK(has_header("Content-Security-Policy", CSP));
+    const bool forms = strstr(g_a.body, "name=\"step\"") || strstr(g_a.body, "name=\"decision\"");
+    T_CHECK(has_header("Content-Security-Policy", forms ? CSP_TO : CSP));
     T_CHECK(has_header("X-Frame-Options", "DENY"));
     T_CHECK(has_header("Referrer-Policy", "no-referrer"));
     T_CHECK(has_header("X-Content-Type-Options", "nosniff"));
@@ -469,7 +474,6 @@ static void check_page(void) {
 
 
 
-#define CSP_PASSKEY "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 #define RP_ID       "api.example"
 
 // A new client and a user, ready for a trip: the id lands in fl.
@@ -729,13 +733,12 @@ static void off_endpoint_pages_are_as_before(void) {
     g_passkeys = true;
 }
 
-// OFF: no script route (404 like any unknown path), and the two steps are answered as any unknown step is.
-static void off_has_no_script_and_no_steps(void) {
+// OFF: the two steps are answered as any unknown step is.
+static void off_has_no_steps(void) {
     g_passkeys = false;
     setup();
     flow fl;
     fresh(&fl, "none", REDIRECT);
-    T_EQ_INT(send_rq((rq){ .method = "GET", .path = "/oauth/passkey.js" }), 404);
     login_page(&fl);
     form f;
     login_body(&fl, NULL, NULL, "no-such-step", &f);
@@ -755,35 +758,34 @@ static void off_has_no_script_and_no_steps(void) {
     g_passkeys = true;
 }
 
-// ON: the login page offers a passkey beside the password, with the script's CSP; the script is served.
+// ON: the login page offers a passkey beside the password, with the policy every login page has (the request's
+// redirect URI in form-action, exactly, and no script: the browser's side is the cdom client, U10b); no page
+// carries a script and nothing serves one.
 static void on_the_pages_offer_a_passkey(void) {
     setup();
     flow fl;
     fresh(&fl, "none", REDIRECT);
     login_page(&fl);
-    T_CHECK(has_header("Content-Security-Policy", CSP_PASSKEY));
+    T_CHECK(has_header("Content-Security-Policy", CSP_TO));
     T_CHECK(body_has("<form method=\"post\" action=\"" ISSUER "/authorize\" data-passkey=\"get\""));
-    T_CHECK(body_has(" hidden>\n"));   // shown by the script only
+    T_CHECK(body_has(" hidden>\n"));   // shown by the browser's client only
     T_CHECK(body_has("<input type=\"hidden\" name=\"step\" value=\"passkey\">"));
-    T_CHECK(body_has("<script src=\"" ISSUER "/oauth/passkey.js\" defer></script>"));
+    T_CHECK(!body_has("<script"));
     T_CHECK(body_has("autocomplete=\"current-password\" required"));   // the password form, as it was
     char v[128];
     T_EQ_INT((int)strlen(attr_of("challenge", v, sizeof v)), 43);
     T_EQ_STR(attr_of("rp-id", v, sizeof v), RP_ID);
     T_EQ_INT(auth_fakestore_challenges(g_ctx.store), 1);
-    T_EQ_INT(send_rq((rq){ .method = "GET", .path = "/oauth/passkey.js" }), 200);
-    T_CHECK(has_header("Content-Type", "text/javascript; charset=utf-8"));
-    T_CHECK(has_header("Cache-Control", "no-store"));
-    T_CHECK(body_has("navigator.credentials.get") && body_has("navigator.credentials.create"));
+    T_EQ_INT(send_rq((rq){ .method = "GET", .path = "/oauth/passkey.js" }), 404);
     teardown();
-    // Under a path prefix: the script's URL is inside it, the relying party is the host.
+    // Under a path prefix: the form's action is inside it, the relying party is the host.
     g_public_url = ISSUER "/openloops";
     setup();
     fresh(&fl, "none", REDIRECT);
     authz_args a = args_for(fl.client_id);
     a.resource = NULL;
     T_EQ_INT(authorize(&a), 200);
-    T_CHECK(body_has("<script src=\"" ISSUER "/openloops/oauth/passkey.js\" defer></script>"));
+    T_CHECK(body_has("<form method=\"post\" action=\"" ISSUER "/openloops/authorize\" data-passkey=\"get\""));
     T_EQ_STR(attr_of("rp-id", v, sizeof v), RP_ID);
     teardown();
     g_public_url = ISSUER "/";
@@ -835,7 +837,7 @@ static void whole_trip(const char *public_url, const char *resource) {
         T_EQ_INT(do_login(&fl, "alice", PASSWORD), 200);
         take_page(&fl);
         // The consent page offers the passkey for this account.
-        T_CHECK(has_header("Content-Security-Policy", CSP_PASSKEY));
+        T_CHECK(has_header("Content-Security-Policy", CSP_TO));
         T_CHECK(body_has("data-passkey=\"create\""));
         char v[128], handle[32];
         uint8_t id[CB_UUID_BYTES];
@@ -850,7 +852,7 @@ static void whole_trip(const char *public_url, const char *resource) {
         T_EQ_INT(add_passkey(&fl, &c, &ok), 200);
         take_page(&fl);
         T_CHECK(body_has("<h1>Allow access?</h1>") && !body_has("data-passkey") && !body_has("<script"));
-        T_CHECK(has_header("Content-Security-Policy", CSP));   // nothing offered: the page without a script
+        T_CHECK(has_header("Content-Security-Policy", CSP_TO));   // nothing offered: the page without a script
         cb_passkey_row row;
         T_EQ_INT(auth_fakestore_passkey_at(g_ctx.store, 0, &row), CB_OK);
         T_EQ_STR(row.user_id, g_row.id);
@@ -879,7 +881,7 @@ static void whole_trip(const char *public_url, const char *resource) {
 
 static void add_then_sign_in_with_the_passkey(void) { whole_trip(ISSUER "/", RESOURCE); }
 
-// The same trip under a path prefix (issuer https://api.example/openloops): the page's script, its form actions, the
+// The same trip under a path prefix (issuer https://api.example/openloops): its form actions, the
 // relying party, the challenge's binding and the token's resource all hold with the prefix on the issuer.
 static void whole_trip_under_a_path_prefix(void) { whole_trip(ISSUER "/openloops", ISSUER "/openloops/mcp"); }
 
@@ -1245,7 +1247,7 @@ int main(void) {
     cb_log_init(CB_LOG_DEBUG, 2048);
     T_RUN(off_pages_match_the_golden);
     T_RUN(off_endpoint_pages_are_as_before);
-    T_RUN(off_has_no_script_and_no_steps);
+    T_RUN(off_has_no_steps);
     T_RUN(relying_party_of_the_issuer);
     T_RUN(on_the_pages_offer_a_passkey);
     T_RUN(add_then_sign_in_with_the_passkey);
