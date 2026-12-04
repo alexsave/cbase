@@ -86,10 +86,15 @@ nonzero "an option error"
 # TERM and INT sent to the client (a test's `kill`, a terminal's Ctrl-C to the process group the client
 # is in and the server's child is not) are forwarded to the child, which ends by it, and the client then
 # ends by the same signal. A call is held in the fake (gather n=2: the next GetObject waits for a second
-# one) so the child is alive when the signal comes; the second GetObject lets the fake go. The client
+# one) so the child is alive when the signal comes; the second GetObject lets the fake go. The signal is
+# sent only once the fake says the call is inside the gather (GET /_fake/gather, held 1): the server's
+# handler existing (a child of the server) says only that the call was accepted, and a signal sent then
+# could land before the CLI reaches the fake. The gap cases hold the child before its handlers are
+# set, so the fake never sees their call: they wait for the handler, as the gap needs. The client
 # ending by the signal proves little (a client that forwards nothing dies of TERM too): the child's end
 # is the check (the server has no child left).
 children() { pgrep -P "$RESIDENT_PID" 2> /dev/null | wc -l | tr -d ' '; }
+gather_held() { curl -fsS "$AWS_ENDPOINT_URL/_fake/gather" | sed -n 's/^held \([0-9]*\) .*/\1/p'; }
 # held_signal SIG NUM [gap]: with gap, the call's child is held 2 s before it sets its handlers
 # (aws_resident.py child(), CBASE_TEST_RESIDENT_SIGNAL_GAP_S), so the signal lands in the gap after the
 # fork, where the child still has the dispositions the server had (a background job's INT ignored).
@@ -103,9 +108,20 @@ held_signal() {
   held=$!
   until [ "$(children)" = 1 ] || [ $n -ge 50 ]; do sleep 0.1; n=$((n + 1)); done
   [ "$(children)" = 1 ] || fail "$what: the held call has no child in the server (the test would prove nothing)"
+  if [ -z "$gap" ]; then
+    n=0
+    until [ "$(gather_held)" = 1 ] || [ $n -ge 100 ]; do sleep 0.1; n=$((n + 1)); done
+    [ "$(gather_held)" = 1 ] || fail "$what: the held call never reached the fake's gather ($(curl -fsS "$AWS_ENDPOINT_URL/_fake/gather"))"
+  fi
+  local mark_log; mark_log=$(mark)
   kill "-$sig" "$held"
   wait "$held" 2> /dev/null || st=$?
-  [ "$st" = $((128 + num)) ] || fail "$what: the client ended with status $st, not $((128 + num))"
+  if [ "$st" != $((128 + num)) ]; then
+    # Explain itself: where the gather stood, and every call the fake answered since the signal.
+    { echo "--- the gather now: $(curl -fsS "$AWS_ENDPOINT_URL/_fake/gather")"; echo "--- the fake's calls since the signal:"
+      since "$mark_log"; echo "--- the call's stderr:"; cat "$t/sig.err"; } >&2
+    fail "$what: the client ended with status $st, not $((128 + num))"
+  fi
   n=0
   until [ "$(children)" = 0 ] || [ $n -ge 30 ]; do sleep 0.1; n=$((n + 1)); done
   [ "$(children)" = 0 ] || fail "$what: the CLI's child is still running 3 s after its client got the signal (not forwarded)"
