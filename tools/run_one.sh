@@ -21,7 +21,8 @@ cmd=$2
 base=${TMPDIR:-/tmp}
 run=$(mktemp -d "${base%/}/cbase-run-XXXXXX") || { echo "run_one: cannot make a run directory under $base" > "$log"; exit 1; }
 set -m
-(TMPDIR=$run; export TMPDIR; eval "$cmd") > "$log" 2>&1 &
+# stdin is /dev/null: a job of its own that read the terminal would stop on SIGTTIN for good.
+(TMPDIR=$run; export TMPDIR; eval "$cmd") < /dev/null > "$log" 2>&1 &
 child=$!
 exec 2> /dev/null   # bash's job notices ("Done", "Terminated") are not the run's output; the run's is in <log>
 stop() {   # stop <signal>: end the run's process group, remove the directory, die of <signal>

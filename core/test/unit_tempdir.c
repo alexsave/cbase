@@ -150,7 +150,7 @@ static void a_forked_childs_exit_leaves_its_parents_directories(void) {
 // tp_rm_tree handed a link as its root removes the link, never what it names (nftw with FTW_PHYS still descends a
 // symlinked root on macOS).
 static void a_root_that_is_a_link_is_removed_as_a_link(void) {
-    char outside[PATH_MAX], d[PATH_MAX], link[PATH_MAX + 8];
+    char outside[PATH_MAX], d[PATH_MAX], link[PATH_MAX + 16];
     outside_dir(outside, sizeof outside);
     T_EQ_INT(tp_tempdir(d, sizeof d), 0);
     snprintf(link, sizeof link, "%s/root-link", d);
