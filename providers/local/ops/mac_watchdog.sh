@@ -20,7 +20,9 @@
 #     $CONF_DIR/healthcheck-url, or to that URL + "/fail" with the issues (on battery, disk full,
 #     Tailscale down, pf rules that do not load, the public name's A record not pointing at the house, the public
 #     name not answering through the router, Wi-Fi on an address other than its hardware one; in tunnel mode instead:
-#     cloudflared not connected after a restart, the public name not answering through Cloudflare). The switch alerts when check-ins stop or fail. The line
+#     cloudflared not connected after a restart, a name the tunnel serves not answering through Cloudflare; the router's
+#     checks stay for the public name unless the tunnel serves it too; the public name's certificate on 443 expiring
+#     within CERT_WARN_DAYS). The switch alerts when check-ins stop or fail. The line
 #     carries the house's public IPv4 address (the router forwards 22 to the Mac) and the Mac's stable IPv6
 #     address, so the switch's dashboard shows where to SSH when Tailscale is down.
 #
@@ -54,6 +56,7 @@ REBOOT_AFTER=6
 MIN_SECONDS_BETWEEN_REBOOTS=21600
 SHUTDOWN_BATTERY_PCT=8
 DISK_ALERT_PCT=90
+CERT_WARN_DAYS=21
 LOG_CAP_BYTES=5242880
 LOG_KEEP_BYTES=1048576
 
@@ -207,7 +210,21 @@ fi
 tailscale_ip=$(tailscale ip -4 2>/dev/null | head -1)
 
 tunnel_name=""
-[ -s "$TUNNEL_FILE" ] && tunnel_name=$(head -1 "$TUNNEL_FILE")
+tunnel_names=""
+domain=""
+[ -s "$DOMAIN_FILE" ] && domain=$(head -1 "$DOMAIN_FILE")
+if [ -s "$TUNNEL_FILE" ]; then
+    tunnel_name=$(head -1 "$TUNNEL_FILE")
+    # The names the tunnel serves (a file from before the names were listed: the public name).
+    tunnel_names=$(tail -n +2 "$TUNNEL_FILE")
+    [ -n "$tunnel_names" ] || tunnel_names=$domain
+fi
+# The public name goes through the router (its A record, the forwards, the Wi-Fi address they follow, Caddy's own
+# certificate) unless the tunnel serves it too: an app's own name in the tunnel leaves the public name as it was.
+public_tunneled=0
+for name in $tunnel_names; do
+    [ "$name" != "$domain" ] || public_tunneled=1
+done
 
 # ---- the tunnel (tunnel mode) -------------------------------------------------
 # cloudflared's /ready answers 200 while it holds at least one connection to Cloudflare.
@@ -226,8 +243,7 @@ fi
 # ---- the public name's A record ----------------------------------------------
 
 ipv4=$(public_ipv4)
-if [ -z "$tunnel_name" ] && [ -s "$DOMAIN_FILE" ] && [ -n "$ipv4" ]; then
-    domain=$(cat "$DOMAIN_FILE")
+if [ "$public_tunneled" = 0 ] && [ -n "$domain" ] && [ -n "$ipv4" ]; then
     # Asked of a public resolver, so the answer is what visitors get. No answer is not an alarm.
     dns_ipv4=$(dig +short +time=5 +tries=2 A "$domain" @1.1.1.1 2>/dev/null | grep -E '^[0-9]+(\.[0-9]+){3}$' | head -1)
     if [ -n "$dns_ipv4" ] && [ "$dns_ipv4" != "$ipv4" ]; then
@@ -238,18 +254,13 @@ fi
 # ---- the front door, through the router -----------------------------------------
 # The whole path a visitor takes: the house's address, the router's port forward, the Mac's firewall, Caddy.
 
-if [ -n "$tunnel_name" ]; then
-    # In tunnel mode the visitor's path is Cloudflare, the tunnel, Caddy's door on loopback: each name the tunnel
-    # serves is asked by the name alone (a file from before the names were listed: the public name).
-    tunnel_names=$(tail -n +2 "$TUNNEL_FILE")
-    [ -n "$tunnel_names" ] || tunnel_names=$(cat "$DOMAIN_FILE" 2>/dev/null)
-    for name in $tunnel_names; do
-        if ! curl -fsS -m 10 -o /dev/null "https://$name/" 2>/dev/null; then
-            add_issue "https://$name does not answer through Cloudflare (tunnel $tunnel_name)"
-        fi
-    done
-elif [ -s "$DOMAIN_FILE" ] && [ -n "$ipv4" ]; then
-    domain=$(cat "$DOMAIN_FILE")
+# In tunnel mode each name the tunnel serves is asked by the name alone: Cloudflare, the tunnel, Caddy's door.
+for name in $tunnel_names; do
+    if ! curl -fsS -m 10 -o /dev/null "https://$name/" 2>/dev/null; then
+        add_issue "https://$name does not answer through Cloudflare (tunnel $tunnel_name)"
+    fi
+done
+if [ "$public_tunneled" = 0 ] && [ -n "$domain" ] && [ -n "$ipv4" ]; then
     if ! curl -fsS -m 10 -o /dev/null --resolve "$domain:443:$ipv4" "https://$domain/" 2>/dev/null; then
         add_issue "https://$domain does not answer through the router ($ipv4:443)"
     fi
@@ -261,10 +272,10 @@ fi
 # stranger to the router (macOS 27's upgrade turned one on at the first house). Where the router was set up
 # for a fixed private address instead (nobody at the Mac to turn it off), $CONF_DIR/wifi-mac names it.
 
-# In tunnel mode nothing at the router points at the Mac, so its Wi-Fi address may change freely.
+# With the public name in the tunnel nothing at the router points at the Mac, so its Wi-Fi address may change freely.
 
 wdev=$(wifi_device)
-if [ -z "$tunnel_name" ] && [ -n "$wdev" ]; then
+if [ "$public_tunneled" = 0 ] && [ -n "$wdev" ]; then
     cur_mac=$(ifconfig "$wdev" | awk '$1 == "ether" { print $2 }')
     if [ -s "$WIFI_MAC_FILE" ]; then
         want_mac=$(tr -d ' \n' < "$WIFI_MAC_FILE")
@@ -276,6 +287,19 @@ if [ -z "$tunnel_name" ] && [ -n "$wdev" ]; then
         if [ -n "$hw_mac" ] && [ -n "$cur_mac" ] && [ "$hw_mac" != "$cur_mac" ]; then
             add_issue "Wi-Fi uses $cur_mac, not its hardware address $hw_mac: the router's port forwards miss it (System Settings > Wi-Fi > Details > Private Wi-Fi address: Off, OK, then Wi-Fi off and on)"
         fi
+    fi
+fi
+
+# ---- the public name's certificate ----------------------------------------------
+# Caddy renews the public name's Let's Encrypt certificate only through the router's ports 80 and 443. Where those
+# are closed (the TDS house) it runs out: warn CERT_WARN_DAYS ahead, with the date, while the name goes through the
+# router. Asked of Caddy on this Mac (SNI the public name); no answer is not an alarm here (the front door says it).
+
+if [ "$public_tunneled" = 0 ] && [ -n "$domain" ]; then
+    cert=$(echo | openssl s_client -connect 127.0.0.1:443 -servername "$domain" 2>/dev/null)
+    cert_end=$(printf '%s\n' "$cert" | openssl x509 -noout -enddate 2>/dev/null | sed 's/^notAfter=//')
+    if [ -n "$cert_end" ] && ! printf '%s\n' "$cert" | openssl x509 -noout -checkend $((CERT_WARN_DAYS * 86400)) > /dev/null 2>&1; then
+        add_issue "the certificate for $domain expires $cert_end (within $CERT_WARN_DAYS days) and renews only through the router's ports 80 and 443: MAC_RUNBOOK.md \"The old name's certificate\""
     fi
 fi
 

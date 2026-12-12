@@ -15,9 +15,10 @@
 #
 # --host NAME also serves the app at the root of its own name (openloops.alexsave.com) on Caddy's tunnel door
 # (127.0.0.1:8780, mac_tunnel.sh), from mac_app_host.caddy into /etc/cbase-mac/hosts/<name>.caddy, and a new env file
-# then names https://NAME as CBASE_PUBLIC_URL (the issuer) and allows the public name's origin, whose prefix keeps
-# working. An env file that exists is never rewritten: install says which lines to change by hand. An install
-# without --host leaves a host site that exists as it is; remove takes it out.
+# then names https://NAME as CBASE_PUBLIC_URL (the issuer) and allows both origins, NAME's and the public name's,
+# whose prefix keeps working. An env file that exists is never rewritten: install says which lines to change by
+# hand, in two phases (the allowed origins first, the issuer once NAME answers from outside). An install without
+# --host leaves a host site that exists as it is; remove takes it out.
 #
 # Needs mac_setup.sh run with the public name first: it installs Caddy (com.cbase.mac-caddy, whose plist names the
 # public name and HOME) and the main Caddyfile, which imports /etc/cbase-mac/sites/*.caddy.
@@ -355,6 +356,7 @@ do_install() {
         [[ $APP_HOST =~ ^[a-z0-9]([a-z0-9-]{0,62}\.)+[a-z]{2,63}$ ]] || die "--host '$APP_HOST' is not a lowercase hostname"
         [ "$APP_HOST" != "$HOST" ] || die "--host $APP_HOST is the public name itself: the app is under its prefix there"
         PUBLIC_URL="https://$APP_HOST"
+        ORIGINS="https://$APP_HOST,https://$HOST"
     else
         PUBLIC_URL="https://$HOST$PREFIX"
     fi
@@ -385,17 +387,24 @@ do_install() {
         [[ $SECRET =~ ^[0-9a-f]{64}$ ]] || die "openssl rand gave no secret"
         fill mac_app.env > "$STAGE/env"
         # At its own name the issuer is that name, and the page still served under the public name's prefix opens its
-        # socket from the public name's origin, which serve then allows.
-        [ -z "$APP_HOST" ] || echo "CBASE_ALLOWED_ORIGINS=https://$HOST" >> "$STAGE/env"
+        # socket from the public name's origin: both are allowed (serve's own origin always is, so listing it costs
+        # nothing and keeps the line the same in both phases of a move).
+        [ -z "$APP_HOST" ] || echo "CBASE_ALLOWED_ORIGINS=$ORIGINS" >> "$STAGE/env"
         put_file "$STAGE/env" 600 "$me" "$ENVF"
         echo "written, with a new CBASE_JWT_SECRET; check every key:"
     fi
     sed -n 's/^\(CBASE_JWT_SECRET\)=.\{1,\}$/\1=(set)/; s/^\(CBASE_JWT_SECRET\)=$/\1=(empty: fill it, openssl rand -hex 32)/; /^[A-Z_]*=/s/^/  /p' "$ROOT$ENVF"
+    # A move to its own name, in two phases, each an edit of the env file (sudo -e) and a restart of the job: first
+    # both origins allowed, so the page's socket opens at either name while the issuer is still the old one; then,
+    # once https://NAME answers from outside (mac_tunnel.sh), the issuer.
+    if [ -n "$APP_HOST" ] && [ "$(env_get CBASE_ALLOWED_ORIGINS "$ROOT$ENVF")" != "$ORIGINS" ]; then
+        echo "WARN: phase 1 of the move to $APP_HOST, now (sudo -e $ENVF, then sudo launchctl kickstart -k system/$LABEL):"
+        echo "        CBASE_ALLOWED_ORIGINS=$ORIGINS"
+    fi
     if [ -n "$APP_HOST" ] && [ "$(env_get CBASE_PUBLIC_URL "$ROOT$ENVF")" != "https://$APP_HOST" ]; then
-        echo "WARN: $ENVF names CBASE_PUBLIC_URL=$(env_get CBASE_PUBLIC_URL "$ROOT$ENVF"); for --host $APP_HOST set these two lines in it"
-        echo "      (sudo -e $ENVF), then restart the job (sudo launchctl kickstart -k system/$LABEL):"
+        echo "WARN: phase 2, once https://$APP_HOST answers from outside (mac_tunnel.sh install $APP_HOST): the issuer"
+        echo "      (sudo -e $ENVF, then sudo launchctl kickstart -k system/$LABEL; then the connector at the new name):"
         echo "        CBASE_PUBLIC_URL=https://$APP_HOST"
-        echo "        CBASE_ALLOWED_ORIGINS=https://$HOST"
     fi
 
     step "The log: $LOG, capped by the watchdog"
