@@ -339,9 +339,15 @@ bool           cb_js_mcp_result_failed(const cb_mcp_result *r);
 // THE ANSWERS: each a whole JSON-RPC response appended to b, with the id's bytes as the request
 // sent them (n 0: null). CB_OK, or CB_E_NOMEM.
 int cb_js_mcp_error(cb_buf *b, cb_span id, int code, const char *message);
-// initialize: {protocolVersion, capabilities {tools {}}, serverInfo {name, version}, instructions?}.
-int cb_js_mcp_initialize(cb_buf *b, cb_span id, const char *protocol_version, const char *name, const char *version,
-                         const char *instructions);
+// Who the server says it is (MCP 2025-11-25, Implementation). NULL for what is left out; name and version are always there.
+typedef struct {
+    const char *name, *title, *version, *description, *website;
+    const unsigned char *icon_png;   // one icon, a whole PNG that cb_mcp_check passed
+    size_t icon_len;
+} cb_js_mcp_server;
+// initialize: {protocolVersion, capabilities {tools {}}, serverInfo {name, title?, version, description?, websiteUrl?,
+// icons? [{src: a data: URL, mimeType, sizes}]}, instructions?}.
+int cb_js_mcp_initialize(cb_buf *b, cb_span id, const char *protocol_version, const cb_js_mcp_server *who, const char *instructions);
 int cb_js_mcp_empty_result(cb_buf *b, cb_span id);   // ping: {}
 // tools/list: {tools: [{name, title?, description?, annotations {readOnlyHint, destructiveHint,
 // idempotentHint}, inputSchema}..]} in table order.

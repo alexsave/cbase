@@ -99,6 +99,13 @@ static int check_params(const cb_mcp_param *ps, int n, int depth, const char *wh
     return CB_OK;
 }
 
+// A square PNG of at most MCP_ICON_MAX bytes: its signature, then IHDR first, with one width and height.
+#define MCP_ICON_MAX 10000
+static bool icon_ok(const char *png, const unsigned long *len) {
+    static const char SIG[] = "\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    return len && *len >= 33 && *len <= MCP_ICON_MAX && memcmp(png, SIG, 16) == 0 && memcmp(png + 16, png + 20, 4) == 0;
+}
+
 int cb_mcp_check(const cb_app *app, char *err, size_t cap) {
     if (!app || (app->n_mcp_tools == 0 && !app->mcp_tools)) return CB_OK;
     const char *an = app->name ? app->name : "";
@@ -113,6 +120,10 @@ int cb_mcp_check(const cb_app *app, char *err, size_t cap) {
     }
     if (app->mcp_max_body > CB_ROUTE_MAX_BODY) {
         snprintf(err, cap, "the app %s's mcp_max_body is over %zu bytes (CB_ROUTE_MAX_BODY)", an, (size_t)CB_ROUTE_MAX_BODY);
+        return CB_E_INVALID;
+    }
+    if (app->mcp_icon_png && !icon_ok(app->mcp_icon_png, app->mcp_icon_len)) {
+        snprintf(err, cap, "the app %s's mcp_icon_png is not a square PNG of at most %d bytes, with its length in mcp_icon_len", an, MCP_ICON_MAX);
         return CB_E_INVALID;
     }
     for (int i = 0; i < app->n_mcp_tools; i++) {
@@ -332,8 +343,16 @@ static void dispatch(cb_ctx *ctx, const cb_user *who, const cb_js_mcp_msg *m, cb
         char pv[32];
         if (cb_mcp_arg_str(m->params, "protocolVersion", pv, sizeof pv, NULL) != CB_OK || !version_supported(pv))
             cb_strlcpy(pv, VERSIONS[0], sizeof pv);
-        rc = cb_js_mcp_initialize(&b, m->id, pv, app->mcp_name ? app->mcp_name : app->name, ctx->version ? ctx->version : CB_VERSION,
-                                  app->mcp_instructions);
+        const cb_js_mcp_server me = {
+            .name = app->mcp_name ? app->mcp_name : app->name,
+            .title = app->mcp_title,
+            .version = ctx->version ? ctx->version : CB_VERSION,
+            .description = app->mcp_description,
+            .website = app->mcp_website,
+            .icon_png = (const unsigned char *)app->mcp_icon_png,
+            .icon_len = app->mcp_icon_png ? *app->mcp_icon_len : 0,
+        };
+        rc = cb_js_mcp_initialize(&b, m->id, pv, &me, app->mcp_instructions);
     } else if (strcmp(m->method, "ping") == 0) {
         rc = cb_js_mcp_empty_result(&b, m->id);
     } else if (strcmp(m->method, "tools/list") == 0) {
