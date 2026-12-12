@@ -12,7 +12,10 @@
 # Mutation checks (each made in turn, the test red on the assertion named, then restored): the tunnel log's pattern
 # dropped from capped_logs -> "the tunnel's log is kept"; awk's dedupe dropped -> "each log is listed once"; the
 # validate's "!" dropped -> "a file validate refuses is not installed"; the cp to .prev dropped -> "the old file is
-# kept as .prev"; restore_caddyfile's mv made a no-op -> "restore puts the old file back".
+# kept as .prev"; restore_caddyfile's mv made a no-op -> "restore puts the old file back"; public_route
+# reading the tunnel file's first line too -> "the tunnel's own name line is not a name it serves"; its grep without -x
+# -> "a name that only contains the public name is not it"; its no-router branch dropped -> "no-router: neither the
+# router nor Cloudflare is expected".
 # shellcheck disable=SC2016
 set -u
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -63,6 +66,21 @@ if [ -x "$real" ]; then
 else
     echo "skip: caddy is not installed, so the real validate checks did not run"
 fi
+
+# ---- public_route --------------------------------------------------------------------------
+mkdir "$tmp/conf"
+route() { public_route us-east-3.example.com "$tmp/conf"; }
+check "no tunnel file: the public name goes through the router" "$(route)" "router"
+printf 'us-east-3\nopenloops.example.com\n' > "$tmp/conf/tunnel"
+check "a tunnel that serves an app's name alone leaves the public name to the router" "$(route)" "router"
+touch "$tmp/conf/no-router"
+check "no-router: neither the router nor Cloudflare is expected" "$(route)" "none"
+printf 'us-east-3\nus-east-3.example.com\nopenloops.example.com\n' > "$tmp/conf/tunnel"
+check "a public name among the tunnel's names goes through Cloudflare, no-router or not" "$(route)" "tunnel"
+rm "$tmp/conf/no-router"; printf 'us-east-3.example.com\nopenloops.example.com\n' > "$tmp/conf/tunnel"
+check "the tunnel's own name line is not a name it serves" "$(route)" "router"
+printf 'us-east-3\nx.us-east-3.example.com\n' > "$tmp/conf/tunnel"
+check "a name that only contains the public name is not it" "$(route)" "router"
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"
