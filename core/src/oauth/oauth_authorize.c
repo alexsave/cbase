@@ -318,8 +318,8 @@ static void view_offer(cb_page_view *v, const passkey_offer *o) {
 
 // The login page with `status`; `error` is its visible line (NULL: none); retry_s > 0 adds Retry-After. With passkeys
 // on it offers one, but on a 429: an address past its bucket is shown no new ceremony (and costs no write).
-// `typed` is the username to give back, and only step_login gives one: it passed the form's token, so no link or other site can
-// fill in the field, and it is the same for a name that has an account and one that has none, so it tells nobody which it was.
+// `typed` is the username to give back, and only step_login gives one, after the form's token passed: a plain link to a GET
+// fills in nothing. It is the same for a name that has an account and one that has none, so it tells nobody which it was.
 static void render_login(const cb_ctx *ctx, const azq *a, cb_http_res *res, int status, const char *error, int retry_s, const char *typed) {
     uint8_t bind[32];
     char csrf[CB_OAUTH_FORM_TOKEN_MAX], host[256];
