@@ -2968,3 +2968,10 @@ Then a change of internet provider. These were made on scratch copies of provide
 - mac_watchdog.sh: cloudflared not restarted -> `new provider: a tunnel still down after the gap is restarted, and the check-in is healthy`.
 - mac_watchdog.sh: the house's address written in -> `new provider: the status line carries the new address`, `new provider with a router that forwards: the old A record is an alarm that names the new address`.
 - A LAN address in mac_tunnel.yml, a public one in MAC_RUNBOOK.md, the Tailscale one in mac_watchdog.sh -> `no file holds a house's address`; a 2601: address in mac_pf.conf -> `no file holds a global IPv6 address` (mac_network_test.sh).
+
+Then the third review of ebce4ca0 (W1-W3), on scratch copies as well:
+
+- mac_tunnel.sh: zone_ns starting at the name itself -> `the new name is never asked of the public resolver, only its zone is`; starting at the parent even when that is a top-level domain -> `a name that is the zone itself asks its own zone's name server`.
+- mac_tunnel.sh: the script's login not recorded, or its record left behind -> `a login made by a run whose Verify failed is deleted by the later run that passes, with its record`; the record believed without comparing the checksum -> `a login that has replaced the script's since is not the script's, and stays`; any login taken for the script's -> `a login from before any run stays through a failed run and the one that passes`.
+- mac_tunnel.sh: remove not asking whether the job is gone, or going on when it is not -> `a job that will not unload: remove says so, not unloaded, and changes nothing`; not waiting for it -> `remove waits for a job that drains for 45 s`.
+- mac_tunnel.sh: remove not reading dns-before -> `a second remove lists the DNS names again, and says the job was not loaded`.
