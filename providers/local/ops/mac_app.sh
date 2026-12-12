@@ -526,9 +526,15 @@ do_remove() {
     if [ -n "$appname" ] && [ -s "$ROOT$CONF/tunnel" ] && tail -n +2 "$ROOT$CONF/tunnel" | grep -qxF "$appname"; then
         awk -v n="$appname" 'NR == 1 || $0 != n' "$ROOT$CONF/tunnel" > "$STAGE/tunnel"
         put_file "$STAGE/tunnel" 644 root:wheel "$CONF/tunnel"
+        local left
+        left="$(tail -n +2 "$ROOT$CONF/tunnel" | tr '\n' ' ')"
         echo "$appname left the watchdog's tunnel names ($CONF/tunnel). The tunnel still routes it to Caddy's door, which"
-        echo "now answers 404 there: sudo providers/local/ops/mac_tunnel.sh install <the names left> --replace, and delete"
-        echo "the DNS record of $appname at Cloudflare."
+        echo "now answers 404 there; delete the DNS record of $appname at Cloudflare, and:"
+        if [ -n "${left// /}" ]; then
+            echo "  sudo providers/local/ops/mac_tunnel.sh install ${left% } --replace"
+        else
+            echo "  sudo providers/local/ops/mac_tunnel.sh remove   (it was the tunnel's last name)"
+        fi
     fi
     echo "Kept: the data in $DATA, the env file $ENVF and the log $LOG."
     echo "Delete them by hand once they are not wanted: rm -r $DATA $ENVF $LOG"
