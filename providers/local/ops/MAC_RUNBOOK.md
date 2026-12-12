@@ -98,7 +98,7 @@ Cloudflare's side (Alex, once):
 |---|---|
 | names | the installed ones (`/etc/cbase-mac/tunnel`) and the ones given; `--replace` drops the others, and only it; the public name only with `--public-name`; refused while any Caddy site still names the visitor by `{remote_host}` |
 | login | `cloudflared tunnel login` as the user, once: `~/.cloudflared/cert.pem`, which can make tunnels and DNS records anywhere in the zone; it prints a URL to open in a browser on any machine |
-| tunnel | `cloudflared tunnel create <server>` once, its credentials written into the user's `~/.cloudflared` and copied (a regular file, never a link) into `/etc/cbase-mac/cloudflared/<id>.json`: root's, 0640, the user's group may read, in a 0750 directory |
+| tunnel | `cloudflared tunnel create <server>` once, its credentials written into the user's `~/.cloudflared` and copied (a regular file, never a link) into `/etc/cbase-mac/cloudflared/<id>.json`: the user's, 0400, so only that user (and root) can read the tunnel's secret; the directory is root's (0755), so the user can neither replace the file nor put a link in its place; `config.yml` and `dns-before` hold no secret (root's, 0644) |
 | config | `config.yml` from `mac_tunnel.yml`, one rule per name to `http://127.0.0.1:8780`, anything else 404; written beside it, checked by `cloudflared tunnel ingress validate` and `ingress rule` for each name, then renamed into place; a refused one leaves the installed one as it is |
 | job | `com.cbase.mac-tunnel`, as the user, (re)loaded on every install so it runs this config; `ExitTimeOut` 40 s for cloudflared's 30 s grace period; its log `~/Library/Logs/cbase-mac-tunnel.log`, capped by the watchdog; then `http://127.0.0.1:20241/ready` waited for: without it, install stops with DNS and the watchdog untouched |
 | DNS | each name's records before, from public DNS, kept in `/etc/cbase-mac/cloudflared/dns-before` (once per name); then `cloudflared tunnel route dns --overwrite-dns`: a proxied CNAME to `<id>.cfargotunnel.com`; a failure says which names moved, which failed and which were not tried |
@@ -167,7 +167,7 @@ What a name of its own changes for a cbase app (openloops, on cbase `1aa94082`):
 | OAuth tokens | a token's audience is `<issuer>/mcp` (docs/OAUTH.md), so when the issuer moves, tokens issued before are refused (`401 invalid_token`), and so are their refreshes: the connector is removed and added again at the new name | the same |
 | openloops' Google sign-in (`OL_GOOGLE_CLIENT_ID`) | its redirect URI is `CBASE_PUBLIC_URL` + `/v1/google/callback` (openloops `src/server/gconnect.c`), so `https://<its name>/v1/google/callback` must be an authorized redirect URI of the Google OAuth client before the issuer moves | the old URI stops being sent once it moves |
 
-The move of openloops to `openloops.alexsave.com`, in order (each step is Alex's; none changes the issuer until step 8):
+The move of openloops to `openloops.alexsave.com`, in order (each step is Alex's; none changes the issuer until step 9):
 
 1. Google Cloud Console, the OAuth client of `OL_GOOGLE_CLIENT_ID`: add `https://openloops.alexsave.com/v1/google/callback` to the authorized redirect URIs, keeping the old one.
 2. Cloudflare's side of "The Cloudflare Tunnel" (the zone active, the settings).
@@ -176,22 +176,23 @@ The move of openloops to `openloops.alexsave.com`, in order (each step is Alex's
 5. Phase 1, now: `sudo -e /etc/cbase-mac/apps/openloops.env`, `CBASE_ALLOWED_ORIGINS=https://openloops.alexsave.com,https://us-east-3.alexsave.com`; `sudo launchctl kickstart -k system/com.cbase.app.openloops`.
 6. `sudo providers/local/ops/mac_tunnel.sh install openloops.alexsave.com` (the public name stays out): the login URL once, and every Verify line OK; `cert.pem` is deleted at the end.
 7. From outside (the checks below, phase 1 column): the page loads and signs in, the socket opens, and the OAuth metadata still names the old issuer.
-8. Phase 2: `sudo -e /etc/cbase-mac/apps/openloops.env`, `CBASE_PUBLIC_URL=https://openloops.alexsave.com`; `sudo launchctl kickstart -k system/com.cbase.app.openloops`.
-9. claude.ai: remove the openloops connector and add it again as `https://openloops.alexsave.com/mcp`.
-10. From outside again (phase 2 column), and over Tailscale at the old name.
+8. Before phase 2, the deploy script: `git -C ~/Dev/cbase pull` (cbase main with this change merged), read `~/ol-deploy.proposed.diff`, run `bash ~/ol-deploy.proposed_test.sh` (all passed), then `cp -p ~/ol-deploy.sh ~/ol-deploy.before-move.sh && install -m 700 ~/ol-deploy.proposed.sh ~/ol-deploy.sh`. Without it, the first deploy after phase 2 fails its health check and goes back by itself (the bullets at the end of this section).
+9. Phase 2: `sudo -e /etc/cbase-mac/apps/openloops.env`, `CBASE_PUBLIC_URL=https://openloops.alexsave.com`; `sudo launchctl kickstart -k system/com.cbase.app.openloops`.
+10. claude.ai: remove the openloops connector and add it again as `https://openloops.alexsave.com/mcp`.
+11. From outside again (phase 2 column), and over Tailscale at the old name.
 
-In the interval between steps 6 and 8, the new name serves the app with the old issuer: the page loads at `https://openloops.alexsave.com/`, signs in (same-origin requests, no issuer in them) and opens its socket (its origin is allowed since step 5); the OAuth metadata at the new name names the old issuer and resource (`https://us-east-3.alexsave.com/openloops`), so the connector stays at the old name until step 9; Google sign-in still sends the old redirect URI.
+In the interval between steps 6 and 9, the new name serves the app with the old issuer: the page loads at `https://openloops.alexsave.com/`, signs in (same-origin requests, no issuer in them) and opens its socket (its origin is allowed since step 5); the OAuth metadata at the new name names the old issuer and resource (`https://us-east-3.alexsave.com/openloops`), so the connector stays at the old name until step 10; Google sign-in still sends the old redirect URI.
 
 Rollback, in order (each Alex's):
 
-1. Before step 8: nothing in openloops changed but the allowed origins. `sudo providers/local/ops/mac_tunnel.sh remove`, then delete the `openloops` record at Cloudflare (it prints the records before); the old name never left its A record.
-2. After step 8: the env file back to `CBASE_PUBLIC_URL=https://us-east-3.alexsave.com/openloops` (the allowed-origins line can stay), kickstart the job, and the connector back to `https://us-east-3.alexsave.com/openloops/mcp` (a new sign-in); then step 1 if the tunnel goes too.
+1. Before step 9: nothing in openloops changed but the allowed origins. `sudo providers/local/ops/mac_tunnel.sh remove`, then delete the `openloops` record at Cloudflare (it prints the records before); the old name never left its A record.
+2. After step 9: the env file back to `CBASE_PUBLIC_URL=https://us-east-3.alexsave.com/openloops` (the allowed-origins line can stay), kickstart the job, and the connector back to `https://us-east-3.alexsave.com/openloops/mcp` (a new sign-in); then step 1 if the tunnel goes too.
 3. The Google redirect URIs can keep both entries.
 A rollback to the old name needs its certificate: until 2027-02-24, or after the step of "The old name over Tailscale, and its certificate".
 
 Checks from outside (a phone on cellular, Tailscale off; or cbase-vm through SSM Run Command):
 
-| check | phase 1 (after step 6) | phase 2 (after step 8) |
+| check | phase 1 (after step 6) | phase 2 (after step 9) |
 |---|---|---|
 | `curl -sI https://openloops.alexsave.com/` | 200, with `cf-ray` | the same |
 | the page, from Cloudflare and at the door (on the Mac): `curl -s --compressed https://openloops.alexsave.com/ \| shasum -a 256` and `curl -s --compressed -H 'Host: openloops.alexsave.com' http://127.0.0.1:8780/ \| shasum -a 256` | the same sum (`mac_tunnel.sh` Verify does this) | the same |
@@ -207,11 +208,11 @@ Checks from outside (a phone on cellular, Tailscale off; or cbase-vm through SSM
 
 After a rollback: the old name's checks over Tailscale, and the connector at the old name.
 
-`~/ol-deploy.sh` (Alex's, not in this repo) after the move, three changes:
+`~/ol-deploy.sh` (Alex's, not in this repo) after the move needs three changes, made in `~/ol-deploy.proposed.sh` (the diff in `~/ol-deploy.proposed.diff`, its test `~/ol-deploy.proposed_test.sh` on scratch fixtures); step 8 installs it:
 
-- `MAC_APP` points at `openloops-o1`'s cbase, whose `mac_app.sh upgrade` takes the prefix from `CBASE_PUBLIC_URL`: after step 8 that is empty, the health check asks `https://us-east-3.alexsave.com/health`, gets Caddy's 404, and the deploy runs `--back` by itself. Point `MAC_APP` at a cbase checkout with this change (main, once merged).
-- Its own `health()` asks 443 with `--resolve`, which fails after 2027-02-24: ask the door instead, `curl -s -m 5 -H "Host: openloops.alexsave.com" http://127.0.0.1:8780/health`.
-- `--back` copies the env file kept by the last deploy over the live one: a deploy made before step 8 and undone after it would move the issuer back silently. Take a deploy (or copy the env into `rollback/` by hand) right after step 8, or have `--back` keep the live `CBASE_PUBLIC_URL`.
+- `MAC_APP` pointed at `openloops-o1`'s cbase, whose `mac_app.sh upgrade` takes the prefix from `CBASE_PUBLIC_URL`: after phase 2 that is empty, the health check asks `https://us-east-3.alexsave.com/health`, gets Caddy's 404, and the deploy runs `--back` by itself. The proposal names `~/Dev/cbase`'s (main, with this change) in the one variable `MAC_APP`.
+- Its own `health()` asked 443 with `--resolve`, which fails after 2027-02-24. The proposal's rule: once openloops has its host site (`/etc/cbase-mac/hosts/openloops.caddy`, step 4), it asks the tunnel listener, `http://127.0.0.1:8780/health` with `Host: openloops.alexsave.com` (no TLS, and it answers before the tunnel exists); without that site, 443 as before.
+- `--back` copied the env file kept by the last deploy over the live one, so a deploy made before phase 2 and undone after it would move the issuer back silently. The proposal compares that one key, `CBASE_PUBLIC_URL`, between the live env and the kept one (it prints only `same` or `differs`, never a value), and refuses with `differs` unless `--back --allow-issuer-change` is given.
 
 ## Running a cbase app
 
