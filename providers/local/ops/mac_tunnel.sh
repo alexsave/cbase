@@ -4,6 +4,7 @@
 # to Caddy's tunnel door on 127.0.0.1:8780, so the router forwards nothing.
 #
 #   sudo providers/local/ops/mac_tunnel.sh install <name> [<name>...] [--name <tunnel name>] [--user $SUDO_USER]
+#        [--public-name] [--keep-login]
 #   sudo providers/local/ops/mac_tunnel.sh status
 #   sudo providers/local/ops/mac_tunnel.sh remove
 #
@@ -13,7 +14,15 @@
 # proxied CNAME, replacing an A record of the same name), loads com.cbase.mac-tunnel, and turns the watchdog's tunnel
 # mode on (/etc/cbase-mac/tunnel: the tunnel's name, then the names). Each name must answer at Caddy's tunnel door
 # first: the server's public name (mac_setup.sh), or an app's own (mac_app.sh install --host). The tunnel is named for
-# the first name's first label unless --name says. remove unloads the job and turns tunnel mode off; the tunnel, its credentials and the
+# the server (the public name's first label, us-east-3) unless --name says.
+#
+# The server's own public name (/etc/cbase-mac/domain) is refused unless --public-name is given: it keeps its own A
+# record, DNS only, and its own way in (the router, Tailscale), so it stays a rollback that does not depend on the
+# tunnel; the watchdog then keeps checking it as before. Verify also compares each name's page through Cloudflare with
+# the page at Caddy's door, byte for byte (decoded), so a Cloudflare feature that rewrites pages is caught. When every
+# Verify line is OK, the account login (~/.cloudflared/cert.pem, which can make tunnels and DNS records anywhere in the
+# zone) is deleted: running the tunnel needs only its credentials, and a later install logs in again. --keep-login
+# keeps it. remove unloads the job and turns tunnel mode off; the tunnel, its credentials and the
 # DNS record stay, and it says how to point the name back at the house.
 #
 # Needs: the public name's zone on Cloudflare (its nameservers switched to Cloudflare's), brew install cloudflared,
@@ -34,7 +43,7 @@ READY_TRIES=30
 
 die() { echo "mac_tunnel.sh: $*" >&2; exit 1; }
 step() { printf '==> %s\n' "$*"; }
-usage() { sed -n '6,8p' "$0" | sed 's/^# *//' >&2; exit 1; }
+usage() { sed -n '6,9p' "$0" | sed 's/^# *//' >&2; exit 1; }
 
 [ $# -ge 1 ] || usage
 VERB=$1
@@ -51,8 +60,12 @@ case "$VERB" in
     status|remove) ;;
     *) usage ;;
 esac
-TNAME="" TUSER="" ROOT=""
+TNAME="" TUSER="" ROOT="" PUBLIC_OK=0 KEEP_LOGIN=0
 while [ $# -gt 0 ]; do
+    case "$1" in
+        --public-name) PUBLIC_OK=1; shift; continue ;;
+        --keep-login) KEEP_LOGIN=1; shift; continue ;;
+    esac
     [ $# -ge 2 ] || die "$1 needs a value"
     case "$1" in
         --name) TNAME=$2 ;;
@@ -75,6 +88,7 @@ CONF=/etc/cbase-mac
 CFDIR=$CONF/cloudflared
 CONFIG=$CFDIR/config.yml
 MARKER=$CONF/tunnel
+DOMAIN_FILE=$CONF/domain
 CADDYFILE=$CONF/Caddyfile
 CAPPED=$CONF/capped-logs
 PLIST=/Library/LaunchDaemons/$LABEL.plist
@@ -122,6 +136,15 @@ ready() {
     curl -fsS -m 5 -o /dev/null "http://$METRICS/ready" 2>/dev/null
 }
 
+# The page at / through Cloudflare and at Caddy's door, each decoded (--compressed), compared by SHA-256: a Cloudflare
+# feature that rewrites HTML (email obfuscation, HTTPS rewrites, Rocket Loader) makes them differ.
+same_page() {
+    local a b
+    a="$(curl -fsS -m 20 --compressed "https://$1/" | shasum -a 256)" || return 1
+    b="$(curl -fsS -m 10 --compressed -H "Host: $1" "http://$DOOR/" | shasum -a 256)" || return 1
+    [ "$a" = "$b" ]
+}
+
 check() {
     if eval "$2" > /dev/null 2>&1; then
         printf '  \033[32mOK\033[0m   %s\n' "$1"
@@ -140,6 +163,12 @@ do_install() {
         [[ $d =~ ^[a-z0-9]([a-z0-9-]{0,62}\.)+[a-z]{2,63}$ ]] || die "'$d' is not a lowercase hostname"
     done
     [ "$(printf '%s\n' "${NAMES[@]}" | sort | uniq -d)" = "" ] || die "a name is given twice"
+    PUBLIC="$(head -1 "$ROOT$DOMAIN_FILE" 2>/dev/null)"
+    for d in "${NAMES[@]}"; do
+        if [ "$d" = "$PUBLIC" ] && [ "$PUBLIC_OK" != 1 ]; then
+            die "$d is the server's own public name: it keeps its A record and its own way in, as a rollback that does not depend on the tunnel; pass --public-name to move it into the tunnel too"
+        fi
+    done
     TUSER=${TUSER:-${SUDO_USER:-$(id -un)}}
     if ! [[ $TUSER =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || ! id -u "$TUSER" > /dev/null 2>&1; then
         die "no user '$TUSER'"
@@ -151,7 +180,10 @@ do_install() {
     else
         UHOME=$(dscl . -read "/Users/$TUSER" NFSHomeDirectory | awk '{ print $2 }')
     fi
-    TNAME=${TNAME:-${NAMES[0]%%.*}}
+    if [ -z "$TNAME" ]; then
+        TNAME=${PUBLIC%%.*}
+        TNAME=${TNAME:-${NAMES[0]%%.*}}
+    fi
     [[ $TNAME =~ ^[a-z][a-z0-9-]{0,31}$ ]] || die "the tunnel name '$TNAME' is not a lowercase letter then up to 31 of a-z 0-9 -"
     [ -x "$CLOUDFLARED" ] || die "$CLOUDFLARED is missing: brew install cloudflared"
 
@@ -254,9 +286,21 @@ do_install() {
         check "public DNS sends $d to Cloudflare (no longer the house's address; a few minutes after the change)" \
             "[ -n \"\$(dig +short $d @1.1.1.1)\" ] && ! dig +short $d @1.1.1.1 | grep -qxF \"\$(curl -4 -s -m 10 https://checkip.amazonaws.com)\""
         check "https://$d/ answers through Cloudflare (its cf-ray header)" "curl -sS -m 20 -D - -o /dev/null https://$d/ | grep -qi '^cf-ray:'"
+        check "https://$d/ through Cloudflare is the page Caddy's door serves, byte for byte (nothing rewritten)" "same_page $d"
     done
     check "the watchdog is in tunnel mode" "[ -s $ROOT$MARKER ]"
-    [ "$verify_fails" -eq 0 ] || exit 1
+    if [ "$verify_fails" -ne 0 ]; then
+        echo "Kept the account login ($UHOME/.cloudflared/cert.pem) for the re-run that fixes the FAIL lines."
+        exit 1
+    fi
+    if [ "$KEEP_LOGIN" = 1 ]; then
+        echo "Kept the account login ($UHOME/.cloudflared/cert.pem, --keep-login): delete it once the setup is done."
+    else
+        rm -f "$UHOME/.cloudflared/cert.pem"
+        verify_fails=0
+        check "the account login is deleted ($UHOME/.cloudflared/cert.pem; a later install logs in again)" "[ ! -e $UHOME/.cloudflared/cert.pem ]"
+        [ "$verify_fails" -eq 0 ] || exit 1
+    fi
 }
 
 do_status() {

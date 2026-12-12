@@ -65,15 +65,19 @@ case "$1" in
     print) [ -e "$FAKE_DIR/loaded/${2#system/}" ] || exit 113; printf "%s = {\n\tstate = running\n}\n" "$2" ;;
 esac
 exit 0'
+# curl: the door answers each name's page "page of <name>" (its code for -w, 404 for a name in FAKE_DOOR_404);
+# through Cloudflare a name's page is FAKE_CF_BODY when set (a Cloudflare feature rewrote it), else the door's.
 stub curl '
 echo "curl $*" >> "$FAKE_LOG"
+h=""; for a in "$@"; do case "$a" in "Host: "*) h=${a#Host: } ;; esac; done
 case "$*" in
-    *127.0.0.1:8780*) h=""; for a in "$@"; do case "$a" in "Host: "*) h=${a#Host: } ;; esac; done
-        # FAKE_DOOR_404 lists the names the door does not serve (its catch-all 404).
-        case " ${FAKE_DOOR_404:-} " in *" $h "*) printf 404 ;; *) printf 200 ;; esac ;;
+    *127.0.0.1:8780*)
+        case " ${FAKE_DOOR_404:-} " in *" $h "*) code=404 ;; *) code=200 ;; esac
+        case "$*" in *"-w "*) printf "%s" "$code" ;; *) printf "page of %s\n" "$h" ;; esac ;;
     *20241/ready*) exit 0 ;;
     *checkip.amazonaws.com*) echo 203.0.113.7 ;;
     *"-D -"*) printf "HTTP/2 200\r\ncf-ray: 8f00-EWR\r\n\r\n" ;;
+    *"--compressed https://"*) all="$*"; n=${all##*https://}; n=${n%%/*}; printf "%s\n" "${FAKE_CF_BODY:-page of $n}" ;;
 esac'
 stub dig 'echo 104.16.1.1'
 stub sleep ':'
@@ -86,9 +90,11 @@ mygroup=$(id -gn)
 fresh() {
     rm -rf "$root" "$tmp/loaded" "$tmp/tunnels" "$FAKE_LOG"
     mkdir -p "$root/etc/cbase-mac" "$root/home"
+    echo us-east-3.example.com > "$root/etc/cbase-mac/domain"
     sed 's|import /etc/cbase-mac/sites/\*\.caddy|import '"$tmp"'/sites/*.caddy|' "$here/mac_Caddyfile" > "$root/etc/cbase-mac/Caddyfile"
     touch "$FAKE_LOG"
     export FAKE_DOOR_404="" FAKE_VALIDATE_RC=0
+    unset FAKE_CF_BODY
 }
 run() { bash "$tun" "$@" --root "$root" > "$tmp/out" 2>&1; }
 calls() { grep -c -e "$1" "$FAKE_LOG"; }
@@ -96,21 +102,25 @@ owner_of() { awk -v p="$1" '$3 == p { o = $1 " " $2 } END { print o }' "$root/.m
 
 # ---- refusals before anything is written ----------------------------------------
 fresh; grep -v ':8780' "$root/etc/cbase-mac/Caddyfile" > "$tmp/cf"; cp "$tmp/cf" "$root/etc/cbase-mac/Caddyfile"
-run install us-east-3.example.com; rc=$?
+run install openloops.example.com; rc=$?
 check "a Caddyfile without the tunnel's door is refused" "$rc $(grep -c 'has no tunnel door' "$tmp/out")" "1 1"
 check "a refused install writes nothing" "$([ -e "$root/etc/cbase-mac/cloudflared" ] && echo written)" ""
 
-fresh; FAKE_DOOR_404=us-east-3.example.com; run install us-east-3.example.com; rc=$?
-check "a name the door does not serve is refused" "$rc $(grep -c 'Caddy answers 404 for us-east-3.example.com' "$tmp/out")" "1 1"
+fresh; FAKE_DOOR_404=openloops.example.com; run install openloops.example.com; rc=$?
+check "a name the door does not serve is refused" "$rc $(grep -c 'Caddy answers 404 for openloops.example.com' "$tmp/out")" "1 1"
+
+fresh; run install us-east-3.example.com; rc=$?
+check "the server's own public name is refused without --public-name" "$rc $(grep -c "the server's own public name" "$tmp/out")" "1 1"
+check "a refused public name writes nothing" "$([ -e "$root/etc/cbase-mac/cloudflared" ] && echo written)" ""
 
 fresh; run install 'Us-East-3.example.com'; rc=$?
 check "a name that is not a lowercase hostname is refused" "$rc $(grep -c 'is not a lowercase hostname' "$tmp/out")" "1 1"
 
 # ---- a first install ------------------------------------------------------------------
-fresh; run install us-east-3.example.com; rc=$?
+fresh; run install openloops.example.com; rc=$?
 check "a first install succeeds" "$rc" "0"
 check "it logs in once, with no cert.pem" "$(calls 'cloudflared tunnel login')" "1"
-check "it creates the tunnel, named for the host" "$(calls 'cloudflared tunnel create --credentials-file .* us-east-3$')" "1"
+check "it creates the tunnel, named for the server (the public name's first label)" "$(calls 'cloudflared tunnel create --credentials-file .* us-east-3$')" "1"
 check "the credentials are named for the tunnel's id" "$(cat "$root/etc/cbase-mac/cloudflared/$TID.json" 2>/dev/null)" "{creds}"
 check "no stray new.json is left" "$([ -e "$root/etc/cbase-mac/cloudflared/new.json" ] && echo left)" ""
 check "the credentials are the user's, 0600" "$(owner_of "/etc/cbase-mac/cloudflared/$TID.json")" "$me:$mygroup 600"
@@ -118,47 +128,51 @@ check "their directory is the user's, 0700" "$(owner_of /etc/cbase-mac/cloudflar
 check "the config names the tunnel and its credentials" \
     "$(grep -cE "^(tunnel: $TID|credentials-file: /etc/cbase-mac/cloudflared/$TID.json)$" "$root/etc/cbase-mac/cloudflared/config.yml")" "2"
 check "the config sends the name to the door" \
-    "$(grep -A1 -- '- hostname: us-east-3.example.com' "$root/etc/cbase-mac/cloudflared/config.yml" | grep -c 'service: http://127.0.0.1:8780')" "1"
+    "$(grep -A1 -- '- hostname: openloops.example.com' "$root/etc/cbase-mac/cloudflared/config.yml" | grep -c 'service: http://127.0.0.1:8780')" "1"
+check "the config has no rule for the public name" "$(grep -c 'hostname: us-east-3.example.com' "$root/etc/cbase-mac/cloudflared/config.yml")" "0"
 check "no placeholder is left in the config" "$(grep -c '__' "$root/etc/cbase-mac/cloudflared/config.yml")" "0"
 check "cloudflared validates the ingress" "$(calls 'ingress validate')" "1"
-check "the record is pointed at the tunnel, replacing an A record" "$(calls "cloudflared tunnel route dns --overwrite-dns $TID us-east-3.example.com")" "1"
+check "the record is pointed at the tunnel, replacing an A record" "$(calls "cloudflared tunnel route dns --overwrite-dns $TID openloops.example.com")" "1"
+check "the public name's record is left alone" "$(calls 'route dns .* us-east-3.example.com')" "0"
 plist="$root/Library/LaunchDaemons/com.cbase.mac-tunnel.plist"
 check "the plist is valid" "$(plutil -lint "$plist" > /dev/null 2>&1 && echo ok)" "ok"
 check "the plist names the user" "$(plutil -extract UserName raw "$plist")" "$me"
 check "no placeholder is left in the plist" "$(grep -c '__' "$plist")" "0"
 check "the job is bootstrapped" "$(calls 'launchctl bootstrap system')" "1"
-check "tunnel mode is on, with the tunnel's name and the name" "$(tr '\n' ' ' < "$root/etc/cbase-mac/tunnel")" "us-east-3 us-east-3.example.com "
+check "tunnel mode is on, with the tunnel's name and the name" "$(tr '\n' ' ' < "$root/etc/cbase-mac/tunnel")" "us-east-3 openloops.example.com "
 check "the tunnel's log is capped" "$(grep -c 'cbase-mac-tunnel.log$' "$root/etc/cbase-mac/capped-logs")" "1"
 check "Verify passes" "$(grep -c 'FAIL' "$tmp/out")" "0"
+check "Verify compares the page through Cloudflare with the door's" "$(calls 'curl -fsS -m 20 --compressed https://openloops.example.com/')" "1"
+check "once Verify passes the account login is deleted" "$([ -e "$root/home/.cloudflared/cert.pem" ] && echo kept)" ""
 
 # ---- a second install -------------------------------------------------------------------
-: > "$FAKE_LOG"; run install us-east-3.example.com; rc=$?
+: > "$FAKE_LOG"; run install openloops.example.com; rc=$?
 check "a second install succeeds" "$rc" "0"
-check "a second install does not log in again" "$(calls 'tunnel login')" "0"
+check "a second install logs in again (the first deleted the login)" "$(calls 'tunnel login')" "1"
 check "a second install creates no tunnel" "$(calls 'tunnel create')" "0"
 check "a second install leaves the job running" "$(calls 'launchctl boot')" "0"
 check "the tunnel's log is capped once" "$(grep -c 'cbase-mac-tunnel.log$' "$root/etc/cbase-mac/capped-logs")" "1"
 
 # ---- a tunnel of the same name without its credentials, and one of another name ----------
 fresh; mkdir -p "$root/home/.cloudflared"; echo cert > "$root/home/.cloudflared/cert.pem"
-echo "$TID us-east-3" > "$tmp/tunnels"; run install us-east-3.example.com; rc=$?
+echo "$TID us-east-3" > "$tmp/tunnels"; run install openloops.example.com; rc=$?
 check "a tunnel without its credentials file is refused" "$rc $(grep -c 'exists but .* is missing' "$tmp/out")" "1 1"
 
-fresh; echo "11111111-2222-3333-4444-555555555555 staging" > "$tmp/tunnels"; run install us-east-3.example.com; rc=$?
+fresh; echo "11111111-2222-3333-4444-555555555555 staging" > "$tmp/tunnels"; run install openloops.example.com; rc=$?
 check "an existing tunnel of another name is not taken" "$rc $(calls 'tunnel create')" "0 1"
 
-fresh; FAKE_VALIDATE_RC=1; run install us-east-3.example.com; rc=$?
+fresh; FAKE_VALIDATE_RC=1; run install openloops.example.com; rc=$?
 check "a config cloudflared refuses stops the install" "$rc $(calls 'launchctl bootstrap')" "1 0"
 
-fresh; sed -i '' 's|service: http://127.0.0.1:8780|service: http://127.0.0.1:9999|' "$tmp/bin/cloudflared"; run install us-east-3.example.com; rc=$?
+fresh; sed -i '' 's|service: http://127.0.0.1:8780|service: http://127.0.0.1:9999|' "$tmp/bin/cloudflared"; run install openloops.example.com; rc=$?
 check "a config that does not send the name to the door is refused" "$rc $(grep -c 'does not send' "$tmp/out")" "1 1"
 sed -i '' 's|service: http://127.0.0.1:9999|service: http://127.0.0.1:8780|' "$tmp/bin/cloudflared"
 
 # ---- two names: the server's public name and an app's own -------------------------------
-fresh; run install us-east-3.example.com openloops.example.com; rc=$?
+fresh; run install us-east-3.example.com openloops.example.com --public-name; rc=$?
 cfg="$root/etc/cbase-mac/cloudflared/config.yml"
-check "two names install" "$rc" "0"
-check "the tunnel is named for the first name" "$(calls 'tunnel create --credentials-file .* us-east-3$')" "1"
+check "two names install, the public name with --public-name" "$rc" "0"
+check "the tunnel is named for the server" "$(calls 'tunnel create --credentials-file .* us-east-3$')" "1"
 check "the config has a rule for each name, to the door" \
     "$(grep -A1 -E -- '- hostname: (us-east-3|openloops)\.example\.com$' "$cfg" | grep -c 'service: http://127.0.0.1:8780')" "2"
 check "the catch-all stays last" "$(grep -E -- '^    - ' "$cfg" | tail -1)" "    - service: http_status:404"
@@ -167,15 +181,24 @@ check "each name's record is pointed at the tunnel" \
 check "each name is checked by ingress rule" "$(calls 'ingress rule https://openloops.example.com/')" "1"
 check "tunnel mode lists the tunnel, then the names" "$(tr '\n' ' ' < "$root/etc/cbase-mac/tunnel")" "us-east-3 us-east-3.example.com openloops.example.com "
 
-fresh; FAKE_DOOR_404=openloops.example.com; run install us-east-3.example.com openloops.example.com; rc=$?
+fresh; FAKE_DOOR_404=openloops.example.com; run install us-east-3.example.com openloops.example.com --public-name; rc=$?
 check "an app name the door does not serve is refused before anything is written" \
     "$rc $([ -e "$root/etc/cbase-mac/cloudflared" ] && echo written)" "1 "
 
 fresh; run install openloops.example.com openloops.example.com; rc=$?
 check "a name given twice is refused" "$rc $(grep -c 'given twice' "$tmp/out")" "1 1"
 
+# ---- the page through Cloudflare, and the account login ------------------------------------
+fresh; export FAKE_CF_BODY="page of openloops.example.com, rewritten"; run install openloops.example.com; rc=$?
+check "a page Cloudflare rewrote fails Verify" "$rc $(grep -c 'FAIL.*byte for byte' "$tmp/out")" "1 1"
+check "a failed Verify keeps the login for the re-run" "$([ -e "$root/home/.cloudflared/cert.pem" ] && echo kept)" "kept"
+unset FAKE_CF_BODY
+
+fresh; run install openloops.example.com --keep-login; rc=$?
+check "--keep-login keeps the account login" "$rc $([ -e "$root/home/.cloudflared/cert.pem" ] && echo kept)" "0 kept"
+
 # ---- remove ------------------------------------------------------------------------------------
-fresh; run install us-east-3.example.com; run remove; rc=$?
+fresh; run install openloops.example.com; run remove; rc=$?
 check "remove succeeds" "$rc" "0"
 check "remove unloads the job" "$([ -e "$tmp/loaded/com.cbase.mac-tunnel" ] && echo loaded)" ""
 check "remove deletes the plist" "$([ -e "$plist" ] && echo left)" ""

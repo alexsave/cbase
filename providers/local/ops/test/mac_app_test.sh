@@ -318,7 +318,8 @@ check "the host site proxies to the app's port" "$(grep -c 'reverse_proxy 127.0.
 check "the host site is 0644 and root's" "$(mode $HSNIP) $(owner $HSNIP)" "644 root:wheel"
 check "no placeholder is left in the host site" "$(grep -c '__[A-Z_]*__' "$root$HSNIP")" "0"
 check "a new env file's issuer is the app's name" "$(env_val CBASE_PUBLIC_URL)" "https://$apphost"
-check "a new env file allows the public name's origin" "$(env_val CBASE_ALLOWED_ORIGINS)" "https://$host"
+check "a new env file allows both origins, the app's name's and the public name's" "$(env_val CBASE_ALLOWED_ORIGINS)" "https://$apphost,https://$host"
+check "a new env file at the app's name needs no phase" "$(out_has 'WARN: phase')" "no"
 check "the prefix site under the public name is still written" "$(exists $SNIP)" "yes"
 check "the host site is validated with the Caddyfile" "$(calls '^caddy validate')" "1"
 check "the door's health is asked with the app's name" "$(calls "^curl .*-H Host: $apphost http://127.0.0.1:8780/health\$")" "1"
@@ -332,7 +333,10 @@ unset FAKE_CURL_DOOR_BODY
 
 fresh; install_openloops > /dev/null
 check "install --host over an env file that exists does not rewrite it" "$(host_install) $(env_val CBASE_PUBLIC_URL)" "0 https://$host/openloops"
-check "and says which lines to change" "$(out_has "CBASE_PUBLIC_URL=https://$apphost") $(out_has "CBASE_ALLOWED_ORIGINS=https://$host")" "yes yes"
+check "and says phase 1, both origins allowed now" "$(out_has "WARN: phase 1") $(out_has "CBASE_ALLOWED_ORIGINS=https://$apphost,https://$host")" "yes yes"
+check "and phase 2, the issuer once the name answers from outside" "$(out_has "WARN: phase 2, once https://$apphost answers from outside") $(out_has "CBASE_PUBLIC_URL=https://$apphost")" "yes yes"
+printf 'CBASE_ALLOWED_ORIGINS=https://%s,https://%s\n' "$apphost" "$host" >> "$root$ENVF"
+check "with phase 1 done, only phase 2 is said" "$(host_install) $(out_has 'WARN: phase 1') $(out_has 'WARN: phase 2')" "0 no yes"
 check "and still writes the host site" "$(exists $HSNIP)" "yes"
 
 fresh

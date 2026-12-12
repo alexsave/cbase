@@ -42,7 +42,14 @@
 # cloudflared is not asked"; the tunnel= line deleted -> "tunnel mode: the status line names the tunnel"; the names
 # read from the file's first line instead of the rest -> "tunnel mode: each listed name is asked"; the fallback to
 # the public name dropped -> "tunnel mode: the front door is asked by the name alone"; the per-name issue's "!"
-# dropped -> "tunnel mode: the /fail line names the app's name".
+# dropped -> "tunnel mode: the /fail line names the app's name". An app's own name only in the tunnel (the public name
+# kept out): public_tunneled made always 1 -> "app name only: the public name's A record is still asked", "...
+# router door is still asked", "... a private Wi-Fi address still checks in to /fail"; the "!=" in the public_tunneled
+# loop made "=" -> "app name only: the public name's A record is still asked". The certificate: the checkend's "!"
+# dropped -> "a certificate that runs out within 21 days checks in to /fail"; CERT_WARN_DAYS made 0 -> the same;
+# CERT_WARN_DAYS made 60 -> "a certificate with 30 days left is not an alarm yet"; the
+# [ -n "$cert_end" ] guard dropped -> "no certificate to read is not an alarm here"; the public_tunneled guard
+# dropped -> "the public name in the tunnel: its certificate is not asked".
 # The stub bodies are written to files and expand when the stub runs, so they are single-quoted.
 # shellcheck disable=SC2016
 set -u
@@ -122,6 +129,16 @@ case "$1" in
     --unblockapp) echo "$2" >> "$FAKE_DIR/fw_allowed" ;;
 esac
 exit 0'
+# openssl: the certificate Caddy shows on 443 ends FAKE_CERT_END, FAKE_CERT_LEFT_S seconds from now; -checkend N
+# fails, as the real one does, when that is N seconds or less.
+stub openssl '
+echo "openssl $*" >> "$FAKE_LOG"
+cat > /dev/null
+case "$*" in
+    s_client*) echo "-----BEGIN CERTIFICATE-----" ;;
+    *-enddate*) echo "notAfter=$FAKE_CERT_END" ;;
+    *-checkend*) [ "$FAKE_CERT_LEFT_S" -gt "$4" ] ;;
+esac'
 stub route 'printf "   route to: default\ninterface: en0\n"'
 stub ifconfig 'printf "\tether $FAKE_MAC\n\tinet6 fe80::1%%en0 prefixlen 64 secured scopeid 0xb\n\tinet6 2601:db8::5ec prefixlen 64 autoconf temporary\n\tinet6 2601:db8::abc prefixlen 64 autoconf secured\n"'
 
@@ -143,6 +160,7 @@ fresh() {
     export FAKE_IPV4=203.0.113.7 FAKE_DNS=203.0.113.7 FAKE_FRONT=1 FAKE_MAC=74:8f:3c:c0:cc:af
     export FAKE_PF_MAIN=1 FAKE_PF_LOADED=1 FAKE_PF_ENABLED=1 FAKE_PF_LOAD_FAILS=0
     export FAKE_TUNNEL=1 FAKE_TUNNEL_RECOVERS=0 FAKE_CF_FRONT=1
+    export FAKE_CERT_END="Feb 24 19:07:02 2027 GMT" FAKE_CERT_LEFT_S=7776000
     export FAKE_POWER="AC Power" FAKE_BATT=80 FAKE_ONLINE=1 FAKE_TS=1 FAKE_TS_RECOVERS=0 FAKE_DISK=40
     export FAKE_BOOT=$((now - 7200))
     touch "$FAKE_LOG"
@@ -229,6 +247,46 @@ fresh; tunnel_mode; printf 'us-east-3\nhome.example.com\napp.example.com\n' > "$
 check "tunnel mode: an app's name that does not answer checks in to /fail" "$(checkin_url)" "https://hc.example/abc/fail"
 check "tunnel mode: the /fail line names the app's name" "$(checkin_data | grep -c 'https://app.example.com does not answer through Cloudflare')" "1"
 unset FAKE_CF_APP
+
+# Only an app's own name in the tunnel: the public name keeps every router check.
+app_only() { echo "home.example.com" > "$tmp/conf/domain"; printf 'us-east-3\napp.example.com\n' > "$tmp/conf/tunnel"; }
+fresh; app_only; run
+check "app name only: the app's name is asked through Cloudflare" "$(calls 'curl -fsS -m 10 -o /dev/null https://app.example.com/')" "1"
+check "app name only: the public name's A record is still asked" "$(calls 'dig +short +time=5 +tries=2 A home.example.com @1.1.1.1')" "1"
+check "app name only: the public name's router door is still asked" "$(calls '--resolve home.example.com:443:203.0.113.7')" "1"
+check "app name only: the public name is not asked through Cloudflare" "$(calls 'curl -fsS -m 10 -o /dev/null https://home.example.com/')" "0"
+check "app name only: healthy checks in to the plain URL" "$(checkin_url)" "https://hc.example/abc"
+
+fresh; app_only; FAKE_FRONT=0; run
+check "app name only: a router door that does not answer checks in to /fail" "$(checkin_data | grep -c 'https://home.example.com does not answer through the router')" "1"
+
+fresh; app_only; FAKE_MAC=de:cb:ad:ac:9b:b3; run
+check "app name only: a private Wi-Fi address still checks in to /fail" "$(checkin_url)" "https://hc.example/abc/fail"
+
+fresh; app_only; FAKE_DNS=198.51.100.9; run
+check "app name only: an A record that points elsewhere still checks in to /fail" "$(checkin_data | grep -c 'the A record for home.example.com is 198.51.100.9')" "1"
+
+# ---- the public name's certificate ---------------------------------------------
+fresh; echo "home.example.com" > "$tmp/conf/domain"; run
+check "the certificate is asked of Caddy on this Mac, for the public name" "$(calls 'openssl s_client -connect 127.0.0.1:443 -servername home.example.com')" "1"
+check "a certificate with time left is not an alarm" "$(checkin_url)" "https://hc.example/abc"
+
+fresh; echo "home.example.com" > "$tmp/conf/domain"; export FAKE_CERT_LEFT_S=2592000; run
+check "a certificate with 30 days left is not an alarm yet" "$(checkin_url)" "https://hc.example/abc"
+
+fresh; echo "home.example.com" > "$tmp/conf/domain"; export FAKE_CERT_LEFT_S=864000; run
+check "a certificate that runs out within 21 days checks in to /fail" "$(checkin_url)" "https://hc.example/abc/fail"
+check "the /fail line names the name, the date and the runbook" \
+    "$(checkin_data | grep -c 'the certificate for home.example.com expires Feb 24 19:07:02 2027 GMT (within 21 days)')" "1"
+
+fresh; echo "home.example.com" > "$tmp/conf/domain"; export FAKE_CERT_LEFT_S=864000 FAKE_CERT_END=""; run
+check "no certificate to read is not an alarm here" "$(checkin_url)" "https://hc.example/abc"
+
+fresh; tunnel_mode; export FAKE_CERT_LEFT_S=864000; run
+check "the public name in the tunnel: its certificate is not asked" "$(calls 'openssl s_client')" "0"
+
+fresh; export FAKE_CERT_LEFT_S=864000; run
+check "with no public name no certificate is asked" "$(calls 'openssl')" "0"
 
 fresh; echo "home.example.com" > "$tmp/conf/domain"; FAKE_TUNNEL=0; run
 check "router mode: cloudflared is not asked" "$(calls '20241')" "0"
