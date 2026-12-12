@@ -37,11 +37,15 @@ HC_URL_FILE="$CONF_DIR/healthcheck-url"
 DOMAIN_FILE="$CONF_DIR/domain"
 # The Wi-Fi address the router knows, when it is not the hardware one (see "the Wi-Fi address" below).
 WIFI_MAC_FILE="$CONF_DIR/wifi-mac"
-# Tunnel mode (mac_tunnel.sh): the public name reaches the Mac through a Cloudflare Tunnel, not the router. The
-# file holds the tunnel's name, then one name it serves per line (the public name, and any app's own); while it is
-# there, the router's checks (the A record, the front door through the
-# house's address, the Wi-Fi address its port forwards follow) give way to the tunnel's.
+# Tunnel mode (mac_tunnel.sh): the file holds the tunnel's name, then one name per line that reaches the Mac through
+# the Cloudflare Tunnel (an app's own, and the public name when it was put there). Each is asked through Cloudflare;
+# the public name's route through the router stays checked unless the public name is one of them.
 TUNNEL_FILE="$CONF_DIR/tunnel"
+# A router that cannot forward ports: while this file exists, the public name's route through the router is not
+# checked (its A record, the router's door, the Wi-Fi address its forwards follow), since it would only ever fail and
+# keep the check-in on /fail, hiding a real alarm. The certificate check stays. It says what the router can do, not
+# whose it is: no provider's address is written anywhere here, the house's is asked for on every run.
+NO_ROUTER_FILE="$CONF_DIR/no-router"
 TUNNEL_JOB=system/com.cbase.mac-tunnel
 TUNNEL_READY_URL=http://127.0.0.1:20241/ready
 # Homebrew's label for `sudo brew services start tailscale` (Homebrew 5; mac_setup.sh's Verify checks it is loaded).
@@ -224,6 +228,10 @@ public_tunneled=0
 for name in $tunnel_names; do
     [ "$name" != "$domain" ] || public_tunneled=1
 done
+router_checks=1
+if [ "$public_tunneled" = 1 ] || [ -e "$NO_ROUTER_FILE" ]; then
+    router_checks=0
+fi
 
 # ---- the tunnel (tunnel mode) -------------------------------------------------
 # cloudflared's /ready answers 200 while it holds at least one connection to Cloudflare.
@@ -242,7 +250,7 @@ fi
 # ---- the public name's A record ----------------------------------------------
 
 ipv4=$(public_ipv4)
-if [ "$public_tunneled" = 0 ] && [ -n "$domain" ] && [ -n "$ipv4" ]; then
+if [ "$router_checks" = 1 ] && [ -n "$domain" ] && [ -n "$ipv4" ]; then
     # Asked of a public resolver, so the answer is what visitors get. No answer is not an alarm.
     dns_ipv4=$(dig +short +time=5 +tries=2 A "$domain" @1.1.1.1 2>/dev/null | grep -E '^[0-9]+(\.[0-9]+){3}$' | head -1)
     if [ -n "$dns_ipv4" ] && [ "$dns_ipv4" != "$ipv4" ]; then
@@ -259,7 +267,7 @@ for name in $tunnel_names; do
         add_issue "https://$name does not answer through Cloudflare (tunnel $tunnel_name)"
     fi
 done
-if [ "$public_tunneled" = 0 ] && [ -n "$domain" ] && [ -n "$ipv4" ]; then
+if [ "$router_checks" = 1 ] && [ -n "$domain" ] && [ -n "$ipv4" ]; then
     if ! curl -fsS -m 10 -o /dev/null --resolve "$domain:443:$ipv4" "https://$domain/" 2>/dev/null; then
         add_issue "https://$domain does not answer through the router ($ipv4:443)"
     fi
@@ -274,7 +282,7 @@ fi
 # With the public name in the tunnel nothing at the router points at the Mac, so its Wi-Fi address may change freely.
 
 wdev=$(wifi_device)
-if [ "$public_tunneled" = 0 ] && [ -n "$wdev" ]; then
+if [ "$router_checks" = 1 ] && [ -n "$wdev" ]; then
     cur_mac=$(ifconfig "$wdev" | awk '$1 == "ether" { print $2 }')
     if [ -s "$WIFI_MAC_FILE" ]; then
         want_mac=$(tr -d ' \n' < "$WIFI_MAC_FILE")
@@ -291,7 +299,7 @@ fi
 
 # ---- the public name's certificate ----------------------------------------------
 # Caddy renews the public name's Let's Encrypt certificate only through the router's ports 80 and 443. Where those
-# are closed (the TDS house) it runs out: warn CERT_WARN_DAYS ahead, with the date, while the name goes through the
+# are closed it runs out: warn CERT_WARN_DAYS ahead, with the date, while the name goes through the
 # router. Asked of Caddy on this Mac (SNI the public name); no answer is not an alarm here (the front door says it).
 
 if [ "$public_tunneled" = 0 ] && [ -n "$domain" ]; then
