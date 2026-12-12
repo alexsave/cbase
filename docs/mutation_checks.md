@@ -2913,8 +2913,10 @@ Then the review of 558f1816 (H1-H4, M1-M6, L1-L4) and the dispatcher's changes; 
 - mac_tunnel.sh: the {remote_host} refusal made a no-op -> `a site that names the visitor by {remote_host} is refused`.
 - mac_tunnel.sh: the DNS state line dropped -> `it says which names moved, which failed and which were not tried`.
 - mac_tunnel.sh: the records before not kept -> `the records before are kept`.
-- mac_tunnel.sh: the copied credentials 0644 -> `the credentials are root's, the group may read`.
-- mac_tunnel.sh: the re-run's mode fix dropped -> `a re-run puts the installed credentials back to root's, the group's to read`.
+- mac_tunnel.sh: the copied credentials 0440 -> `the credentials are the serving user's alone to read`; owned by root:group -> the same.
+- mac_tunnel.sh: the re-run's mode fix 0440 -> `a re-run puts the installed credentials back to the user's alone`.
+- mac_tunnel.sh: the directory owned by the user -> `the directory is root's, so the user cannot replace the credentials or link in their place`.
+- mac_tunnel.sh: dns-before 0600 -> `the config and the records before hold no secret: root's, readable`.
 - mac_tunnel.sh: -f dropped from the page through Cloudflare -> `a Cloudflare error page fails Verify`.
 - mac_tunnel.sh: remove's DNS lines dropped -> `remove prints each name's DNS now and before`.
 - mac_tunnel.sh: the user's staged credentials left -> `the user's copy of the credentials is removed`.
