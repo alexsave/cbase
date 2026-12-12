@@ -222,7 +222,7 @@ What a name of its own changes for a cbase app (openloops, on cbase `1aa94082`):
 
 | what | at the root of its own name | under `/openloops` of the public name |
 |---|---|---|
-| the page and its assets | served at `/`; the page's paths are relative to its own directory (`brand/...`), and the client sends requests and the socket under the page's directory (cbase `client/hosts/cdom/cbc_cdom.h`, THE BASE PATH), which is empty at the root | still served; same page, base `/openloops` |
+| the page and its assets | served at `/`; the page's paths are relative to its own directory (`brand/...`), and the client sends requests and the socket under the page's directory (THE BASE PATH, in the client's browser host), which is empty at the root | still served; same page, base `/openloops` |
 | `/v1/...` and the sockets `/ws`, `/ws/public` | at the root | under the prefix |
 | a socket's Origin | checked against the allowed origins (`cb_config_origin_allowed`: `CBASE_PUBLIC_URL`'s own origin, and each of `CBASE_ALLOWED_ORIGINS`, an exact comma list) | the same rule: with both names listed, both work in both phases |
 | sessions | the page keeps its session in the browser's storage for each site (IndexedDB, `openloops.session`), so a new name signs in once; cbase sets no cookies, so there is no cookie path | kept: first-party tokens do not name the public URL |
