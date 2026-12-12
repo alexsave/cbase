@@ -7,7 +7,7 @@
 # Covered: refusals before anything is written (no tunnel door, a name the door does not serve, the server's own
 # public name without --public-name, a bad name, a site that still names the visitor by {remote_host}, a --name other
 # than the installed tunnel's); a first install: the login once, the tunnel named for the server, its credentials
-# copied from the user's file into root's directory (the user's, 0400, in root's 0755) and the user's copy removed, the config
+# copied from the user's file into root's directory (the user's, 0400, in root's 0750) and the user's copy removed, the config
 # from mac_tunnel.yml checked before it is renamed in (no temp left), the plist (valid, the user, ExitTimeOut 40),
 # the job loaded before /ready is asked and DNS moved only after it, the tunnel file written only after DNS, the
 # records before kept, Verify, the login deleted; a second install reloads the job and logs in again; a new name is
@@ -49,7 +49,7 @@ echo "cloudflared $*" >> "$FAKE_LOG"
 case "$*" in
     "tunnel login") mkdir -p "$FAKE_ROOT/home/.cloudflared"; echo cert > "$FAKE_ROOT/home/.cloudflared/cert.pem" ;;
     "tunnel list --name "*) echo "ID NAME CREATED CONNECTIONS"; cat "$FAKE_DIR/tunnels" 2>/dev/null ;;
-    "tunnel create --credentials-file "*) mkdir -p "$(dirname "$4")"; echo "{creds}" > "$4"; echo "$FAKE_TID $5" >> "$FAKE_DIR/tunnels"
+    "tunnel create --credentials-file "*) mkdir -p "$(dirname "$4")"; echo "{\"TunnelID\":\"$FAKE_TID\"}" > "$4"; echo "$FAKE_TID $5" >> "$FAKE_DIR/tunnels"
         echo "Tunnel credentials written to $4."; echo "Created tunnel $5 with id $FAKE_TID" ;;
     *"ingress validate") exit "${FAKE_VALIDATE_RC:-0}" ;;
     *"ingress rule "*) grep -q "service: http://127.0.0.1:8780" "$3" && printf "Matched rule #0\n\thostname: x\n\tservice: http://127.0.0.1:8780\n" ;;
@@ -59,39 +59,86 @@ case "$*" in
         mkdir -p "$FAKE_DIR/dns"; echo 104.16.1.1 > "$FAKE_DIR/dns/$6" ;;
 esac
 exit 0'
+# launchctl: after a bootout the old job stays for FAKE_STOPPING more prints (it drains), and a bootstrap while it is
+# there fails; the first FAKE_BOOT_FAIL bootstraps fail anyway.
 stub launchctl '
 echo "launchctl $*" >> "$FAKE_LOG"
 mkdir -p "$FAKE_DIR/loaded"
+left=$(cat "$FAKE_DIR/stopping" 2>/dev/null || echo 0)
 case "$1" in
-    bootstrap) touch "$FAKE_DIR/loaded/$(basename "$3" .plist)" ;;
-    bootout) rm -f "$FAKE_DIR/loaded/${2#system/}" ;;
-    print) [ -e "$FAKE_DIR/loaded/${2#system/}" ] || exit 113; printf "%s = {\n\tstate = running\n}\n" "$2" ;;
+    bootstrap)
+        [ "$left" -gt 0 ] && exit 5
+        k=$(($(cat "$FAKE_DIR/boot_fails" 2>/dev/null || echo 0) + 1)); echo "$k" > "$FAKE_DIR/boot_fails"
+        [ "$k" -le "${FAKE_BOOT_FAIL:-0}" ] && exit 5
+        touch "$FAKE_DIR/loaded/$(basename "$3" .plist)" ;;
+    bootout) [ -e "$FAKE_DIR/loaded/${2#system/}" ] && echo "${FAKE_STOPPING:-0}" > "$FAKE_DIR/stopping"
+        rm -f "$FAKE_DIR/loaded/${2#system/}" ;;
+    print)
+        if [ "$left" -gt 0 ]; then echo $((left - 1)) > "$FAKE_DIR/stopping"; exit 0; fi
+        [ -e "$FAKE_DIR/loaded/${2#system/}" ] || exit 113; printf "%s = {\n\tstate = running\n}\n" "$2" ;;
 esac
 exit 0'
 # curl: the door answers each name's page "page of <name>" (its code for -w, 404 for a name in FAKE_DOOR_404);
 # through Cloudflare a name answers FAKE_CF_CODE (200) with FAKE_CF_BODY when set, else the door's page; -f fails on
 # a code of 400 or more, as the real one does; /ready answers while FAKE_READY is 1.
+# curl: the door answers each name's page "page of <name>" with FAKE_DOOR_CODE (200; 404 for a name in FAKE_DOOR_404);
+# through Cloudflare a name answers FAKE_CF_CODE (200) with FAKE_CF_BODY when set, else the door's page; FAKE_EMPTY=1
+# makes both bodies empty, FAKE_NO_RAY=1 an answer without Cloudflare's cf-ray header (straight from the house).
+# FAKE_HOUSE is the house's public address now. The body goes to -o's file when given, the code to stdout for -w; -f fails on 400 or more.
 stub curl '
 echo "curl $*" >> "$FAKE_LOG"
-all="$*"; h=""; f=0
-for a in "$@"; do case "$a" in "Host: "*) h=${a#Host: } ;; -f*) f=1 ;; esac; done
+all="$*"; h=""; f=0; out=""; w=0; prev=""; head=""
+for a in "$@"; do
+    case "$a" in "Host: "*) h=${a#Host: } ;; -f*) f=1 ;; esac
+    [ "$prev" = -o ] && out=$a
+    [ "$prev" = -D ] && head=$a
+    [ "$prev" = -w ] && w=1
+    prev=$a
+done
+emit() {
+    [ "${FAKE_EMPTY:-0}" = 1 ] && body=""
+    if [ -n "$out" ] && [ "$out" != /dev/null ]; then printf "%s" "$body" > "$out"; elif [ -z "$out" ] && [ "$w" = 0 ]; then printf "%s" "$body"; fi
+    [ "$w" = 0 ] || printf "%s" "$code"
+    [ "$f" = 1 ] && [ "$code" -ge 400 ] && exit 22
+    exit 0
+}
 case "$all" in
     *127.0.0.1:8780*)
-        case " ${FAKE_DOOR_404:-} " in *" $h "*) code=404 ;; *) code=200 ;; esac
-        case "$all" in *"-w "*) printf "%s" "$code" ;; *) printf "page of %s\n" "$h" ;; esac ;;
-    *20241/ready*) [ "${FAKE_READY:-1}" = 1 ] ;;
-    *checkip.amazonaws.com*) echo 203.0.113.7 ;;
-    *"--compressed https://"*) n=${all##*https://}; n=${n%%/*}; code=${FAKE_CF_CODE:-200}
-        [ "$f" = 1 ] && [ "$code" -ge 400 ] && exit 22
-        printf "%s\n" "${FAKE_CF_BODY:-page of $n}" ;;
+        # FAKE_DOOR_CODE is the code Verify gets (its requests are --compressed); the install door check gets 200.
+        code=200; case "$all" in *--compressed*) code=${FAKE_DOOR_CODE:-200} ;; esac
+        case " ${FAKE_DOOR_404:-} " in *" $h "*) code=404 ;; esac
+        body="page of $h"; emit ;;
+    *20241/ready*) [ "${FAKE_READY:-1}" = 1 ]; exit $? ;;
+    *checkip.amazonaws.com*) echo "${FAKE_HOUSE:-203.0.113.7}" ;;
+    *"https://"*) n=${all##*https://}; n=${n%%/*}; code=${FAKE_CF_CODE:-200}
+        [ -z "$head" ] || { echo "HTTP/2 $code"; [ "${FAKE_NO_RAY:-0}" = 1 ] || echo "cf-ray: 8f1-EWR"; } > "$head"
+        body="${FAKE_CF_BODY:-page of $n}"; emit ;;
 esac'
-# dig: the fake public DNS: $FAKE_DIR/dns/<name> holds a name's A answer; no CNAME, no AAAA.
+# dig: the fake DNS: example.com's name server is ns1.example.com (NS asked of 1.1.1.1); asked of it, $FAKE_DIR/dns/<name>
+# holds a name's A answer (no CNAME, no AAAA), except that the first FAKE_DNS_LAG answers for a name the tunnel moved
+# are still the house's address (a slow zone).
 stub dig '
-n=""; t=A
-for a in "$@"; do case "$a" in +*|@*) ;; CNAME|A|AAAA) t=$a ;; *) n=$a ;; esac; done
-[ "$t" = A ] && cat "$FAKE_DIR/dns/$n" 2>/dev/null
+n=""; t=A; at=""
+for a in "$@"; do case "$a" in +*) ;; @*) at=${a#@} ;; CNAME|A|AAAA|NS) t=$a ;; *) n=$a ;; esac; done
+echo "dig $t $n @$at" >> "$FAKE_LOG"
+if [ "$t" = NS ]; then [ "$n" = example.com ] && echo ns1.example.com.; exit 0; fi
+[ "$at" = ns1.example.com. ] || exit 0
+if [ "$t" = A ] && [ -f "$FAKE_DIR/dns/$n" ]; then
+    if [ "$(cat "$FAKE_DIR/dns/$n")" = 104.16.1.1 ] && [ "${FAKE_DNS_LAG:-0}" -gt 0 ]; then
+        k=$(($(cat "$FAKE_DIR/lag.$n" 2>/dev/null || echo 0) + 1)); echo "$k" > "$FAKE_DIR/lag.$n"
+        [ "$k" -le "$FAKE_DNS_LAG" ] && { echo 203.0.113.7; exit 0; }
+    fi
+    cat "$FAKE_DIR/dns/$n"
+fi
 exit 0'
 stub sleep ':'
+# sudo -u <user> [-H] <command>: runs it, but the user cannot read $FAKE_DIR/rootonly by any name (the same inode).
+stub sudo '
+echo "sudo $*" >> "$FAKE_DIR/sudo.log"
+[ "$1" = -u ] || exit 1
+shift 2; [ "$1" = -H ] && shift
+if [ "$1" = cat ] && [ "$2" -ef "$FAKE_DIR/rootonly" ]; then echo "cat: $2: Permission denied" >&2; exit 1; fi
+exec "$@"'
 
 root="$tmp/root"
 export MAC_TUNNEL_PATH="$tmp/bin:/usr/bin:/bin:/usr/sbin:/sbin" MAC_TUNNEL_CLOUDFLARED="$tmp/bin/cloudflared" FAKE_ROOT="$root"
@@ -100,7 +147,7 @@ mygroup=$(id -gn)
 CF=/etc/cbase-mac/cloudflared
 
 fresh() {
-    rm -rf "$root" "$tmp/loaded" "$tmp/tunnels" "$tmp/dns" "$FAKE_LOG"
+    rm -rf "$root" "$tmp/loaded" "$tmp/tunnels" "$tmp/dns" "$FAKE_LOG" "$tmp/sudo.log" "$tmp/stopping" "$tmp/boot_fails" "$tmp"/lag.*
     mkdir -p "$root/etc/cbase-mac/sites" "$root/home" "$tmp/dns"
     echo us-east-3.example.com > "$root/etc/cbase-mac/domain"
     echo 203.0.113.7 > "$tmp/dns/us-east-3.example.com"
@@ -108,11 +155,13 @@ fresh() {
     sed -e 's|__NAME__|openloops|g' -e 's|__PREFIX__|/openloops|g' -e 's|__PORT__|8642|g' "$here/mac_app.caddy" \
         > "$root/etc/cbase-mac/sites/openloops.caddy"
     touch "$FAKE_LOG"
-    export FAKE_DOOR_404="" FAKE_VALIDATE_RC=0 FAKE_READY=1 FAKE_ROUTE_FAIL="" FAKE_CF_CODE=200
+    export FAKE_DOOR_404="" FAKE_VALIDATE_RC=0 FAKE_READY=1 FAKE_ROUTE_FAIL="" FAKE_CF_CODE=200 FAKE_DOOR_CODE=200
+    export FAKE_STOPPING=0 FAKE_BOOT_FAIL=0 FAKE_DNS_LAG=0 FAKE_EMPTY=0 FAKE_NO_RAY=0 FAKE_HOUSE=203.0.113.7
     unset FAKE_CF_BODY
 }
 run() { bash "$tun" "$@" --root "$root" > "$tmp/out" 2>&1; }
 calls() { grep -c -e "$1" "$FAKE_LOG"; }
+sudos() { grep -c -e "$1" "$tmp/sudo.log"; }
 line_of() { grep -n -e "$1" "$FAKE_LOG" | head -1 | cut -d: -f1; }
 owner_of() { awk -v p="$1" '$3 == p { o = $1 " " $2 } END { print o }' "$root/.mac_tunnel_owners"; }
 marker() { tr '\n' ' ' < "$root/etc/cbase-mac/tunnel" 2>/dev/null; }
@@ -145,10 +194,10 @@ check "a first install succeeds" "$rc" "0"
 check "it logs in once, with no cert.pem" "$(calls 'cloudflared tunnel login')" "1"
 check "it creates the tunnel, named for the server, its credentials in the user's directory" \
     "$(calls "cloudflared tunnel create --credentials-file $root/home/.cloudflared/us-east-3.credentials us-east-3$")" "1"
-check "the credentials are copied into root's directory, named for the tunnel" "$(cat "$root$CF/$TID.json" 2>/dev/null)" "{creds}"
+check "the credentials are copied into root's directory, named for the tunnel" "$(cat "$root$CF/$TID.json" 2>/dev/null)" "{\"TunnelID\":\"$TID\"}"
 check "the credentials are the serving user's alone to read" "$(owner_of "$CF/$TID.json") $(stat -f %Lp "$root$CF/$TID.json")" "$me:$mygroup 400 400"
-check "the directory is root's, so the user cannot replace the credentials or link in their place" "$(owner_of "$CF")" "root:wheel 755"
-check "the config and the records before hold no secret: root's, readable" "$(owner_of "$CF/dns-before") $(stat -f %Lp "$cfg")" "root:wheel 644 644"
+check "the directory is root's, so the user cannot replace the credentials or link in their place" "$(owner_of "$CF")" "root:$mygroup 750"
+check "the config and the records before are root's, the group may read" "$(owner_of "$CF/dns-before") $(stat -f %Lp "$cfg")" "root:$mygroup 640 640"
 check "the user's copy of the credentials is removed" "$([ -e "$root/home/.cloudflared/us-east-3.credentials" ] && echo left)" ""
 check "the config names the tunnel and its credentials" \
     "$(grep -cE "^(tunnel: $TID|credentials-file: /etc/cbase-mac/cloudflared/$TID.json)$" "$cfg")" "2"
@@ -168,7 +217,12 @@ check "the records before are kept" "$(grep -c '^openloops.example.com' "$root$C
 check "tunnel mode lists the tunnel, then the name" "$(marker)" "us-east-3 openloops.example.com "
 check "the tunnel's log is capped" "$(grep -c 'cbase-mac-tunnel.log$' "$root/etc/cbase-mac/capped-logs")" "1"
 check "Verify passes" "$(grep -c 'FAIL' "$tmp/out")" "0"
-check "Verify compares the page through Cloudflare with the door's" "$(calls 'curl -fsS -m 20 --compressed https://openloops.example.com/')" "1"
+check "Verify compares the page through Cloudflare with the door's, each saved with its code" \
+    "$(calls "curl -sS -m 20 --compressed -D .* -o .* -w %{http_code} https://openloops.example.com/")" "1"
+check "the records before and Verify ask the zone's own name server" "$(calls 'dig A openloops.example.com @ns1.example.com.') $(calls 'dig A openloops.example.com @1.1.1.1')" "2 0"
+check "the staged credentials are read, and they and the login deleted, with the user's rights" \
+    "$(sudos "^sudo -u $me cat $root/home/.cloudflared/us-east-3.credentials$") $(sudos "^sudo -u $me rm -f $root/home/.cloudflared/us-east-3.credentials$") $(sudos "^sudo -u $me rm -f $root/home/.cloudflared/cert.pem$")" "1 1 1"
+check "every cloudflared the script runs, it runs as the user" "$(sudos "^sudo -u $me -H $tmp/bin/cloudflared ")" "$(calls '^cloudflared ')"
 check "once Verify passes the account login is deleted" "$([ -e "$root/home/.cloudflared/cert.pem" ] && echo kept)" ""
 
 # ---- a second install, a new name, --replace ---------------------------------------------------
@@ -223,7 +277,14 @@ sed -i '' 's|service: http://127.0.0.1:9999|service: http://127.0.0.1:8780|' "$t
 fresh; mkdir -p "$root/home/.cloudflared"; echo cert > "$root/home/.cloudflared/cert.pem"; echo "root's secret" > "$tmp/secret"
 echo "$TID us-east-3" > "$tmp/tunnels"; ln -s "$tmp/secret" "$root/home/.cloudflared/us-east-3.credentials"
 run install openloops.example.com; rc=$?
-check "credentials that are a link are refused, nothing copied" "$rc $([ -e "$root$CF/$TID.json" ] && echo copied)" "1 "
+check "staged credentials that are not this tunnel's (a link elsewhere) are refused, nothing copied" "$rc $([ -e "$root$CF/$TID.json" ] && echo copied)" "1 "
+fresh; mkdir -p "$root/home/.cloudflared"; echo cert > "$root/home/.cloudflared/cert.pem"
+echo "root's secret, $TID" > "$tmp/rootonly"; echo "$TID us-east-3" > "$tmp/tunnels"
+ln "$tmp/rootonly" "$root/home/.cloudflared/us-east-3.credentials"; run install openloops.example.com; rc=$?
+check "a hard link to a file the user cannot read gets nothing, even one naming the tunnel" \
+    "$rc $([ -e "$root$CF/$TID.json" ] && echo copied)" "1 "
+rm -f "$tmp/rootonly"
+check "the staged file is read, not trusted by its name: the refusal says so" "$(grep -c "is not this tunnel's credentials" "$tmp/out")" "1"
 
 fresh; run install openloops.example.com; echo outside > "$tmp/outside"; rm -f "$cfg"; ln -s "$tmp/outside" "$cfg"
 run install openloops.example.com; rc=$?
@@ -245,6 +306,24 @@ fresh; export FAKE_CF_BODY="page of openloops.example.com, rewritten"; run insta
 check "a page Cloudflare rewrote fails Verify" "$rc $(grep -c 'FAIL.*byte for byte' "$tmp/out")" "1 1"
 unset FAKE_CF_BODY
 
+fresh; FAKE_CF_CODE=502 FAKE_DOOR_CODE=502; run install openloops.example.com; rc=$?
+check "two error pages that match do not pass Verify" "$rc $(grep -c 'FAIL.*byte for byte' "$tmp/out") $([ -e "$root/home/.cloudflared/cert.pem" ] && echo kept)" "1 1 kept"
+
+fresh; FAKE_EMPTY=1; run install openloops.example.com; rc=$?
+check "two empty pages do not pass Verify" "$rc $(grep -c 'FAIL.*byte for byte' "$tmp/out")" "1 1"
+
+fresh; FAKE_NO_RAY=1; run install openloops.example.com; rc=$?
+check "a page that did not come through Cloudflare (no cf-ray) does not pass Verify" "$rc $(grep -c 'FAIL.*byte for byte' "$tmp/out")" "1 1"
+
+fresh; FAKE_DNS_LAG=3; run install openloops.example.com; rc=$?
+check "Verify waits for a slow zone instead of failing (once for the records before, then 3 slow answers and the right one)" \
+    "$rc $(calls 'dig A openloops.example.com @ns1.example.com.')" "0 5"
+
+fresh; run install openloops.example.com --keep-login; rc=$?
+fresh; mkdir -p "$root/home/.cloudflared"; echo cert > "$root/home/.cloudflared/cert.pem"; run install openloops.example.com; rc=$?
+check "a login that existed before the run is kept, with the step to delete it" \
+    "$rc $([ -e "$root/home/.cloudflared/cert.pem" ] && echo kept) $(grep -c 'Last step, by hand: delete the account login' "$tmp/out")" "0 kept 1"
+
 fresh; run install openloops.example.com --keep-login; rc=$?
 check "--keep-login keeps the account login, and says to delete it" \
     "$rc $([ -e "$root/home/.cloudflared/cert.pem" ] && echo kept) $(grep -c 'Last step, by hand: delete the account login' "$tmp/out")" "0 kept 1"
@@ -254,19 +333,51 @@ fresh; run install us-east-3.example.com openloops.example.com --public-name; rc
 check "the public name with --public-name" "$rc $(marker)" "0 us-east-3 us-east-3.example.com openloops.example.com "
 check "each name's record is pointed at the tunnel" "$(calls "route dns --overwrite-dns $TID us-east-3.example.com") $(calls "route dns --overwrite-dns $TID openloops.example.com")" "1 1"
 check "the public name's address before is kept" "$(grep -c '^us-east-3.example.com A 203.0.113.7$' "$root$CF/dns-before")" "1"
+check "launchd keeps cloudflared running: at boot, and again whenever it exits (no network at its start)" \
+    "$(plutil -extract RunAtLoad raw "$plist") $(plutil -extract KeepAlive raw "$plist") $(plutil -extract ThrottleInterval raw "$plist")" "true true 10"
+check "the config takes IPv4 or IPv6 as the network offers them, and names no address but loopback" \
+    "$(grep -c '^edge-ip-version: auto$' "$cfg") $(grep -oE '[0-9]+(\.[0-9]+){3}' "$cfg" | sort -u | tr '\n' ' ')" "1 127.0.0.1 "
 check "the catch-all stays last" "$(grep -E -- '^    - ' "$cfg" | tail -1)" "    - service: http_status:404"
 
 fresh; run install openloops.example.com openloops.example.com; rc=$?
 check "a name given twice is refused" "$rc $(grep -c 'given twice' "$tmp/out")" "1 1"
+
+# ---- the job's reload ---------------------------------------------------------------------------
+fresh; run install openloops.example.com; FAKE_STOPPING=45; : > "$FAKE_LOG"; run install openloops.example.com; rc=$?
+check "the reload waits for an old job that drains for 45 s (ExitTimeOut 40)" "$rc $(calls 'launchctl bootstrap')" "0 1"
+
+fresh; FAKE_BOOT_FAIL=2; run install openloops.example.com; rc=$?
+check "a bootstrap that fails twice is tried again" "$rc $(calls 'launchctl bootstrap')" "0 3"
+
+fresh; FAKE_BOOT_FAIL=3; run install openloops.example.com; rc=$?
+check "a bootstrap that keeps failing says the tunnel is DOWN and how to start it" \
+    "$rc $(grep -c 'The tunnel is DOWN' "$tmp/out") $(grep -c 'sudo launchctl bootstrap system /Library/LaunchDaemons/com.cbase.mac-tunnel.plist' "$tmp/out") $(calls 'route dns')" "1 1 1 0"
+
+# ---- a first install stopped part way: its names come back from config.yml -----------------------------
+fresh; FAKE_ROUTE_FAIL=app2.example.com; run install openloops.example.com app2.example.com
+FAKE_ROUTE_FAIL=""; run install openloops.example.com; rc=$?
+check "a re-run with one name keeps the other one of the stopped install" "$rc $(marker)" "0 us-east-3 openloops.example.com app2.example.com "
 
 # ---- remove ------------------------------------------------------------------------------------
 fresh; run install openloops.example.com; run remove; rc=$?
 check "remove succeeds" "$rc" "0"
 check "remove unloads the job and deletes the plist" "$([ -e "$tmp/loaded/com.cbase.mac-tunnel" ] && echo loaded) $([ -e "$plist" ] && echo left)" " "
 check "remove turns tunnel mode off" "$([ -e "$root/etc/cbase-mac/tunnel" ] && echo on)" ""
-check "remove keeps the credentials" "$(cat "$root$CF/$TID.json" 2>/dev/null)" "{creds}"
+check "remove deletes config.yml" "$([ -e "$cfg" ] && echo left)" ""
+check "remove keeps the credentials" "$(cat "$root$CF/$TID.json" 2>/dev/null)" "{\"TunnelID\":\"$TID\"}"
 check "remove prints each name's DNS now and before" \
     "$(grep -c 'now:    openloops.example.com A 104.16.1.1' "$tmp/out") $(grep -c 'before: openloops.example.com$' "$tmp/out")" "1 1"
+
+run install app2.example.com; rc=$?
+check "an install after a remove does not bring the removed names back" "$rc $(marker)" "0 us-east-3 app2.example.com "
+
+# The provider changed between the install and the remove: the record from before is the old house's address.
+fresh; run install us-east-3.example.com --public-name; FAKE_HOUSE=198.51.100.77; run remove
+check "remove says the house's address now, beside the record from before" \
+    "$(grep -c 'before: us-east-3.example.com A 203.0.113.7$' "$tmp/out") $(grep -c "The house's address now: 198.51.100.77" "$tmp/out")" "1 1"
+
+fresh; FAKE_READY=0; run install openloops.example.com; run remove
+check "remove after a first install that stopped early names what it found in config.yml" "$(grep -c '^openloops.example.com$' "$tmp/out")" "1"
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"
