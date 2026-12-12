@@ -5,11 +5,15 @@
 # one of its names reaches Cloudflare, comes down one of them, and goes to Caddy's tunnel door on loopback
 # (mac_Caddyfile, 127.0.0.1:8780): the public name's site, the same as on 443, and each app's own name (mac_app.sh
 # --host). Nothing connects in to the house.
-# The credentials file is the tunnel's secret: the serving user's, mode 0600, in a 0700 directory.
+# The credentials file is the tunnel's secret: the serving user's, mode 0400, in root's directory (0750).
 tunnel: __TUNNEL_ID__
 credentials-file: /etc/cbase-mac/cloudflared/__TUNNEL_ID__.json
 # Homebrew updates cloudflared (brew upgrade); it must not replace its own binary under Homebrew.
 no-autoupdate: true
+# Nothing here names the house's network, so a new provider, router or address changes nothing: cloudflared dials out
+# over whatever network the Mac has. "auto" takes IPv6 or IPv4 as the Mac's network offers them (IPv6 only included).
+# The transport is left to cloudflared: QUIC (UDP 7844 out), or HTTP/2 (TCP 7844 out) where UDP does not get through.
+edge-ip-version: auto
 # /ready on this address answers 200 while at least one connection to Cloudflare is up: the watchdog asks it.
 metrics: 127.0.0.1:20241
 # One rule per name the tunnel serves (mac_tunnel.sh writes them in place of the line below), all to the same door:
