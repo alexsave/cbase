@@ -367,7 +367,7 @@ printf 'us-east-3\n%s\n' "$apphost" > "$root/etc/cbase-mac/tunnel"
 : > "$FAKE_LOG"
 check "status in tunnel mode succeeds" "$(run status openloops)" "0"
 check "in tunnel mode the health is asked at the door with the public name" "$(calls "^curl .*-H Host: $host http://127.0.0.1:8780/openloops/health\$")" "1"
-check "in tunnel mode 443 is not asked" "$(calls -- '--resolve')" "0"
+check "in tunnel mode 443 is not asked" "$(calls 'resolve ')" "0"
 check "in tunnel mode the health line names the door" "$(out_has "(the tunnel's door, Host $host): ok")" "yes"
 
 # ---- Caddy is always reloaded ---------------------------------------------------------------
@@ -376,7 +376,11 @@ check "an install that changes nothing still reloads Caddy" "$(host_install) $(o
 # ---- remove takes the app's name out of the tunnel names ----------------------------------------
 check "remove of an app at its own name succeeds" "$(run remove openloops)" "0"
 check "remove takes its name out of the tunnel file, keeping the tunnel's name" "$(tr '\n' ' ' < "$root/etc/cbase-mac/tunnel")" "us-east-3 "
-check "remove says what is left at the tunnel and at Cloudflare" "$(out_has "$apphost left the watchdog's tunnel names") $(out_has "delete")" "yes yes"
+check "remove of the tunnel's last name says to remove the tunnel, not an install with no names" \
+    "$(out_has "$apphost left the watchdog's tunnel names") $(out_has "mac_tunnel.sh remove") $(out_has "--replace")" "yes yes no"
+host_install > /dev/null; printf 'us-east-3\nother.example.test\n%s\n' "$apphost" > "$root/etc/cbase-mac/tunnel"
+check "remove with other names left says the install that keeps them" \
+    "$(run remove openloops) $(out_has "mac_tunnel.sh install other.example.test --replace")" "0 yes"
 
 fresh; install_openloops > /dev/null
 check "install --host over an env file that exists does not rewrite it" "$(host_install) $(env_val CBASE_PUBLIC_URL)" "0 https://$host/openloops"
