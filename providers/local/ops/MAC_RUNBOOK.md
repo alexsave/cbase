@@ -14,10 +14,14 @@ The first one is `us-east-3`.
    The gateway holds 3 rules, so the plan is 22, 80 and 443; staging reaches cbase through Caddy on 443, not its own 8080.
 7. Plug in power (and Ethernet, when there is a port for it), leave the lid open, and reboot once to prove it comes back: `sudo reboot`, then `ssh us-east-3` from another tailnet machine.
 
-## State (2026-12-02)
+## State (2026-12-12)
 
-`us-east-3` is a MacBook Pro 13" M1 (2020, `MacBookPro17,1`) on macOS 26.2, on Wi-Fi.
+`us-east-3` is a MacBook Pro 13" M1 (2020, `MacBookPro17,1`) on macOS 27.2.1, on Wi-Fi.
 Every root command asks for the user's password.
+
+The DNS of `alexsave.com` is at Cloudflare since 2026-12-12 11:55 ET (name servers `lennox.ns.cloudflare.com` and `meadow.ns.cloudflare.com`, DS empty); Squarespace keeps the registration and the website.
+The `us-east-3` A record holds the house's public address of that day, 64.35.206.153, which changes with the provider.
+No `openloops` record exists yet: `mac_tunnel.sh install` creates it.
 
 ## What mac_setup.sh does, and why
 
@@ -82,27 +86,34 @@ At a house whose router cannot forward ports, the public name's route through th
 
 The server's own public name, `us-east-3.alexsave.com`, stays out of the tunnel unless `--public-name` says otherwise: it keeps its A record to the house, DNS only, so it is a way back that does not depend on Cloudflare, and the watchdog keeps every check of its own route (the A record, the router's door, the Wi-Fi address, its certificate).
 
-Cloudflare's side (the dispatcher does the zone and the nameservers with Alex, once; no script here creates or changes a record until `mac_tunnel.sh install`, and then only the names given to it):
+Cloudflare's side is done (2026-12-12 11:55 ET, the dispatcher with Alex): the zone `alexsave.com`, Free plan, its name servers set at Squarespace (the registrar) to Cloudflare's two.
+Every record is now changed at Cloudflare, never at Squarespace.
 
-0. On the day, before anything at Cloudflare or Squarespace, from any machine: `dig +short DS alexsave.com @1.1.1.1` and `dig +short DNSKEY alexsave.com @1.1.1.1` must both be empty (no DNSSEC: a nameserver switch with DNSSEC on takes the whole domain down until it is turned off at Squarespace first), and `dig +short MX alexsave.com @1.1.1.1`, `TXT` and `CAA` show what Cloudflare's import must keep (all three were empty on 2026-12-12; mail or a verification record added since must be in the imported records).
-1. Cloudflare dashboard: Add a site, `alexsave.com`, Free plan. The zone holds four records, all DNS only (grey cloud), so Squarespace and the old name are served exactly as before; add any the import missed:
+| name | type | value | whose |
+|---|---|---|---|
+| `alexsave.com` (the apex) | A | 198.185.159.144 | Squarespace's website |
+| `www` | CNAME | `ext-sq.squarespace.com` | Squarespace's website |
+| `_domainconnect` | CNAME | `_domainconnect.domains.squarespace.com` | Squarespace's |
+| `us-east-3` | A | the house's public address ("State"; "When the internet provider changes") | the Mac |
 
-   | name | type | whose |
-   |---|---|---|
-   | `alexsave.com` (the apex) | A | Squarespace's |
-   | `www` | CNAME | Squarespace's |
-   | `_domainconnect` | CNAME | Squarespace's |
-   | `us-east-3` | A | the house's address ("When the internet provider changes") |
+All four are DNS only (grey cloud), so the website and the old name are served exactly as before.
+There was no MX, TXT or CAA record to keep.
+An app's own name gets its record, the only proxied one, from `mac_tunnel.sh install`; no script touches any other.
 
-2. Squarespace, Domains, `alexsave.com`, DNS settings, Nameservers: Use custom nameservers, the two Cloudflare named; wait for Cloudflare's "active" email (minutes to hours).
-3. Cloudflare settings, each because it would change what the Mac sends or refuse who calls it:
-   - SSL/TLS, Overview: Full.
-   - SSL/TLS, Edge Certificates: Always Use HTTPS on; Automatic HTTPS Rewrites off (it rewrites the page's bytes).
-   - Scrape Shield: Email Address Obfuscation off (it rewrites the page's bytes).
-   - Speed, Optimization: Rocket Loader off (it rewrites the page's scripts).
-   - Security, Bots: Bot Fight Mode off, and "Block AI bots" and AI crawler controls (AI Crawl Control) off for the app's name: the MCP and OAuth clients, Claude's connector included, are not browsers.
-   - Analytics & Logs, Web Analytics: off for the zone (Cloudflare may turn it on by default for a free domain, and it injects a script into every HTML page).
-   `mac_tunnel.sh`'s Verify compares each page through Cloudflare with the page at Caddy's door, byte for byte, so a setting left on that rewrites the page shows as a FAIL.
+The zone's settings, each because it would change what the Mac sends or refuse who calls it:
+
+| setting | value | why |
+|---|---|---|
+| SSL/TLS mode | Full | |
+| Always Use HTTPS | on | |
+| Automatic HTTPS Rewrites, Email Address Obfuscation, Rocket Loader, Web Analytics | off | each rewrites the page's bytes or adds a script to it |
+| Bot Fight Mode, AI Labyrinth, Bot Preference Sync | off | the MCP and OAuth clients, Claude's connector included, are not browsers |
+| AI search, training and agents | allowed | the same |
+| Site insights sharing | off | |
+| DNSSEC | off | turning it on later needs its DS record at Squarespace, the registrar |
+
+`mac_tunnel.sh`'s Verify compares each page through Cloudflare with the page at Caddy's door, byte for byte, so a setting that rewrites the page shows as a FAIL.
+Check the zone from any machine: `dig +short NS alexsave.com @1.1.1.1` names the two servers above ("State"), and `dig +short DS alexsave.com @1.1.1.1` is empty.
 
 `sudo providers/local/ops/mac_tunnel.sh install <name>...` (the order is in the script's header; each step is safe to re-run after any failure):
 
@@ -222,7 +233,9 @@ What a name of its own changes for a cbase app (openloops, on cbase `1aa94082`):
 The move of openloops to `openloops.alexsave.com`, in order (each step is Alex's; none changes the issuer until step 9):
 
 1. Google Cloud Console, the OAuth client of `OL_GOOGLE_CLIENT_ID`: add `https://openloops.alexsave.com/v1/google/callback` to the authorized redirect URIs, keeping the old one.
-2. Cloudflare's side of "The Cloudflare Tunnel" (the zone active with its four records, the settings): the dispatcher, with Alex.
+   Both stay registered: openloops sends the callback of whichever issuer `CBASE_PUBLIC_URL` holds when Alex links Google, so a link made before step 9 uses the old one, and one made after it, or after a rollback, the other.
+   On 2026-12-12 the link is disconnected (its refresh token expired or was revoked), so Alex links Google again in any case: once, after step 9, is enough.
+2. Done on 2026-12-12: Cloudflare's side of "The Cloudflare Tunnel" (the zone, its four records, the settings).
 3. On the Mac: `brew install cloudflared`, then `sudo providers/local/ops/mac_setup.sh us-east-3 us-east-3.alexsave.com`: the Caddyfile with the door and the hosts import, validated with the installed sites first and put back if Caddy does not come up (Caddy restarts for a few seconds).
 4. `sudo providers/local/ops/mac_app.sh install openloops --binary /usr/local/cbase/openloops/bin/cbase --port 8642 --prefix /openloops --host openloops.alexsave.com` (the running binary, so the job is not restarted): the host site, `{client_ip}` in the prefix site, Caddy reloaded; it prints phase 1 and phase 2.
 5. Phase 1, now: `sudo -e /etc/cbase-mac/apps/openloops.env`, `CBASE_ALLOWED_ORIGINS=https://openloops.alexsave.com,https://us-east-3.alexsave.com`; `sudo launchctl kickstart -k system/com.cbase.app.openloops`.
@@ -230,7 +243,7 @@ The move of openloops to `openloops.alexsave.com`, in order (each step is Alex's
 7. From outside (the checks below, phase 1 column): the page loads and signs in, the socket opens, and the OAuth metadata still names the old issuer.
 8. Before phase 2, the deploy script: `git -C ~/Dev/cbase pull` (cbase main with this change merged), read `~/ol-deploy.proposed.diff`, run `bash ~/ol-deploy.proposed_test.sh` (all passed), then `cp -p ~/ol-deploy.sh ~/ol-deploy.before-move.sh && install -m 700 ~/ol-deploy.proposed.sh ~/ol-deploy.sh`, and prove it with one deploy of the build already live: `sudo ~/ol-deploy.sh <the live sha>` ends `== done: openloops ok`. Without it, the first deploy after phase 2 fails its health check and goes back by itself (the bullets at the end of this section).
 9. Phase 2: `sudo -e /etc/cbase-mac/apps/openloops.env`, `CBASE_PUBLIC_URL=https://openloops.alexsave.com`; `sudo launchctl kickstart -k system/com.cbase.app.openloops`. Directly after, refresh the env copy that `--back` restores, so a `--back` now keeps the new issuer: `sudo cp -p /etc/cbase-mac/apps/openloops.env /usr/local/cbase/openloops/rollback/openloops.env`.
-10. claude.ai: remove the openloops connector and add it again as `https://openloops.alexsave.com/mcp`.
+10. claude.ai: remove the openloops connector and add it again as `https://openloops.alexsave.com/mcp`. In openloops, link Google again (step 1): the new link uses the new callback.
 11. From outside again (phase 2 column), and over Tailscale at the old name.
 
 In the interval between steps 6 and 9, the new name serves the app with the old issuer: the page loads at `https://openloops.alexsave.com/`, signs in (same-origin requests, no issuer in them) and opens its socket (its origin is allowed since step 5); the OAuth metadata at the new name names the old issuer and resource (`https://us-east-3.alexsave.com/openloops`), so the connector stays at the old name until step 10; Google sign-in still sends the old redirect URI.
