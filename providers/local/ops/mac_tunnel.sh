@@ -35,11 +35,13 @@
 #   6. tunnel mode for the watchdog (/etc/cbase-mac/tunnel: the tunnel's name, then the names) and the capped log.
 #   7. Verify, each check asked again for up to 3 minutes: each name's zone sends it to Cloudflare, and its page
 #      through Cloudflare (its cf-ray header says so) is its page at Caddy's door, each exactly 200 and not empty, the
-#      bodies byte for byte (decoded), so an error page or a feature that rewrites pages fails it. When every line is OK, an account login
-#      this run made (it can make tunnels and DNS records anywhere in the zone) is deleted, as the user; one that was
-#      there before the run, or --keep-login, is left, with the step to delete it.
-# remove unloads the job, turns tunnel mode off and deletes config.yml, keeps the tunnel and its credentials, and
-# prints each name's DNS as it is now and as it was before, and the house's address now, with the steps left.
+#      bodies byte for byte (decoded), so an error page or a feature that rewrites pages fails it. When every line is
+#      OK, an account login this script made (it can make tunnels and DNS records anywhere in the zone) is deleted, as
+#      the user: this run's, or an earlier one's whose Verify failed (its checksum is kept in
+#      /etc/cbase-mac/cloudflared/login). Any other login, or --keep-login, is left, with the step to delete it.
+# remove unloads the job (and changes nothing when it will not unload), turns tunnel mode off and deletes config.yml,
+# keeps the tunnel and its credentials, and prints each name's DNS as it is now and as it was before, and the house's
+# address now, with the steps left.
 #
 # Needs: the zone on Cloudflare (its nameservers switched to Cloudflare's), brew install cloudflared, and
 # mac_setup.sh run with the current mac_Caddyfile (the tunnel's door on 127.0.0.1:8780).
@@ -112,6 +114,7 @@ CONF=/etc/cbase-mac
 CFDIR=$CONF/cloudflared
 CONFIG=$CFDIR/config.yml
 DNS_BEFORE=$CFDIR/dns-before
+LOGIN_RECORD=$CFDIR/login
 MARKER=$CONF/tunnel
 DOMAIN_FILE=$CONF/domain
 CADDYFILE=$CONF/Caddyfile
@@ -147,13 +150,15 @@ as_user() {
     sudo -u "$TUSER" -H "$CLOUDFLARED" "$@"
 }
 
+loaded() { launchctl print "system/$LABEL" > /dev/null 2>&1; }
+
 # (Re)load the job, waiting until the old one is gone (mac_setup.sh's reload_job says why): up to STOP_WAIT_S, past the
 # plist's ExitTimeOut, then the bootstrap, tried again a few times. When it still fails the tunnel is down (the old job
 # was stopped), and the line that starts it is printed.
 reload_job() {
     local n=0
     launchctl bootout "system/$LABEL" 2>/dev/null
-    while launchctl print "system/$LABEL" > /dev/null 2>&1 && [ $n -lt "$STOP_WAIT_S" ]; do
+    while loaded && [ $n -lt "$STOP_WAIT_S" ]; do
         sleep 1
         n=$((n + 1))
     done
@@ -187,10 +192,13 @@ installed_names() {
     } | awk 'NF && !seen[$0]++'
 }
 
-# The zone's own name server for a name: the first NS answer for the name, then for each parent in turn. Asked of it,
-# a record is what Cloudflare holds now, never a cached "no such name" from before the record existed.
+# The zone's own name server for a name: the first NS answer from the name's parent up (a name with no parent but a
+# top-level domain is a zone itself). Asked of it, a record is what Cloudflare holds now. The name itself is never asked
+# of the public resolver: before its record exists, that would make the resolver remember "no such name" for as long as
+# the zone says (30 minutes at Cloudflare), and the first Verify would then ask for the page through that memory.
 zone_ns() {
-    local z="$1" ns
+    local z="${1#*.}" ns
+    [ "${z#*.}" != "$z" ] || z="$1"
     while [ "${z#*.}" != "$z" ]; do
         ns="$(dig +short +time=5 +tries=2 NS "$z" @1.1.1.1 2>/dev/null | head -1)"
         if [ -n "$ns" ]; then
@@ -249,6 +257,12 @@ retry() {
 # here), into stdout.
 read_as_user() {
     sudo -u "$TUSER" cat "$1"
+}
+
+# The account login's checksum, read with the user's rights. An install that logs in keeps it in $LOGIN_RECORD, so the
+# later run that passes Verify knows that login for this script's, and no other (one Alex made since differs).
+login_sum() {
+    read_as_user "$UHOME/.cloudflared/cert.pem" 2>/dev/null | shasum -a 256 | cut -d' ' -f1
 }
 
 # Delete the account login as the user (a ~/.cloudflared that is a link then cannot point root's delete elsewhere).
@@ -339,20 +353,27 @@ do_install() {
         echo "$d: $code"
     done
 
+    install -d -m 750 "$ROOT$CFDIR"
+    own "root:$TGROUP" 750 "$ROOT$CFDIR"
+
     step "Cloudflare login ($UHOME/.cloudflared/cert.pem)"
-    LOGIN_NEW=0
+    LOGIN_OURS=1
     if [ -s "$UHOME/.cloudflared/cert.pem" ]; then
-        echo "logged in before this run: the login stays when it ends, for you to delete"
+        if [ "$(cat "$ROOT$LOGIN_RECORD" 2>/dev/null)" = "$(login_sum)" ]; then
+            echo "logged in by an earlier run of this script: deleted once Verify passes"
+        else
+            LOGIN_OURS=0
+            echo "logged in, not by this script: the login stays, for you to delete"
+        fi
     else
-        LOGIN_NEW=1
         echo "Open the URL below in a browser, on any machine, and choose the zone of ${NAMES[0]}:"
         as_user tunnel login || die "cloudflared tunnel login failed"
         [ -s "$UHOME/.cloudflared/cert.pem" ] || die "no $UHOME/.cloudflared/cert.pem after the login"
+        login_sum > "$STAGE/login"
+        put "$STAGE/login" root:wheel 600 "$ROOT$LOGIN_RECORD"
     fi
 
     step "The tunnel '$TNAME' and its credentials ($CFDIR, root's; the credentials $TUSER's alone to read)"
-    install -d -m 750 "$ROOT$CFDIR"
-    own "root:$TGROUP" 750 "$ROOT$CFDIR"
     TID=$(tunnel_id)
     STAGED="$UHOME/.cloudflared/$TNAME.credentials"
     if [ -z "$TID" ]; then
@@ -450,12 +471,13 @@ do_install() {
         echo "Kept the account login ($UHOME/.cloudflared/cert.pem) for the re-run that fixes the FAIL lines."
         exit 1
     fi
-    if [ "$KEEP_LOGIN" = 1 ] || [ "$LOGIN_NEW" = 0 ]; then
+    if [ "$KEEP_LOGIN" = 1 ] || [ "$LOGIN_OURS" = 0 ]; then
         echo "Last step, by hand: delete the account login once the setup is done: rm $UHOME/.cloudflared/cert.pem"
     else
         rm_as_user "$UHOME/.cloudflared/cert.pem"
-        check "the account login this run made is deleted ($UHOME/.cloudflared/cert.pem; a later install logs in again)" "[ ! -e $UHOME/.cloudflared/cert.pem ]"
+        check "the account login this script made is deleted ($UHOME/.cloudflared/cert.pem; a later install logs in again)" "[ ! -e $UHOME/.cloudflared/cert.pem ]"
         [ "$verify_fails" -eq 0 ] || exit 1
+        rm -f "$ROOT$LOGIN_RECORD"
     fi
 }
 
@@ -470,17 +492,32 @@ do_status() {
 }
 
 do_remove() {
-    local d names house
-    names="$(installed_names)"
+    local d names house n=0
+    # The installed names, and every name whose DNS an install ever moved (dns-before), so a second remove lists them too.
+    names="$({ installed_names; awk '{ print $1 }' "$ROOT$DNS_BEFORE" 2>/dev/null; } | awk 'NF && !seen[$0]++')"
     step "The job ($LABEL)"
-    launchctl bootout "system/$LABEL" 2>/dev/null
+    if loaded; then
+        launchctl bootout "system/$LABEL"
+        while loaded && [ $n -lt "$STOP_WAIT_S" ]; do
+            sleep 1
+            n=$((n + 1))
+        done
+        if loaded; then
+            echo "The tunnel is STILL RUNNING: launchctl could not unload $LABEL. Nothing else was changed." >&2
+            echo "Try: sudo launchctl bootout system/$LABEL" >&2
+            die "run remove again once it is unloaded"
+        fi
+        echo "unloaded"
+    else
+        echo "was not loaded"
+    fi
     rm -f "$ROOT$PLIST"
-    echo "unloaded and its plist removed"
+    echo "its plist is removed"
     step "The watchdog back to router mode"
     # config.yml goes too: an install writes it anew, and its names left there would come back with the next install.
     rm -f "$ROOT$MARKER" "$ROOT$CONFIG"
     echo "Kept: the tunnel's credentials and $DNS_BEFORE in $CFDIR, and the tunnel at Cloudflare."
-    step "DNS: still pointing at the stopped tunnel, so these names answer Cloudflare's error until changed"
+    step "DNS: not changed here; a name whose record still leads to the stopped tunnel answers Cloudflare's error"
     for d in $names; do
         echo "$d"
         echo "    now:    $(dns_now "$d")"
