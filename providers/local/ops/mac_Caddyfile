@@ -12,13 +12,26 @@
 #         import access_log
 #         reverse_proxy 127.0.0.1:8642 {
 #             header_up -Forwarded
-#             header_up X-Forwarded-For {remote_host}
+#             header_up X-Forwarded-For {client_ip}
 #         }
 #     }
 #
 # An app under a path prefix of the public name (https://<name>/openloops; RUNBOOK.md "Under a path prefix") is one
 # file in /etc/cbase-mac/sites, made from mac_app.caddy by mac_app.sh, which the public name's block imports below.
 # A glob that matches no file imports nothing, so the block serves the same with no app installed.
+
+# The tunnel's door (mac_tunnel.sh, MAC_RUNBOOK.md "The Cloudflare Tunnel"): cloudflared on this Mac hands it
+# every request a visitor made to https://{$CBASE_MAC_DOMAIN} at Cloudflare, over plain HTTP on loopback. Only this
+# listener believes the visitor's address that Cloudflare names in Cf-Connecting-IP, and only from cloudflared on
+# 127.0.0.1; {client_ip} is then the visitor (the app snippets pass it on as X-Forwarded-For), and on every other
+# listener it is the peer itself, as {remote_host} was. Cloudflare sets Cf-Connecting-IP on every request and
+# replaces any the client sent. With no tunnel installed nothing connects here, and the listener costs nothing.
+{
+    servers 127.0.0.1:8780 {
+        trusted_proxies static 127.0.0.1/32
+        client_ip_headers Cf-Connecting-IP
+    }
+}
 
 # One line per request, in its own file. Caddy caps it itself: past 5 MiB it starts a new file and keeps the
 # last 2 old ones, gzipped. (The watchdog caps cbase-mac-caddy.log, Caddy's own messages, which launchd writes.)
@@ -32,12 +45,30 @@
     }
 }
 
-{$CBASE_MAC_DOMAIN} {
+# The public name's site, served the same by both doors: HTTPS on 443 straight from the router, and the tunnel's.
+(public_site) {
     import access_log
     import /etc/cbase-mac/sites/*.caddy
     # Only / says the server is up; any other path no app serves is a 404, so a health check that
     # reaches here instead of an app is told so.
     respond / "{$CBASE_MAC_DOMAIN} is up" 200
+    respond 404
+}
+
+{$CBASE_MAC_DOMAIN} {
+    import public_site
+}
+
+# The tunnel's door: loopback only, plain HTTP (Cloudflare holds the visitor's HTTPS; cloudflared to Cloudflare is
+# its own TLS). The public name only, as cloudflared passes the visitor's Host on.
+http://{$CBASE_MAC_DOMAIN}:8780 {
+    bind 127.0.0.1
+    import public_site
+}
+
+# Any other name at the tunnel's door (cloudflared routes only the public name here): turned away.
+http://:8780 {
+    bind 127.0.0.1
     respond 404
 }
 

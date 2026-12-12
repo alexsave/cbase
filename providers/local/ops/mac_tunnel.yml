@@ -1,0 +1,19 @@
+# cloudflared's configuration on the Mac server (mac_tunnel.sh, MAC_RUNBOOK.md "The Cloudflare Tunnel"), installed as
+# /etc/cbase-mac/cloudflared/config.yml. mac_tunnel.sh fills in __TUNNEL_ID__ and __DOMAIN__.
+#
+# cloudflared keeps outbound connections open to Cloudflare's nearest data centers; a visitor's request to
+# https://__DOMAIN__ reaches Cloudflare, comes down one of them, and goes to Caddy's tunnel door on loopback
+# (mac_Caddyfile, 127.0.0.1:8780), which serves the same site as 443. Nothing connects in to the house.
+# The credentials file is the tunnel's secret: the serving user's, mode 0600, in a 0700 directory.
+tunnel: __TUNNEL_ID__
+credentials-file: /etc/cbase-mac/cloudflared/__TUNNEL_ID__.json
+# Homebrew updates cloudflared (brew upgrade); it must not replace its own binary under Homebrew.
+no-autoupdate: true
+# /ready on this address answers 200 while at least one connection to Cloudflare is up: the watchdog asks it.
+metrics: 127.0.0.1:20241
+ingress:
+    - hostname: __DOMAIN__
+      service: http://127.0.0.1:8780
+      originRequest:
+          connectTimeout: 10s
+    - service: http_status:404

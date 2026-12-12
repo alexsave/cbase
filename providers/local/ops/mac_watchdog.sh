@@ -14,11 +14,13 @@
 #     in place: launchd opens them for appending, so the writer carries on at the new end;
 #   * with the macOS firewall on, each Homebrew daemon in FW_APPS allowed through it by its real path, again
 #     after a brew upgrade moves the binary to a new Cellar directory, which the firewall sees as a new program;
-#   * online: Tailscale that does not answer is restarted (launchctl kickstart);
+#   * online: Tailscale that does not answer is restarted (launchctl kickstart); in tunnel mode, so is cloudflared
+#     when it holds no connection to Cloudflare;
 #   * then a check-in to the dead-man's switch: a POST of one status line to the URL in
 #     $CONF_DIR/healthcheck-url, or to that URL + "/fail" with the issues (on battery, disk full,
 #     Tailscale down, pf rules that do not load, the public name's A record not pointing at the house, the public
-#     name not answering through the router, Wi-Fi on an address other than its hardware one). The switch alerts when check-ins stop or fail. The line
+#     name not answering through the router, Wi-Fi on an address other than its hardware one; in tunnel mode instead:
+#     cloudflared not connected after a restart, the public name not answering through Cloudflare). The switch alerts when check-ins stop or fail. The line
 #     carries the house's public IPv4 address (the router forwards 22 to the Mac) and the Mac's stable IPv6
 #     address, so the switch's dashboard shows where to SSH when Tailscale is down.
 #
@@ -33,6 +35,12 @@ HC_URL_FILE="$CONF_DIR/healthcheck-url"
 DOMAIN_FILE="$CONF_DIR/domain"
 # The Wi-Fi address the router knows, when it is not the hardware one (see "the Wi-Fi address" below).
 WIFI_MAC_FILE="$CONF_DIR/wifi-mac"
+# Tunnel mode (mac_tunnel.sh): the public name reaches the Mac through a Cloudflare Tunnel, not the router. The
+# file holds the tunnel's name; while it is there, the router's checks (the A record, the front door through the
+# house's address, the Wi-Fi address its port forwards follow) give way to the tunnel's.
+TUNNEL_FILE="$CONF_DIR/tunnel"
+TUNNEL_JOB=system/com.cbase.mac-tunnel
+TUNNEL_READY_URL=http://127.0.0.1:20241/ready
 # Homebrew's label for `sudo brew services start tailscale` (Homebrew 5; mac_setup.sh's Verify checks it is loaded).
 TAILSCALE_JOB=system/sh.brew.tailscale
 PF_ANCHOR=com.apple/250.cbase-mac
@@ -197,10 +205,27 @@ if ! tailscale status > /dev/null 2>&1; then
 fi
 tailscale_ip=$(tailscale ip -4 2>/dev/null | head -1)
 
+tunnel_name=""
+[ -s "$TUNNEL_FILE" ] && tunnel_name=$(head -1 "$TUNNEL_FILE")
+
+# ---- the tunnel (tunnel mode) -------------------------------------------------
+# cloudflared's /ready answers 200 while it holds at least one connection to Cloudflare.
+
+if [ -n "$tunnel_name" ]; then
+    if ! curl -fsS -m 10 -o /dev/null "$TUNNEL_READY_URL" 2>/dev/null; then
+        log "cloudflared not connected, restarting it"
+        launchctl kickstart -k "$TUNNEL_JOB"
+        sleep 15
+        if ! curl -fsS -m 10 -o /dev/null "$TUNNEL_READY_URL" 2>/dev/null; then
+            add_issue "cloudflared not connected to Cloudflare after restart (tunnel $tunnel_name)"
+        fi
+    fi
+fi
+
 # ---- the public name's A record ----------------------------------------------
 
 ipv4=$(public_ipv4)
-if [ -s "$DOMAIN_FILE" ] && [ -n "$ipv4" ]; then
+if [ -z "$tunnel_name" ] && [ -s "$DOMAIN_FILE" ] && [ -n "$ipv4" ]; then
     domain=$(cat "$DOMAIN_FILE")
     # Asked of a public resolver, so the answer is what visitors get. No answer is not an alarm.
     dns_ipv4=$(dig +short +time=5 +tries=2 A "$domain" @1.1.1.1 2>/dev/null | grep -E '^[0-9]+(\.[0-9]+){3}$' | head -1)
@@ -212,7 +237,13 @@ fi
 # ---- the front door, through the router -----------------------------------------
 # The whole path a visitor takes: the house's address, the router's port forward, the Mac's firewall, Caddy.
 
-if [ -s "$DOMAIN_FILE" ] && [ -n "$ipv4" ]; then
+if [ -n "$tunnel_name" ] && [ -s "$DOMAIN_FILE" ]; then
+    # In tunnel mode the visitor's path is Cloudflare, the tunnel, Caddy's door on loopback: asked by the name alone.
+    domain=$(cat "$DOMAIN_FILE")
+    if ! curl -fsS -m 10 -o /dev/null "https://$domain/" 2>/dev/null; then
+        add_issue "https://$domain does not answer through Cloudflare (tunnel $tunnel_name)"
+    fi
+elif [ -s "$DOMAIN_FILE" ] && [ -n "$ipv4" ]; then
     domain=$(cat "$DOMAIN_FILE")
     if ! curl -fsS -m 10 -o /dev/null --resolve "$domain:443:$ipv4" "https://$domain/" 2>/dev/null; then
         add_issue "https://$domain does not answer through the router ($ipv4:443)"
@@ -225,8 +256,10 @@ fi
 # stranger to the router (macOS 27's upgrade turned one on at the first house). Where the router was set up
 # for a fixed private address instead (nobody at the Mac to turn it off), $CONF_DIR/wifi-mac names it.
 
+# In tunnel mode nothing at the router points at the Mac, so its Wi-Fi address may change freely.
+
 wdev=$(wifi_device)
-if [ -n "$wdev" ]; then
+if [ -z "$tunnel_name" ] && [ -n "$wdev" ]; then
     cur_mac=$(ifconfig "$wdev" | awk '$1 == "ether" { print $2 }')
     if [ -s "$WIFI_MAC_FILE" ]; then
         want_mac=$(tr -d ' \n' < "$WIFI_MAC_FILE")
@@ -251,6 +284,7 @@ fi
 # ---- check-in -----------------------------------------------------------------
 
 report="host=$(scutil --get LocalHostName) uptime=$(( $(uptime_seconds) / 3600 ))h power=$power_source battery=${battery_pct}% disk=${disk_pct}% tailscale=${tailscale_ip:-none} ipv4=$ipv4 ipv6=$(ipv6_address)"
+[ -z "$tunnel_name" ] || report="$report tunnel=$tunnel_name"
 
 if [ -n "$issues" ]; then
     report="$report issues: $issues"

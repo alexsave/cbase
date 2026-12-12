@@ -71,6 +71,55 @@ It needs the public name's A record to point at the house's IPv4 address and the
 Its log is `~/Library/Logs/cbase-mac-caddy.log`; its certificates are in `~/Library/Application Support/Caddy`.
 Every request, to the public name or to the bare address (scanners), goes on one line of `~/Library/Logs/cbase-mac-caddy-access.log`, which Caddy starts afresh past 5 MiB, keeping the last 2 gzipped.
 
+## The Cloudflare Tunnel
+
+Where the router cannot forward 80 and 443 to the Mac (the eero at the second house may be manageable only through TDS), the public name is served through a Cloudflare Tunnel instead.
+`cloudflared` (`com.cbase.mac-tunnel`, from `mac_tunnel.plist` and `mac_tunnel.yml`) keeps outbound connections open to Cloudflare's nearest data center (Newark, about 16 ms from the house), and each visitor's request comes down one of them to Caddy's tunnel door, `127.0.0.1:8780`.
+Nothing connects in to the house, so the router, the house's address, its changes and the Mac's Wi-Fi address stop mattering to the website.
+SSH and Screen Sharing stay on Tailscale.
+
+Quick start (Alex, once):
+
+1. Cloudflare dashboard: Add a site, `alexsave.com`, Free plan; check that the imported records include the apex and `www` (Squarespace) and `us-east-3`, and add any that are missing.
+2. Squarespace, Domains, `alexsave.com`, DNS settings, Nameservers: Use custom nameservers, the two Cloudflare named; wait for Cloudflare's "active" email (minutes to hours).
+3. Cloudflare, SSL/TLS, Overview: Full; Edge Certificates: Always Use HTTPS on, Automatic HTTPS Rewrites on; Speed, Optimization: Rocket Loader off; Security, Bots: Bot Fight Mode off (it challenges the MCP and OAuth clients, which are not browsers).
+4. On the Mac (`ssh us-east-3`): `brew install cloudflared`, then `sudo providers/local/ops/mac_setup.sh us-east-3 us-east-3.alexsave.com` (the current Caddyfile, with the tunnel door), then `sudo providers/local/ops/mac_app.sh install openloops --binary <the live build> --port 8642 --prefix /openloops` (the site file's `{client_ip}`).
+5. `sudo providers/local/ops/mac_tunnel.sh install us-east-3.alexsave.com`: it prints a Cloudflare login URL once; open it in a browser on any machine, choose `alexsave.com`, and the script carries on by itself.
+6. Read its Verify block: every line OK.
+
+What `mac_tunnel.sh install` does, each step left alone when already right:
+
+| step | what |
+|---|---|
+| login | `cloudflared tunnel login` as the user, once: `~/.cloudflared/cert.pem`, the account's permission to make tunnels and DNS records in the zone |
+| tunnel | `cloudflared tunnel create <host>` once; its credentials, the tunnel's secret, in `/etc/cbase-mac/cloudflared/<id>.json`, the user's, 0600, in a 0700 directory |
+| config | `/etc/cbase-mac/cloudflared/config.yml` from `mac_tunnel.yml`: the public name to `http://127.0.0.1:8780`, anything else 404; checked by `cloudflared tunnel ingress validate` and `ingress rule` |
+| DNS | `cloudflared tunnel route dns --overwrite-dns`: the public name becomes a proxied CNAME to `<id>.cfargotunnel.com`, replacing the A record to the house |
+| job | `com.cbase.mac-tunnel`, as the user, at boot, restarted when it exits; its log `~/Library/Logs/cbase-mac-tunnel.log`, capped by the watchdog |
+| watchdog | `/etc/cbase-mac/tunnel` (the tunnel's name) turns tunnel mode on: each run asks cloudflared's `http://127.0.0.1:20241/ready` and kickstarts it when not connected, and asks `https://<public name>/` by name; the A record, the router's door and the Wi-Fi address are no longer checked; the status line ends `tunnel=<name>` |
+
+`sudo providers/local/ops/mac_tunnel.sh status` prints the job's state, whether it is connected, and the watchdog's mode.
+
+The tunnel's door:
+
+- Caddy serves the same site there as on 443 (the `public_site` snippet in `mac_Caddyfile`), over plain HTTP on loopback: Cloudflare holds the visitor's HTTPS, and cloudflared to Cloudflare is its own TLS.
+- Only that listener believes the visitor's address that Cloudflare names in `Cf-Connecting-IP`, and only from `127.0.0.1` (the `servers 127.0.0.1:8780` block): `{client_ip}` is the visitor there and the peer everywhere else, and the app sites pass it on as `X-Forwarded-For`, replacing any the client sent.
+  So `cbase serve` (`CBASE_TRUSTED_PROXIES=127.0.0.1`) sees the real client, and its per-address limits work as before.
+- `test/mac_caddy_tunnel_test.sh` runs the real Caddyfile and site template in a scratch Caddy and checks all of it.
+- The issuer and every public URL stay `https://us-east-3.alexsave.com/...`: the visitor's Host is passed on unchanged.
+
+What changes with Cloudflare in front:
+
+- Cloudflare decrypts each request at its edge and serves its own certificate for the name.
+  Caddy's Let's Encrypt certificate (expiring 2027-02-24) only matters for the 443 door, which nothing reaches through the TDS router; it stops renewing, harmlessly, and comes back by itself if the router ever forwards 80 and 443 again.
+- A request body over 100 MB is refused at Cloudflare (Free plan).
+- A response that sends no bytes for 100 seconds ends in a 524 at Cloudflare; WebSockets and server-sent events work, as long as a long-lived stream sends something (a comment line, a ping) at least that often.
+- Cloudflare caches by file extension only (images, scripts, styles, fonts); HTML and API answers are never cached unless a rule says so, and none is set.
+- Video streaming (Jellyfin) is against the Free plan's terms: it stays on Tailscale.
+
+Undo (back to the router, where it can forward): `sudo providers/local/ops/mac_tunnel.sh remove` unloads the job and turns the watchdog back to router mode; in Cloudflare's DNS replace the name's CNAME with an A record to the house's address, DNS only (grey cloud); forward TCP 80 and 443 at the router.
+The tunnel and its credentials stay for a later `install`.
+
 ## Running a cbase app
 
 An app built on cbase runs on this Mac as a LaunchDaemon behind Caddy, under a path prefix of the public name: openloops is `https://us-east-3.alexsave.com/openloops`.
@@ -140,6 +189,7 @@ On 2026-12-12 a move of `us-east-3` took it from -67 to -29 dBm, and its link fr
 | its state | `/var/db/cbase-mac/` (`offline_runs`, `last_watchdog_reboot`, `last_report`: the last status line) |
 | SSH logins, accepted and refused | `/var/log/cbase-mac-ssh.log`, copied from the system log as they happen by `com.cbase.mac-sshlog` (from `mac_sshlog.plist`) and capped by the watchdog |
 | web requests | `~/Library/Logs/cbase-mac-caddy-access.log` |
+| the tunnel | `/etc/cbase-mac/cloudflared/` (config and credentials), `/Library/LaunchDaemons/com.cbase.mac-tunnel.plist`, its log `~/Library/Logs/cbase-mac-tunnel.log`; tunnel mode is `/etc/cbase-mac/tunnel` |
 | pf rules | `/etc/cbase-mac/pf.conf` (from `mac_pf.conf`) in the anchor `com.apple/250.cbase-mac`: `sudo pfctl -a com.apple/250.cbase-mac -s rules`, blocked sources `sudo pfctl -a com.apple/250.cbase-mac -t cbase_ssh_abuse -T show` |
 | the check-in URL | `/etc/cbase-mac/healthcheck-url` (mode 0600) |
 | Tailscale | `sudo brew services info tailscale`, `tailscale status` |
@@ -150,5 +200,6 @@ The watchdog's check-in is one plain-text POST, so a cbase endpoint on the VM ca
 ## Testing
 
 `make ops-test` runs `test/mac_watchdog_test.sh`: the watchdog against stub macOS commands, on Linux as on macOS.
+It runs `test/mac_tunnel_test.sh`, `mac_tunnel.sh` with `--root` against stub `cloudflared`, `launchctl`, `curl` and `dig` (macOS, for `plutil`), and `test/mac_caddy_tunnel_test.sh`, the real Caddyfile in a scratch Caddy on spare loopback ports (skipped without Caddy).
 It also runs `test/mac_app_test.sh`: `mac_app.sh` with `--root` in a scratch directory, against stub `launchctl`, `caddy` and `curl`, on macOS (it needs `plutil`); with Caddy installed, the real `caddy validate` checks the main Caddyfile with the snippet, on copies in the scratch directory.
 After a change to `mac_setup.sh`, re-run it on the Mac and read its Verify block, then reboot and check in from another machine.

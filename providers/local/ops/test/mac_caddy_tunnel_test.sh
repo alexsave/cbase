@@ -1,0 +1,87 @@
+#!/bin/bash
+# mac_caddy_tunnel_test.sh - the real mac_Caddyfile and mac_app.caddy, run by the real caddy in a scratch directory
+# on spare loopback ports (its HTTP and HTTPS ports moved there, an internal CA instead of Let's Encrypt, no admin
+# endpoint), with an echo site standing in for the app. Nothing live is touched: not /etc/cbase-mac, not the
+# running Caddy, not its certificates. Skipped without caddy.
+#
+# Covered: on the tunnel's door the app is told the visitor's address that Cloudflare names in Cf-Connecting-IP,
+# and a client's own X-Forwarded-For and Forwarded are dropped; without that header the door names its peer; on the
+# HTTPS listener Cf-Connecting-IP is not believed; the OAuth well-known paths reach the app through the door; the
+# door answers / for the public name and 404 for other paths and for any other name.
+#
+# Mutation checks (each made in turn, the test red on the assertion named, then restored): client_ip_headers
+# deleted from mac_Caddyfile -> "the door names the visitor Cloudflare names"; mac_app.caddy's {client_ip} put back
+# to {remote_host} -> the same; the servers block's listener address dropped (trust on every listener) ->
+# "HTTPS does not believe Cf-Connecting-IP"; the door's catch-all for other names deleted -> "the door turns other
+# names away"; the door's site block deleted -> "the scratch Caddyfile has no door" (its precheck).
+# shellcheck disable=SC2016
+set -u
+here="$(cd "$(dirname "$0")/.." && pwd)"
+CADDY="${MAC_TEST_CADDY:-$(command -v caddy || echo /opt/homebrew/bin/caddy)}"
+if [ ! -x "$CADDY" ]; then
+    echo "skip: mac_caddy_tunnel_test.sh needs caddy"
+    exit 0
+fi
+fails=0
+check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2] want [$3]"; fails=$((fails + 1)); fi; }
+
+tmp="$(mktemp -d)"
+pid=""
+trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; rm -rf "$tmp"' EXIT
+
+# Four free ports: the door, HTTP, HTTPS and the echo app, from a base that moves with the process id.
+base=$((20000 + ($$ % 4000) * 4))
+DOOR=$base P80=$((base + 1)) P443=$((base + 2)) APP=$((base + 3))
+NAME=tunnel.test
+
+mkdir -p "$tmp/sites" "$tmp/home"
+sed -e 's|__NAME__|t|g' -e 's|__PREFIX__|/t|g' -e "s|__PORT__|$APP|g" "$here/mac_app.caddy" > "$tmp/sites/t.caddy"
+# The global block's first line is "{" alone: the scratch options go right after it.
+awk -v d="$tmp" -v h="$P80" -v s="$P443" '
+    !done && $0 == "{" { print; print "    admin off"; print "    http_port " h; print "    https_port " s;
+        print "    local_certs"; print "    skip_install_trust"; print "    storage file_system " d "/storage"; done = 1; next }
+    { print }' "$here/mac_Caddyfile" \
+    | sed -e "s|import /etc/cbase-mac/sites/\*\.caddy|import $tmp/sites/*.caddy|" -e "s|8780|$DOOR|g" > "$tmp/Caddyfile"
+cat >> "$tmp/Caddyfile" <<EOF
+
+http://:$APP {
+    bind 127.0.0.1
+    respond "xff={header.X-Forwarded-For} fwd={header.Forwarded} path={path}" 200
+}
+EOF
+grep -q "http://{\$CBASE_MAC_DOMAIN}:$DOOR" "$tmp/Caddyfile" || { echo "FAIL the scratch Caddyfile has no door"; exit 1; }
+
+HOME="$tmp/home" CBASE_MAC_DOMAIN=$NAME "$CADDY" run --config "$tmp/Caddyfile" --adapter caddyfile > "$tmp/caddy.log" 2>&1 &
+pid=$!
+n=0
+until curl -s -o /dev/null -m 1 "http://127.0.0.1:$APP/" || [ $n -gt 40 ]; do
+    sleep 0.25
+    n=$((n + 1))
+done
+kill -0 "$pid" 2>/dev/null || { echo "FAIL caddy did not start:"; tail -3 "$tmp/caddy.log"; exit 1; }
+# HTTPS takes a moment longer: its certificate comes from the internal CA.
+n=0
+until curl -sk -o /dev/null -m 1 --resolve "$NAME:$P443:127.0.0.1" "https://$NAME:$P443/" || [ $n -gt 40 ]; do
+    sleep 0.25
+    n=$((n + 1))
+done
+
+door() { curl -s -m 5 "http://127.0.0.1:$DOOR$1" -H "Host: $NAME" "${@:2}"; }
+
+check "the door names the visitor Cloudflare names, and drops the client's own forwarding headers" \
+    "$(door /t/x -H 'Cf-Connecting-IP: 203.0.113.9' -H 'X-Forwarded-For: 6.6.6.6' -H 'Forwarded: for=6.6.6.6')" \
+    "xff=203.0.113.9 fwd= path=/x"
+check "without Cf-Connecting-IP the door names its peer" "$(door /t/x -H 'X-Forwarded-For: 6.6.6.6')" "xff=127.0.0.1 fwd= path=/x"
+check "HTTPS does not believe Cf-Connecting-IP" \
+    "$(curl -sk -m 5 --resolve "$NAME:$P443:127.0.0.1" "https://$NAME:$P443/t/x" -H 'Cf-Connecting-IP: 203.0.113.9')" \
+    "xff=127.0.0.1 fwd= path=/x"
+check "the OAuth well-known path reaches the app through the door" \
+    "$(door /.well-known/oauth-authorization-server/t -H 'Cf-Connecting-IP: 203.0.113.9')" \
+    "xff=203.0.113.9 fwd= path=/.well-known/oauth-authorization-server/t"
+check "the door answers / for the public name" "$(door /)" "$NAME is up"
+check "the door answers 404 for a path no app serves" "$(door /nothing -o /dev/null -w '%{http_code}')" "404"
+check "the door turns other names away" \
+    "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DOOR/" -H 'Host: other.example')" "404"
+
+[ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
+echo "all passed"
