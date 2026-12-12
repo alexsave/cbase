@@ -71,7 +71,8 @@ case "$1" in
         k=$(($(cat "$FAKE_DIR/boot_fails" 2>/dev/null || echo 0) + 1)); echo "$k" > "$FAKE_DIR/boot_fails"
         [ "$k" -le "${FAKE_BOOT_FAIL:-0}" ] && exit 5
         touch "$FAKE_DIR/loaded/$(basename "$3" .plist)" ;;
-    bootout) [ -e "$FAKE_DIR/loaded/${2#system/}" ] && echo "${FAKE_STOPPING:-0}" > "$FAKE_DIR/stopping"
+    bootout) [ "${FAKE_BOOTOUT_FAIL:-0}" = 1 ] && exit 5
+        [ -e "$FAKE_DIR/loaded/${2#system/}" ] && echo "${FAKE_STOPPING:-0}" > "$FAKE_DIR/stopping"
         rm -f "$FAKE_DIR/loaded/${2#system/}" ;;
     print)
         if [ "$left" -gt 0 ]; then echo $((left - 1)) > "$FAKE_DIR/stopping"; exit 0; fi
@@ -156,7 +157,7 @@ fresh() {
         > "$root/etc/cbase-mac/sites/openloops.caddy"
     touch "$FAKE_LOG"
     export FAKE_DOOR_404="" FAKE_VALIDATE_RC=0 FAKE_READY=1 FAKE_ROUTE_FAIL="" FAKE_CF_CODE=200 FAKE_DOOR_CODE=200
-    export FAKE_STOPPING=0 FAKE_BOOT_FAIL=0 FAKE_DNS_LAG=0 FAKE_EMPTY=0 FAKE_NO_RAY=0 FAKE_HOUSE=203.0.113.7
+    export FAKE_STOPPING=0 FAKE_BOOT_FAIL=0 FAKE_BOOTOUT_FAIL=0 FAKE_DNS_LAG=0 FAKE_EMPTY=0 FAKE_NO_RAY=0 FAKE_HOUSE=203.0.113.7
     unset FAKE_CF_BODY
 }
 run() { bash "$tun" "$@" --root "$root" > "$tmp/out" 2>&1; }
@@ -219,6 +220,8 @@ check "the tunnel's log is capped" "$(grep -c 'cbase-mac-tunnel.log$' "$root/etc
 check "Verify passes" "$(grep -c 'FAIL' "$tmp/out")" "0"
 check "Verify compares the page through Cloudflare with the door's, each saved with its code" \
     "$(calls "curl -sS -m 20 --compressed -D .* -o .* -w %{http_code} https://openloops.example.com/")" "1"
+check "the new name is never asked of the public resolver, only its zone is" \
+    "$(calls 'dig [A-Z]* openloops.example.com @1.1.1.1') $([ "$(calls 'dig NS example.com @1.1.1.1')" -ge 2 ] && echo zone)" "0 zone"
 check "the records before and Verify ask the zone's own name server" "$(calls 'dig A openloops.example.com @ns1.example.com.') $(calls 'dig A openloops.example.com @1.1.1.1')" "2 0"
 check "the staged credentials are read, and they and the login deleted, with the user's rights" \
     "$(sudos "^sudo -u $me cat $root/home/.cloudflared/us-east-3.credentials$") $(sudos "^sudo -u $me rm -f $root/home/.cloudflared/us-east-3.credentials$") $(sudos "^sudo -u $me rm -f $root/home/.cloudflared/cert.pem$")" "1 1 1"
@@ -319,10 +322,22 @@ fresh; FAKE_DNS_LAG=3; run install openloops.example.com; rc=$?
 check "Verify waits for a slow zone instead of failing (once for the records before, then 3 slow answers and the right one)" \
     "$rc $(calls 'dig A openloops.example.com @ns1.example.com.')" "0 5"
 
-fresh; run install openloops.example.com --keep-login; rc=$?
 fresh; mkdir -p "$root/home/.cloudflared"; echo cert > "$root/home/.cloudflared/cert.pem"; run install openloops.example.com; rc=$?
 check "a login that existed before the run is kept, with the step to delete it" \
     "$rc $([ -e "$root/home/.cloudflared/cert.pem" ] && echo kept) $(grep -c 'Last step, by hand: delete the account login' "$tmp/out")" "0 kept 1"
+
+fresh; FAKE_CF_CODE=502; run install openloops.example.com; FAKE_CF_CODE=200; run install openloops.example.com; rc=$?
+check "a login made by a run whose Verify failed is deleted by the later run that passes, with its record" \
+    "$rc $(calls 'tunnel login') $([ -e "$root/home/.cloudflared/cert.pem" ] && echo kept) $([ -e "$root$CF/login" ] && echo record)" "0 1  "
+
+fresh; FAKE_CF_CODE=502; run install openloops.example.com; echo "another login" > "$root/home/.cloudflared/cert.pem"
+FAKE_CF_CODE=200; run install openloops.example.com; rc=$?
+check "a login that has replaced the script's since is not the script's, and stays" "$rc $(cat "$root/home/.cloudflared/cert.pem")" "0 another login"
+
+fresh; mkdir -p "$root/home/.cloudflared"; echo cert > "$root/home/.cloudflared/cert.pem"
+FAKE_CF_CODE=502; run install openloops.example.com; FAKE_CF_CODE=200; run install openloops.example.com; rc=$?
+check "a login from before any run stays through a failed run and the one that passes" \
+    "$rc $([ -e "$root/home/.cloudflared/cert.pem" ] && echo kept) $([ -e "$root$CF/login" ] && echo record)" "0 kept "
 
 fresh; run install openloops.example.com --keep-login; rc=$?
 check "--keep-login keeps the account login, and says to delete it" \
@@ -338,6 +353,9 @@ check "launchd keeps cloudflared running: at boot, and again whenever it exits (
 check "the config takes IPv4 or IPv6 as the network offers them, and names no address but loopback" \
     "$(grep -c '^edge-ip-version: auto$' "$cfg") $(grep -oE '[0-9]+(\.[0-9]+){3}' "$cfg" | sort -u | tr '\n' ' ')" "1 127.0.0.1 "
 check "the catch-all stays last" "$(grep -E -- '^    - ' "$cfg" | tail -1)" "    - service: http_status:404"
+
+fresh; run install example.com; rc=$?
+check "a name that is the zone itself asks its own zone's name server" "$rc $([ "$(calls 'dig A example.com @ns1.example.com.')" -ge 1 ] && echo zone)" "0 zone"
 
 fresh; run install openloops.example.com openloops.example.com; rc=$?
 check "a name given twice is refused" "$rc $(grep -c 'given twice' "$tmp/out")" "1 1"
@@ -368,6 +386,10 @@ check "remove keeps the credentials" "$(cat "$root$CF/$TID.json" 2>/dev/null)" "
 check "remove prints each name's DNS now and before" \
     "$(grep -c 'now:    openloops.example.com A 104.16.1.1' "$tmp/out") $(grep -c 'before: openloops.example.com$' "$tmp/out")" "1 1"
 
+check "remove says the job is unloaded, once it is" "$(grep -c '^unloaded$' "$tmp/out")" "1"
+run remove; rc=$?
+check "a second remove lists the DNS names again, and says the job was not loaded" \
+    "$rc $(grep -c 'now:    openloops.example.com A 104.16.1.1' "$tmp/out") $(grep -c '^was not loaded$' "$tmp/out")" "0 1 1"
 run install app2.example.com; rc=$?
 check "an install after a remove does not bring the removed names back" "$rc $(marker)" "0 us-east-3 app2.example.com "
 
@@ -375,6 +397,13 @@ check "an install after a remove does not bring the removed names back" "$rc $(m
 fresh; run install us-east-3.example.com --public-name; FAKE_HOUSE=198.51.100.77; run remove
 check "remove says the house's address now, beside the record from before" \
     "$(grep -c 'before: us-east-3.example.com A 203.0.113.7$' "$tmp/out") $(grep -c "The house's address now: 198.51.100.77" "$tmp/out")" "1 1"
+
+fresh; run install openloops.example.com; FAKE_BOOTOUT_FAIL=1; run remove; rc=$?
+check "a job that will not unload: remove says so, not unloaded, and changes nothing" \
+    "$rc $(grep -c 'STILL RUNNING' "$tmp/out") $(grep -c '^unloaded$' "$tmp/out") $([ -e "$plist" ] && echo plist) $(marker)" "1 1 0 plist us-east-3 openloops.example.com "
+
+fresh; run install openloops.example.com; FAKE_STOPPING=45; run remove; rc=$?
+check "remove waits for a job that drains for 45 s" "$rc $(grep -c '^unloaded$' "$tmp/out")" "0 1"
 
 fresh; FAKE_READY=0; run install openloops.example.com; run remove
 check "remove after a first install that stopped early names what it found in config.yml" "$(grep -c '^openloops.example.com$' "$tmp/out")" "1"
