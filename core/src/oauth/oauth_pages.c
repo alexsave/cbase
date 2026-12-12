@@ -322,7 +322,7 @@ void cb_page_login(cb_buf *out, const cb_page_view *v) {
     request_fields(out, v);
     // A refused sign-in gives back the name as it was typed, whatever the refusal was, and the cursor waits at the password.
     const bool typed = v->login_name && v->login_name[0];
-    cb_buf_puts(out, "<label>Username<input name=\"username\" type=\"text\" autocomplete=\"username\" autocapitalize=\"none\" "
+    cb_buf_puts(out, "<label>Username<input id=\"username\" name=\"username\" type=\"text\" autocomplete=\"username\" autocapitalize=\"none\" "
                      "autocorrect=\"off\" spellcheck=\"false\" required");
     if (typed) {
         cb_buf_puts(out, " value=\"");
@@ -330,7 +330,7 @@ void cb_page_login(cb_buf *out, const cb_page_view *v) {
         cb_buf_putc(out, '"');
     }
     cb_buf_puts(out, typed ? "></label>\n" : " autofocus></label>\n");
-    cb_buf_puts(out, "<label>Password<input name=\"password\" type=\"password\" autocomplete=\"current-password\" required");
+    cb_buf_puts(out, "<label>Password<input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" required");
     cb_buf_puts(out, typed ? " autofocus></label>\n" : "></label>\n");
     error_line(out, v);
     cb_buf_puts(out, "<button type=\"submit\" name=\"step\" value=\"login\">Sign in</button>\n");
