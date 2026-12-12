@@ -7,7 +7,7 @@
 # Covered: refusals before anything is written (no tunnel door, a name the door does not serve, the server's own
 # public name without --public-name, a bad name, a site that still names the visitor by {remote_host}, a --name other
 # than the installed tunnel's); a first install: the login once, the tunnel named for the server, its credentials
-# copied from the user's file into root's directory (root:group 0640 in 0750) and the user's copy removed, the config
+# copied from the user's file into root's directory (the user's, 0400, in root's 0755) and the user's copy removed, the config
 # from mac_tunnel.yml checked before it is renamed in (no temp left), the plist (valid, the user, ExitTimeOut 40),
 # the job loaded before /ready is asked and DNS moved only after it, the tunnel file written only after DNS, the
 # records before kept, Verify, the login deleted; a second install reloads the job and logs in again; a new name is
@@ -146,8 +146,9 @@ check "it logs in once, with no cert.pem" "$(calls 'cloudflared tunnel login')" 
 check "it creates the tunnel, named for the server, its credentials in the user's directory" \
     "$(calls "cloudflared tunnel create --credentials-file $root/home/.cloudflared/us-east-3.credentials us-east-3$")" "1"
 check "the credentials are copied into root's directory, named for the tunnel" "$(cat "$root$CF/$TID.json" 2>/dev/null)" "{creds}"
-check "the credentials are root's, the group may read" "$(owner_of "$CF/$TID.json")" "root:$mygroup 640"
-check "the directory is root's, the group may read" "$(owner_of "$CF")" "root:$mygroup 750"
+check "the credentials are the serving user's alone to read" "$(owner_of "$CF/$TID.json") $(stat -f %Lp "$root$CF/$TID.json")" "$me:$mygroup 400 400"
+check "the directory is root's, so the user cannot replace the credentials or link in their place" "$(owner_of "$CF")" "root:wheel 755"
+check "the config and the records before hold no secret: root's, readable" "$(owner_of "$CF/dns-before") $(stat -f %Lp "$cfg")" "root:wheel 644 644"
 check "the user's copy of the credentials is removed" "$([ -e "$root/home/.cloudflared/us-east-3.credentials" ] && echo left)" ""
 check "the config names the tunnel and its credentials" \
     "$(grep -cE "^(tunnel: $TID|credentials-file: /etc/cbase-mac/cloudflared/$TID.json)$" "$cfg")" "2"
@@ -179,7 +180,7 @@ check "a second install reloads the job, so it runs the config just written" "$(
 check "the tunnel's log is capped once" "$(grep -c 'cbase-mac-tunnel.log$' "$root/etc/cbase-mac/capped-logs")" "1"
 check "the records before are kept once" "$(grep -c '^openloops.example.com' "$root$CF/dns-before")" "1"
 chmod 644 "$root$CF/$TID.json"; run install openloops.example.com
-check "a re-run puts the installed credentials back to root's, the group's to read" "$(stat -f %Lp "$root$CF/$TID.json") $(owner_of "$CF/$TID.json")" "640 root:$mygroup 640"
+check "a re-run puts the installed credentials back to the user's alone" "$(stat -f %Lp "$root$CF/$TID.json") $(owner_of "$CF/$TID.json")" "400 $me:$mygroup 400"
 
 run install app2.example.com; rc=$?
 check "a new name is added to the installed ones" "$rc $(marker)" "0 us-east-3 openloops.example.com app2.example.com "

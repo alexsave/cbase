@@ -17,7 +17,9 @@
 #   2. the account login once (~/.cloudflared/cert.pem: cloudflared prints a URL to open in any browser) and the
 #      tunnel once, named for the server (the public name's first label) unless --name; an installed tunnel keeps its
 #      name. cloudflared writes the credentials into the user's ~/.cloudflared; root copies them, a regular file and
-#      never a link, into /etc/cbase-mac/cloudflared, which is root's (0750, the user's group may read).
+#      never a link, into /etc/cbase-mac/cloudflared (root's, 0755), as <id>.json: the user's, 0400, so only the user
+#      cloudflared runs as (and root) can read the tunnel's secret; config.yml and dns-before hold none (root's, 0644).
+#      The user owns the file but not the directory, so it can neither replace the file nor put a link in its place.
 #   3. config.yml from mac_tunnel.yml, one rule per name, written beside it and checked by cloudflared (ingress
 #      validate, and ingress rule for each name) before it is renamed into place.
 #   4. com.cbase.mac-tunnel (re)loaded on every install, so the running cloudflared has this config, and /ready
@@ -270,9 +272,9 @@ do_install() {
         [ -s "$UHOME/.cloudflared/cert.pem" ] || die "no $UHOME/.cloudflared/cert.pem after the login"
     fi
 
-    step "The tunnel '$TNAME' and its credentials ($CFDIR, root's, the group $TGROUP may read)"
-    install -d -m 750 "$ROOT$CFDIR"
-    own "root:$TGROUP" 750 "$ROOT$CFDIR"
+    step "The tunnel '$TNAME' and its credentials ($CFDIR, root's; the credentials $TUSER's alone to read)"
+    install -d -m 755 "$ROOT$CFDIR"
+    own root:wheel 755 "$ROOT$CFDIR"
     TID=$(tunnel_id)
     STAGED="$UHOME/.cloudflared/$TNAME.credentials"
     if [ -z "$TID" ]; then
@@ -288,10 +290,10 @@ do_install() {
         if [ -L "$STAGED" ] || [ ! -f "$STAGED" ] || [ ! -s "$STAGED" ]; then
             die "the tunnel $TNAME ($TID) has no credentials here: $CFDIR/$TID.json is missing and $STAGED is not a regular file (delete the tunnel, cloudflared tunnel delete $TNAME, and re-run, or pass another --name)"
         fi
-        put "$STAGED" "root:$TGROUP" 640 "$ROOT$CFDIR/$TID.json"
+        put "$STAGED" "$TUSER:$TGROUP" 400 "$ROOT$CFDIR/$TID.json"
         rm -f "$STAGED"
     else
-        own "root:$TGROUP" 640 "$ROOT$CFDIR/$TID.json"
+        own "$TUSER:$TGROUP" 400 "$ROOT$CFDIR/$TID.json"
     fi
 
     step "config.yml (from mac_tunnel.yml), checked by cloudflared before it is used"
@@ -302,7 +304,7 @@ do_install() {
         | awk -v f="$STAGE/ingress" '$0 == "__INGRESS__" { while ((getline l < f) > 0) print l; next } { print }' > "$STAGE/config.yml"
     NEW="$(mktemp "$ROOT$CFDIR/.config.yml.XXXXXX")" || die "could not write beside $CONFIG"
     cat "$STAGE/config.yml" > "$NEW"
-    own "root:$TGROUP" 640 "$NEW"
+    own root:wheel 644 "$NEW"
     if ! as_user tunnel --config "$NEW" ingress validate > /dev/null; then
         rm -f "$NEW"
         die "cloudflared refuses the new config; $CONFIG is unchanged"
@@ -331,7 +333,7 @@ do_install() {
 
     step "DNS: each name to the tunnel (a proxied CNAME, replacing its records), the records before kept in $DNS_BEFORE"
     touch "$ROOT$DNS_BEFORE"
-    own "root:$TGROUP" 640 "$ROOT$DNS_BEFORE"
+    own root:wheel 644 "$ROOT$DNS_BEFORE"
     for d in "${NAMES[@]}"; do
         if ! awk -v n="$d" '$1 == n { f = 1 } END { exit !f }' "$ROOT$DNS_BEFORE"; then
             dns_now "$d" >> "$ROOT$DNS_BEFORE"
