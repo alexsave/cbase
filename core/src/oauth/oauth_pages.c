@@ -2,6 +2,8 @@
 #include "oauth/oauth_pages.h"
 
 #include "b64/b64.h"
+#include "oauth/oauth.h"
+#include "util/err.h"
 
 #include <ctype.h>
 #include <stdint.h>
@@ -26,52 +28,155 @@ void cb_page_escape(cb_buf *b, const char *s) {
     }
 }
 
+// ---- the look ---------------------------------------------------------------------------------
+
+// One stylesheet for every page, in variables: one centered column, label and text rows between rules, controls of one
+// height (48 px on a phone, with 16 px text in a field, so a phone does not zoom into it). [hidden] wins over every display,
+// because a passkey form is hidden until the browser's client shows it.
+static const char STYLE[] =
+    "*{box-sizing:border-box}[hidden]{display:none!important}"
+    "html{background:var(--bg);-webkit-text-size-adjust:100%;text-size-adjust:100%}"
+    "body{margin:0;min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:32px 16px;"
+    "background:var(--bg);color:var(--text);font:var(--fs)/1.55 var(--ff);-webkit-font-smoothing:antialiased}"
+    "main{width:100%;max-width:400px;display:flex;flex-direction:column;gap:20px}main.sign{max-width:320px}"
+    "main.note{text-align:center}"
+    "h1{margin:0;font-size:1.385em;line-height:1.4;font-weight:600}p{margin:0}"
+    "h1.off{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}"
+    "strong{font-weight:600}bdi,.host{overflow-wrap:anywhere}"
+    ".mark{align-self:center;display:block;height:64px;width:auto;max-width:100%;object-fit:contain;margin-bottom:4px}"
+    ".sign .mark{height:110px;margin-bottom:8px}"
+    ".product{text-align:center;font-weight:600}"
+    "dl{margin:0;border-bottom:1px solid var(--line)}"
+    "dl div{display:grid;grid-template-columns:9ch minmax(0,1fr);gap:12px;padding:9px 0;border-top:1px solid var(--line)}"
+    "dt,label,.muted{color:var(--muted)}dd{margin:0}.muted{display:block}"
+    ".forms,form{display:flex;flex-direction:column;gap:12px;margin:0}.forms{gap:20px}.sign .forms{gap:12px}"
+    "label{display:block}"
+    "input{display:block;width:100%;height:calc(var(--fs) + 23px);margin:4px 0 0;padding:0 10px;font:inherit;color:var(--text);"
+    "background:var(--field);border:1px solid var(--edge);border-radius:var(--r)}"
+    "input:focus{outline:none;border-color:var(--button)}"
+    "button{display:block;width:100%;height:calc(var(--fs) + 23px);margin:0;padding:0 12px;font:inherit;color:var(--on-button);"
+    "background:var(--button);border:1px solid var(--button);border-radius:var(--r);cursor:pointer}"
+    "button.secondary{color:var(--text);background:var(--bg);border-color:var(--edge)}"
+    "button.deny{color:var(--text);background:var(--bg);border-color:var(--muted)}"
+    "button:focus-visible{outline:2px solid var(--button);outline-offset:2px}"
+    ".error{color:var(--error)}"
+    ".pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}"
+    "@media (max-width:699px){input{height:48px;font-size:16px}button{height:48px}}";
+
+// The colors of a product that gives none: light and dark by the person's setting.
+static const char NEUTRAL[] =
+    ":root{color-scheme:light dark;--bg:#fff;--field:#f5f6f8;--text:#1a1d23;--muted:#555e6b;--line:#dde1e7;--edge:#b9c0ca;"
+    "--button:#1a1d23;--on-button:#fff;--error:#b3261e}"
+    "@media (prefers-color-scheme:dark){:root{--bg:#121417;--field:#1b1e23;--text:#e8ebef;--muted:#a0a8b3;--line:#2a2f36;"
+    "--edge:#49505a;--button:#e8ebef;--on-button:#121417;--error:#ff9a91}}";
+#define NEUTRAL_FONT "system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif"
+
+#define LOOK_DOES_MAX  8
+#define LOOK_LABEL_MAX 9   // the rows' first column, in characters (STYLE's 9ch)
+
+static bool color_ok(const char *c) {
+    if (!c || strlen(c) != 7 || c[0] != '#') return false;
+    for (int i = 1; i < 7; i++)
+        if (!isxdigit((unsigned char)c[i])) return false;
+    return true;
+}
+
+// Only these bytes of a font list reach the stylesheet, so it cannot end the declaration or the element.
+static bool font_ok(const char *f) {
+    for (; *f; f++)
+        if (!isalnum((unsigned char)*f) && !strchr(" ,-_\"", *f)) return false;
+    return true;
+}
+
+static bool mark_ok(const char *m) {
+    if (m[0] != '/' || m[1] == '/') return false;   // "//host/x" names another host
+    for (; *m; m++)
+        if (!isalnum((unsigned char)*m) && !strchr("-._~/", *m)) return false;
+    return true;
+}
+
+int cb_oauth_look_check(const cb_app *app, char *err, size_t cap) {
+    const cb_oauth_look *l = app ? app->oauth_look : NULL;
+    if (!l) return CB_OK;
+    const char *bad = NULL;
+    if (!l->name || !l->name[0]) bad = "has no name";
+    else if (l->mark && (!mark_ok(l->mark) || l->mark_w < 1 || l->mark_h < 1 || l->mark_w > 10000 || l->mark_h > 10000))
+        bad = "has a mark that is not a path of this server (\"/brand/mark.svg\") with its mark_w and mark_h";
+    else if (l->n_does < 0 || l->n_does > LOOK_DOES_MAX || (l->n_does > 0) != (l->does != NULL))
+        bad = "has does and n_does that do not agree, or more than 8 rows";
+    else if (l->font && !font_ok(l->font)) bad = "has a font that is not a plain list of font names";
+    else if (l->font_px != 0 && (l->font_px < 11 || l->font_px > 20)) bad = "has a font_px outside 11 to 20";
+    else if (l->radius_px < 0 || l->radius_px > 20) bad = "has a radius_px outside 0 to 20";
+    for (int i = 0; !bad && i < l->n_does; i++)
+        if (!l->does[i].label || !l->does[i].label[0] || strlen(l->does[i].label) > LOOK_LABEL_MAX || !l->does[i].text || !l->does[i].text[0])
+            bad = "has a row without a label of 1 to 9 characters or without its text";
+    if (!bad && l->colors) {
+        const cb_oauth_look_colors *c = l->colors;
+        const char *const all[] = { c->bg, c->field, c->text, c->muted, c->line, c->edge, c->button, c->on_button, c->error };
+        for (size_t i = 0; !bad && i < sizeof all / sizeof all[0]; i++)
+            if (!color_ok(all[i])) bad = "has a color that is not \"#rrggbb\" (all nine are given, or colors is NULL)";
+    }
+    if (!bad) return CB_OK;
+    snprintf(err, cap, "the app %s's oauth_look %s", app->name ? app->name : "", bad);
+    return CB_E_INVALID;
+}
+
+// :root's variables for this look. Every value passed cb_oauth_look_check at boot, so none can leave its declaration.
+static void look_vars(cb_buf *b, const cb_oauth_look *l) {
+    const cb_oauth_look_colors *c = l ? l->colors : NULL;
+    if (c)
+        cb_buf_printf(b, ":root{color-scheme:%s;--bg:%s;--field:%s;--text:%s;--muted:%s;--line:%s;--edge:%s;--button:%s;--on-button:%s;"
+                         "--error:%s}", c->dark ? "dark" : "light", c->bg, c->field, c->text, c->muted, c->line, c->edge, c->button,
+                      c->on_button, c->error);
+    else cb_buf_puts(b, NEUTRAL);
+    cb_buf_printf(b, ":root{--ff:%s;--fs:%dpx;--r:%dpx}", l && l->font ? l->font : NEUTRAL_FONT, l && l->font_px ? l->font_px : 16,
+                  l ? l->radius_px : 6);
+}
+
 // ---- the shared parts -----------------------------------------------------------------------
 
-// One stylesheet for every page: the system font, a centered panel, 48 px controls (16 px text, so a phone does not
-// zoom into a field), light and dark by the person's setting, and a panel that fills a phone's width.
-static const char STYLE[] =
-    ":root{color-scheme:light dark;--bg:#f3f4f7;--panel:#fff;--text:#1a1d23;--muted:#555e6b;--line:#cfd4dc;"
-    "--accent:#2152d1;--on-accent:#fff;--error:#b3261e;--error-bg:#fdecea;--warn:#7a4a00;--warn-bg:#fff4d6;--warn-line:#e8c26a}"
-    "@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--panel:#1a1d24;--text:#eceff4;--muted:#a5aebb;--line:#363c47;"
-    "--accent:#7ca3ff;--on-accent:#0b1226;--error:#ff9a91;--error-bg:#3a1b19;--warn:#ffd98a;--warn-bg:#3a2d10;--warn-line:#7a5a1a}}"
-    "*{box-sizing:border-box}"
-    "body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--bg);"
-    "color:var(--text);font:16px/1.5 system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif}"
-    "main{width:100%;max-width:420px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:28px 24px}"
-    "h1{margin:0 0 6px;font-size:1.5rem;line-height:1.25}"
-    "p{margin:0 0 16px}.sub,.muted{color:var(--muted)}"
-    "label{display:block;margin:0 0 6px;font-weight:600}"
-    "input[type=text],input[type=password]{display:block;width:100%;min-height:48px;margin:0 0 16px;padding:10px 14px;"
-    "font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:10px}"
-    "input:focus{outline:3px solid var(--accent);outline-offset:1px}"
-    "button{display:block;width:100%;min-height:48px;margin:0 0 10px;padding:10px 16px;font:inherit;font-weight:600;"
-    "color:var(--on-accent);background:var(--accent);border:1px solid var(--accent);border-radius:10px;cursor:pointer}"
-    "button.secondary{color:var(--text);background:transparent;border-color:var(--line)}"
-    "button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}"
-    ".error{margin:0 0 16px;padding:10px 14px;color:var(--error);background:var(--error-bg);border-radius:10px;font-weight:600}"
-    ".app{margin:0 0 16px;padding:14px;border:1px solid var(--line);border-radius:10px}"
-    ".app-name{font-size:1.2rem;font-weight:700;overflow-wrap:anywhere}"
-    ".app-host{margin-top:4px;color:var(--muted);overflow-wrap:anywhere}"
-    ".app-host strong{color:var(--text)}"
-    ".note{margin:0 0 16px;padding:12px 14px;color:var(--warn);background:var(--warn-bg);border:1px solid var(--warn-line);"
-    "border-radius:10px}"
-    "ul{margin:0 0 20px;padding-left:22px}li{margin:0 0 4px;overflow-wrap:anywhere}"
-    ".row{display:flex;gap:10px}.row button{margin:0}"
-    "@media (max-width:360px){.row{flex-direction:column-reverse}.row button{margin:0 0 10px}}";
-
-static void head(cb_buf *b, const char *title) {
+// The page up to its content: the title ("Sign in - openloops"), the style, <main> and the mark.
+static void head(cb_buf *b, const cb_page_face *f, const char *title, const char *cls) {
+    const cb_oauth_look *l = f->look;
+    const char *scheme = !l || !l->colors ? "light dark" : l->colors->dark ? "dark" : "light";
     cb_buf_puts(b, "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
                    "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-                   "<meta name=\"color-scheme\" content=\"light dark\"><meta name=\"robots\" content=\"noindex\">"
-                   "<title>");
+                   "<meta name=\"color-scheme\" content=\"");
+    cb_buf_puts(b, scheme);
+    cb_buf_puts(b, "\"><meta name=\"robots\" content=\"noindex\"><title>");
     cb_page_escape(b, title);
+    if (l) {
+        cb_buf_puts(b, " - ");
+        cb_page_escape(b, l->name);
+    }
     cb_buf_puts(b, "</title><style>");
+    look_vars(b, l);
     cb_buf_puts(b, STYLE);
-    cb_buf_puts(b, "</style></head><body><main>\n");
+    cb_buf_puts(b, "</style></head><body><main class=\"");
+    cb_buf_puts(b, cls);
+    cb_buf_puts(b, "\">\n");
+    if (l && l->mark) {
+        cb_buf_puts(b, "<img class=\"mark\" src=\"");
+        cb_page_escape(b, f->base_url);
+        cb_page_escape(b, l->mark);
+        cb_buf_printf(b, "\" width=\"%d\" height=\"%d\" alt=\"", l->mark_w, l->mark_h);
+        cb_page_escape(b, l->name);
+        cb_buf_puts(b, "\">\n");
+    } else if (l) {
+        cb_buf_puts(b, "<p class=\"product\">");
+        cb_page_escape(b, l->name);
+        cb_buf_puts(b, "</p>\n");
+    }
 }
 
 static void tail(cb_buf *b) { cb_buf_puts(b, "</main></body></html>\n"); }
+
+// What the application asks to use: "your openloops", or "your account".
+static void your_product(cb_buf *b, const cb_page_face *f) {
+    cb_buf_puts(b, "your ");
+    if (f->look) cb_page_escape(b, f->look->name);
+    else cb_buf_puts(b, "account");
+}
 
 // ---- the browser client ---------------------------------------------------------------------
 
@@ -171,10 +276,21 @@ static void request_fields(cb_buf *b, const cb_page_view *v) {
     hidden(b, "csrf", v->csrf);
 }
 
-static void client_name(cb_buf *b, const cb_page_view *v) {
-    if (v->client_name && v->client_name[0]) cb_page_escape(b, v->client_name);
-    else cb_buf_puts(b, "An application");
+// Text from outside (the name an application registered for itself, the host it goes back to), escaped. <bdi> keeps its
+// writing direction to itself, so a right-to-left character in a name cannot reorder the words around it.
+static void claim(cb_buf *b, const char *s) {
+    cb_buf_puts(b, "<strong><bdi>");
+    cb_page_escape(b, s);
+    cb_buf_puts(b, "</bdi></strong>");
 }
+
+static void host(cb_buf *b, const cb_page_view *v) {
+    cb_buf_puts(b, "<strong class=\"host\">");
+    cb_page_escape(b, v->redirect_host);
+    cb_buf_puts(b, "</strong>");
+}
+
+static bool named(const cb_page_view *v) { return v->client_name && v->client_name[0]; }
 
 // The page's error line, when it has one (the login page's refusals; the consent page's passkey that was not added).
 static void error_line(cb_buf *b, const cb_page_view *v) {
@@ -187,20 +303,37 @@ static void error_line(cb_buf *b, const cb_page_view *v) {
 // ---- the login page -------------------------------------------------------------------------
 
 void cb_page_login(cb_buf *out, const cb_page_view *v) {
-    head(out, "Sign in");
-    cb_buf_puts(out, "<h1>Sign in</h1>\n<p class=\"sub\"><strong>");
-    client_name(out, v);
-    cb_buf_puts(out, "</strong> is asking to use your account.</p>\n");
-    error_line(out, v);
+    const cb_oauth_look *l = v->face.look;
+    head(out, &v->face, "Sign in", "sign");
+    // Under a mark the heading is for a screen reader: the mark, the sentence and the form say it to the eye.
+    cb_buf_puts(out, l && l->mark ? "<h1 class=\"off\">Sign in</h1>\n<p>" : "<h1>Sign in</h1>\n<p>");
+    if (named(v)) {
+        cb_buf_puts(out, "An app that calls itself ");
+        claim(out, v->client_name);
+    } else {
+        cb_buf_puts(out, "An app that gave no name");
+    }
+    cb_buf_puts(out, " asks to use ");
+    your_product(out, &v->face);
+    cb_buf_puts(out, ". It sends you back to ");
+    host(out, v);
+    cb_buf_puts(out, ".</p>\n<div class=\"forms\">\n");
     form_open(out, v);
     request_fields(out, v);
-    cb_buf_puts(out,
-                "<label for=\"username\">Username</label>\n"
-                "<input id=\"username\" name=\"username\" type=\"text\" autocomplete=\"username\" autocapitalize=\"none\" "
-                "autocorrect=\"off\" spellcheck=\"false\" required autofocus>\n"
-                "<label for=\"password\">Password</label>\n"
-                "<input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" required>\n"
-                "<button type=\"submit\" name=\"step\" value=\"login\">Sign in</button>\n");
+    // A refused sign-in gives back the name as it was typed, whatever the refusal was, and the cursor waits at the password.
+    const bool typed = v->login_name && v->login_name[0];
+    cb_buf_puts(out, "<label>Username<input name=\"username\" type=\"text\" autocomplete=\"username\" autocapitalize=\"none\" "
+                     "autocorrect=\"off\" spellcheck=\"false\" required");
+    if (typed) {
+        cb_buf_puts(out, " value=\"");
+        cb_page_escape(out, v->login_name);
+        cb_buf_putc(out, '"');
+    }
+    cb_buf_puts(out, typed ? "></label>\n" : " autofocus></label>\n");
+    cb_buf_puts(out, "<label>Password<input name=\"password\" type=\"password\" autocomplete=\"current-password\" required");
+    cb_buf_puts(out, typed ? " autofocus></label>\n" : "></label>\n");
+    error_line(out, v);
+    cb_buf_puts(out, "<button type=\"submit\" name=\"step\" value=\"login\">Sign in</button>\n");
     if (v->offer_signup)
         cb_buf_puts(out, "<button type=\"submit\" name=\"step\" value=\"signup\" class=\"secondary\">Create account</button>\n");
     cb_buf_puts(out, "</form>\n");
@@ -212,73 +345,83 @@ void cb_page_login(cb_buf *out, const cb_page_view *v) {
         static const char *const FIELDS[] = { "passkey_id", "passkey_client_data", "passkey_auth_data", "passkey_signature",
                                               "passkey_user_handle" };
         for (size_t i = 0; i < sizeof FIELDS / sizeof FIELDS[0]; i++) hidden(out, FIELDS[i], "");
-        cb_buf_puts(out, "<button type=\"submit\" class=\"secondary\">Sign in with a passkey</button>\n</form>\n");
+        cb_buf_puts(out, "<button type=\"submit\" class=\"secondary\">Sign in with a passkey</button>\n</form>\n</div>\n");
         tail_client(out);
         return;
     }
+    cb_buf_puts(out, "</div>\n");
     tail(out);
 }
 
 // ---- the consent page -----------------------------------------------------------------------
 
-typedef struct {
-    const char *scope;
-    const char *words;
-} scope_words;
+static void row(cb_buf *b, const char *label, const char *text) {
+    cb_buf_puts(b, "<div><dt>");
+    cb_page_escape(b, label);
+    cb_buf_puts(b, "</dt><dd>");
+    cb_page_escape(b, text);
+    cb_buf_puts(b, "</dd></div>\n");
+}
 
-// What a scope means to the person, in plain words. A scope this server was configured with and has no sentence
-// for is shown by its name.
-static const scope_words WORDS[] = {
-    { "mcp", "Use this service's tools on your behalf" },
-};
-
-static void permission_list(cb_buf *b, const char *scope) {
-    cb_buf_puts(b, "<ul>\n");
+// What each granted scope means to the person, in plain words: "mcp" is the product's own rows, or one neutral row. A scope
+// this server was configured with and has no words for is shown by its name.
+static void permission_rows(cb_buf *b, const cb_oauth_look *l, const char *scope) {
     for (const char *p = scope ? scope : ""; *p;) {
         while (*p == ' ') p++;
         size_t n = strcspn(p, " ");
         if (n == 0) break;
-        const char *words = NULL;
-        for (size_t i = 0; i < sizeof WORDS / sizeof WORDS[0]; i++)
-            if (strlen(WORDS[i].scope) == n && memcmp(WORDS[i].scope, p, n) == 0) words = WORDS[i].words;
-        char tok[260];
-        size_t m = n < sizeof tok - 1 ? n : sizeof tok - 1;
-        memcpy(tok, p, m);
-        tok[m] = 0;
-        cb_buf_puts(b, "<li>");
-        if (words) cb_page_escape(b, words);
-        else {
-            cb_buf_puts(b, "Permission: ");
-            cb_page_escape(b, tok);
+        if (n == 3 && memcmp(p, "mcp", 3) == 0) {
+            for (int i = 0; l && i < l->n_does; i++) row(b, l->does[i].label, l->does[i].text);
+            if (!l || l->n_does == 0) row(b, "Uses", "This service's tools, on your behalf");
+        } else {
+            char tok[260];
+            size_t m = n < sizeof tok - 1 ? n : sizeof tok - 1;
+            memcpy(tok, p, m);
+            tok[m] = 0;
+            row(b, "Scope", tok);
         }
-        cb_buf_puts(b, "</li>\n");
         p += n;
     }
-    cb_buf_puts(b, "<li>Stay signed in until you take this access away</li>\n</ul>\n");
 }
 
 void cb_page_consent(cb_buf *out, const cb_page_view *v) {
-    head(out, "Allow access?");
-    cb_buf_puts(out, "<h1>Allow access?</h1>\n<p class=\"sub\">Signed in as <strong>");
-    cb_page_escape(out, v->username);
-    cb_buf_puts(out, "</strong></p>\n");
+    const cb_oauth_look *l = v->face.look;
+    head(out, &v->face, "Allow access", "ask");
+    if (l) {
+        cb_buf_puts(out, "<h1>Allow this app to use ");
+        your_product(out, &v->face);
+        cb_buf_puts(out, "?</h1>\n");
+    } else {
+        cb_buf_puts(out, "<h1>Allow access?</h1>\n");
+    }
     error_line(out, v);
-    cb_buf_puts(out, "<div class=\"app\"><div class=\"app-name\">");
-    client_name(out, v);
-    cb_buf_puts(out, "</div><div class=\"app-host\">Sends you back to <strong>");
-    cb_page_escape(out, v->redirect_host);
-    cb_buf_puts(out, "</strong></div></div>\n");
+    // The name is the application's own word, and the page says so beside it; where the browser goes is what this server knows.
+    cb_buf_puts(out, "<dl>\n<div><dt>App</dt><dd>");
+    if (named(v)) {
+        claim(out, v->client_name);
+        cb_buf_puts(out, "<span class=\"muted\">The app chose this name. ");
+        if (l) cb_page_escape(out, l->name);
+        else cb_buf_puts(out, "This server");
+        cb_buf_puts(out, " has not checked it.</span>");
+    } else {
+        cb_buf_puts(out, "It gave no name");
+    }
+    cb_buf_puts(out, "</dd></div>\n<div><dt>Next</dt><dd>Your browser goes to ");
+    host(out, v);
+    cb_buf_puts(out, "</dd></div>\n");
+    permission_rows(out, l, v->scope);
+    row(out, "Keeps", "This access, until it is ended");
+    row(out, "Account", v->username);
+    cb_buf_puts(out, "</dl>\n");
     if (v->localhost)
-        cb_buf_puts(out, "<p class=\"note\" role=\"note\"><strong>This application runs on your own computer.</strong> "
-                         "Continue only if you started it yourself.</p>\n");
-    cb_buf_puts(out, "<p class=\"muted\">It will be able to:</p>\n");
-    permission_list(out, v->scope);
+        cb_buf_puts(out, "<p class=\"error\" role=\"note\">This app runs on your own computer. Allow it only if you started it yourself.</p>\n");
+    cb_buf_puts(out, "<div class=\"forms\">\n");
     form_open(out, v);
     request_fields(out, v);
     hidden(out, "step", "consent");
     hidden(out, "user", v->user_id);
-    cb_buf_puts(out, "<div class=\"row\">"
-                     "<button type=\"submit\" name=\"decision\" value=\"deny\" class=\"secondary\">Deny</button>"
+    cb_buf_puts(out, "<div class=\"pair\">"
+                     "<button type=\"submit\" name=\"decision\" value=\"deny\" class=\"deny\">Deny</button>"
                      "<button type=\"submit\" name=\"decision\" value=\"allow\">Allow</button></div>\n"
                      "</form>\n");
     if (v->passkeys && v->offer_passkey_add) {
@@ -288,20 +431,21 @@ void cb_page_consent(cb_buf *out, const cb_page_view *v) {
         hidden(out, "user", v->user_id);
         hidden(out, "passkey_client_data", "");
         hidden(out, "passkey_attestation", "");
-        cb_buf_puts(out, "<button type=\"submit\" class=\"secondary\">Add a passkey for next time</button>\n</form>\n");
+        cb_buf_puts(out, "<button type=\"submit\" class=\"secondary\">Add a passkey for next time</button>\n</form>\n</div>\n");
         tail_client(out);
         return;
     }
+    cb_buf_puts(out, "</div>\n");
     tail(out);
 }
 
-// ---- the error page -------------------------------------------------------------------------
+// ---- a page with one thing to say ---------------------------------------------------------------
 
-void cb_page_error(cb_buf *out, const char *heading, const char *text) {
-    head(out, heading);
+void cb_page_message(cb_buf *out, const cb_page_face *f, const char *heading, const char *text) {
+    head(out, f, heading, "note");
     cb_buf_puts(out, "<h1>");
     cb_page_escape(out, heading);
-    cb_buf_puts(out, "</h1>\n<p>");
+    cb_buf_puts(out, "</h1>\n<p class=\"muted\">");
     cb_page_escape(out, text);
     cb_buf_puts(out, "</p>\n");
     tail(out);
@@ -349,21 +493,23 @@ bool cb_page_csp_source(cb_buf *src, const cb_redirect *r) {
 }
 
 // One path for every refusal: the source is built apart and joins the policy only when it was built whole.
-static bool csp_for(cb_buf *out, const char *redirect_uri, bool client) {
+bool cb_page_csp(cb_buf *out, const char *redirect_uri, unsigned parts) {
     cb_redirect r;
     cb_buf src, scripts;
     cb_buf_init(&src);
     cb_buf_init(&scripts);
     bool ok = redirect_uri && cb_redirect_parse(redirect_uri, &r) && cb_page_csp_source(&src, &r) && !src.oom;
     // A page that carries the client names its scripts; one whose scripts cannot be named gets the policy with none.
+    const bool client = (parts & CB_PAGE_CLIENT) != 0;
     if (client && ok && (client_script_sources(&scripts) == 0 || scripts.oom)) ok = false;
+    cb_buf_puts(out, CB_PAGE_CSP_BASE);
+    if (parts & CB_PAGE_IMAGES) cb_buf_puts(out, CB_PAGE_CSP_IMAGES);
     if (client && ok) {
-        cb_buf_puts(out, CB_PAGE_CSP_BASE "; script-src ");
+        cb_buf_puts(out, "; script-src ");
         cb_buf_puts(out, cb_buf_cstr(&scripts));
-        cb_buf_puts(out, CB_PAGE_CSP_CLIENT_TAIL CB_PAGE_CSP_FORM);
-    } else {
-        cb_buf_puts(out, CB_PAGE_CSP_HEAD);
+        cb_buf_puts(out, CB_PAGE_CSP_CLIENT_TAIL);
     }
+    cb_buf_puts(out, CB_PAGE_CSP_FORM);
     if (ok) {
         cb_buf_putc(out, ' ');
         cb_buf_puts(out, cb_buf_cstr(&src));
@@ -374,33 +520,34 @@ static bool csp_for(cb_buf *out, const char *redirect_uri, bool client) {
     return ok;
 }
 
-bool cb_page_csp_for(cb_buf *out, const char *redirect_uri) { return csp_for(out, redirect_uri, false); }
-bool cb_page_csp_client_for(cb_buf *out, const char *redirect_uri) { return csp_for(out, redirect_uri, true); }
-
-static void send_with(cb_http_res *res, int status, const cb_buf *html, const char *csp) {
+void cb_page_send(cb_http_res *res, int status, const cb_buf *html, const char *redirect_uri, unsigned parts) {
+    cb_buf csp;
+    cb_buf_init(&csp);
+    cb_page_csp(&csp, redirect_uri, parts);
     cb_res_send(res, status, "text/html; charset=utf-8", html->p, html->len);
     cb_res_header(res, "Cache-Control", "no-store");
     cb_res_header(res, "Pragma", "no-cache");
-    cb_res_header(res, "Content-Security-Policy", csp);
+    cb_res_header(res, "Content-Security-Policy", csp.oom ? CB_PAGE_CSP : cb_buf_cstr(&csp));
     cb_res_header(res, "X-Frame-Options", "DENY");
     cb_res_header(res, "Referrer-Policy", "no-referrer");
     cb_res_header(res, "X-Content-Type-Options", "nosniff");
-}
-
-void cb_page_send(cb_http_res *res, int status, const cb_buf *html) { send_with(res, status, html, CB_PAGE_CSP); }
-
-static void send_to(cb_http_res *res, int status, const cb_buf *html, const char *redirect_uri, bool client) {
-    cb_buf csp;
-    cb_buf_init(&csp);
-    csp_for(&csp, redirect_uri, client);
-    send_with(res, status, html, csp.oom ? CB_PAGE_CSP : cb_buf_cstr(&csp));
     cb_buf_free(&csp);
 }
 
-void cb_page_send_to(cb_http_res *res, int status, const cb_buf *html, const char *redirect_uri) {
-    send_to(res, status, html, redirect_uri, false);
+void cb_page_face_of(const cb_ctx *ctx, cb_page_face *f) {
+    memset(f, 0, sizeof *f);
+    f->look = ctx && ctx->app ? ctx->app->oauth_look : NULL;
+    if (!ctx || !ctx->cfg || !cb_oauth_issuer(ctx, f->base_url, sizeof f->base_url)) f->base_url[0] = 0;
 }
 
-void cb_page_send_client_to(cb_http_res *res, int status, const cb_buf *html, const char *redirect_uri) {
-    send_to(res, status, html, redirect_uri, true);
+unsigned cb_page_face_parts(const cb_page_face *f) { return f->look && f->look->mark ? CB_PAGE_IMAGES : 0; }
+
+void cb_page_notice(const cb_ctx *ctx, cb_http_res *res, int status, const char *heading, const char *text) {
+    cb_page_face f;
+    cb_page_face_of(ctx, &f);
+    cb_buf b;
+    cb_buf_init(&b);
+    cb_page_message(&b, &f, heading, text);
+    cb_page_send(res, status, &b, NULL, cb_page_face_parts(&f));
+    cb_buf_free(&b);
 }

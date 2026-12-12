@@ -75,7 +75,7 @@ Every URL and header here was produced by the example app (`example/mcp_todo`) o
     GET <issuer>/authorize?response_type=code&client_id=<id>&redirect_uri=<uri>&code_challenge=<S256 of the verifier>&code_challenge_method=S256&resource=<issuer>/mcp&scope=mcp&state=<state>
     ```
 
-    The answer is the login page (`200`, HTML), a form with the request's fields as hidden inputs and a signed `csrf` token.
+    The answer is the login page (`200`, HTML): the name that the client gave itself, the host that the browser goes back to, and a form with the request's fields as hidden inputs and a signed `csrf` token.
 
 6. The person types a username and a password, and the browser posts the form: `POST <issuer>/authorize`, `Content-Type: application/x-www-form-urlencoded`, with `step=login`.
    A right password answers the consent page (`200`), naming the client, the host the browser is sent back to and what the access is.
@@ -160,16 +160,18 @@ Then the address's login bucket (20 per 5 minutes) and the step:
 
 | `step` | What it does | Answers |
 |---|---|---|
-| `login` | Checks the login `csrf`, takes the sign-in buckets, checks the password | `200` consent page; `401` login page "Wrong username or password"; `429` "Too many attempts, try again later" with `Retry-After`; `403` page "Please try again" for a bad or expired `csrf` |
+| `login` | Checks the login `csrf`, takes the sign-in buckets, checks the password | `200` consent page; `401` login page "Wrong username or password"; `429` "Too many attempts, try again later" with `Retry-After`; `403` page "This page is too old" for a bad or expired `csrf` |
 | `signup` (only with `CBASE_OAUTH_ALLOW_SIGNUP=1`) | Makes the account, then the consent page | as `login`, plus `409` "That username is taken", `400` for a weak password or a bad name, and `403` "Sign-up is closed" when the app sets `one_account` and its account exists |
 | `consent` | Checks the consent `csrf` and its `user`; `decision=allow` stores a code and redirects, `decision=deny` redirects with `access_denied` | `302`; `403` page for a bad `csrf`; `400` for any other decision |
 | `passkey` (only with `CBASE_OAUTH_PASSKEYS=1`) | Checks the login `csrf`, then the assertion in `passkey_id`, `passkey_client_data`, `passkey_auth_data`, `passkey_signature`, `passkey_user_handle` (section 4.2) | `200` consent page, as a password's; `401` login page "That passkey did not work. Try again, or sign in with your password"; `403` page for a bad `csrf` |
 | `passkey_add` (only with `CBASE_OAUTH_PASSKEYS=1`) | Checks the consent `csrf` and its `user`, then the new credential in `passkey_client_data` and `passkey_attestation` (section 4.2) | `200` consent page again; `400` consent page with "The passkey could not be added. Try again, or continue without one"; `403` page for a bad `csrf` |
 
 Any other step is `400`, and so are `passkey` and `passkey_add` while passkeys are off (the same page as any unknown step); a body that is not a form is `415`.
-The pages carry `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Pragma: no-cache`; a page that carries the passkey client has the policy of section 4.2.
+The pages carry `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Pragma: no-cache`; a page that carries the passkey client has the policy of section 4.2, and a page that shows a product's mark adds `img-src 'self'` (section 4.3).
+A client's name is always shown as its own claim ("An app that calls itself ...", "The app chose this name"), because anyone can register any name; the host of the redirect URI is beside it on both pages, because the server knows that one.
+A refused login or sign-up gives back the username as it was typed, escaped, for a known and an unknown name alike; the password never comes back, and a name in the query of a GET fills in nothing.
 The login and consent pages add the request's validated redirect URI to `form-action` (`form-action 'self' http://127.0.0.1:57002/callback`), with or without a passkey: Chrome and Safari hold `form-action` to the redirect that follows a form's POST, and the POST to `/authorize` ends in the 302 to the client.
-It is the exact URI, because a loopback port changes per request (RFC 8252): its scheme, host, port and path, the query left out, with `;`, `,` and any other byte outside a path's characters percent-encoded (`oauth_pages.h` `cb_page_csp_for`).
+It is the exact URI, because a loopback port changes per request (RFC 8252): its scheme, host, port and path, the query left out, with `;`, `,` and any other byte outside a path's characters percent-encoded (`oauth_pages.h` `cb_page_csp`).
 `example/mcp_todo/test/oauth_browser.mjs` signs in through headless Chrome and must reach a loopback listener with the code.
 
 ### 3.5 `POST /token`
@@ -398,7 +400,7 @@ That file is a build product kept in the tree, so the server's own build is C an
 `cbase.mk` embeds it as `cbase_oauth_client_html`.
 A page that offers no passkey (the passkeys setting off, a login page answered `429`, a consent page with nothing to offer) is the page without it, byte for byte, with the policy of section 4.1.
 
-The policy of a page that carries the client names each script by the SHA-256 of its text, worked out from the same file the page carries (`oauth_pages.c`, `cb_page_csp_client_for`), so the two cannot differ:
+The policy of a page that carries the client names each script by the SHA-256 of its text, worked out from the same file the page carries (`oauth_pages.c`, `cb_page_csp`), so the two cannot differ:
 
 ```
 Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-<table>' 'sha256-<shim>' 'wasm-unsafe-eval'; connect-src data:; form-action 'self' <the request's redirect URI>; frame-ancestors 'none'; base-uri 'none'
@@ -410,6 +412,44 @@ Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-s
 - The hashes change when the client is rebuilt (`gen-oauth-client`); nothing else changes.
 
 A passkey field is at most 2048 characters of base64url (the form reader's value cap), so a client data or an attestation object is at most 1536 bytes.
+
+### 4.3 A product's own look
+
+The pages are the platform's: one layout, the same forms, the same headers.
+A product gives its name, its mark, its colors and the words for what its tools do in `cb_app.oauth_look`, a `cb_oauth_look` (`core/include/cbase/app.h` documents every field):
+
+```c
+static const cb_oauth_look_row DOES[] = {
+    { "Sees", "All your notes" },
+    { "Changes", "Adds, edits and deletes them" },
+};
+static const cb_oauth_look_colors COLORS = {
+    .dark = true, .bg = "#0d0f12", .field = "#15181c", .text = "#d9dde2", .muted = "#8b929b", .line = "#23272c",
+    .edge = "#3a4048", .button = "#d9dde2", .on_button = "#0d0f12", .error = "#e95048",
+};
+static const cb_oauth_look LOOK = {
+    .name = "notes", .mark = "/brand/mark.svg", .mark_w = 250, .mark_h = 110,
+    .does = DOES, .n_does = 2, .font = "Menlo, monospace", .font_px = 13, .radius_px = 2, .colors = &COLORS,
+};
+// in the cb_app: .oauth_look = &LOOK
+```
+
+`name` alone is a look; every other field has a neutral default.
+A product that sets no `oauth_look` gets pages with neutral colors, light or dark by the person's setting, that say "your account".
+
+The mark is a file that the product serves itself, loaded as an image from the issuer's address (`CBASE_PUBLIC_URL` and the path, so it works behind a prefix).
+The page's policy then gains `img-src 'self'`, and nothing else; a product with no mark keeps the policy without it.
+An image takes no color from the page, so an SVG mark carries its own ink instead of `currentColor`.
+
+`does` says what the scope `mcp` allows.
+Every other granted scope is still shown by its name, so a look cannot hide one.
+The app's name as a claim, the host, "Keeps", the account and the warning about an app on this computer are always the platform's.
+
+Boot checks the whole struct (`cb_oauth_look_check`) and refuses to serve with a sentence: colors are `#rrggbb`, the font is a plain list of names, the mark is a path of this server.
+
+`cb_page_notice(ctx, res, status, heading, text)` (`core/src/oauth/oauth_pages.h`) answers with one page in the same look and with the same headers.
+It is what the error pages use, and a product can call it for a page of its own, such as the end of a sign-in with another service.
+Both texts are escaped; keep a token, a code or a state out of them.
 
 ## 5. Storage
 

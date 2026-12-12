@@ -78,7 +78,7 @@ static az_result fail_redirect(az_fail *f, const char *error, const char *desc) 
 }
 
 static const char BAD_LINK_HEAD[] = "This link does not work";
-static const char BAD_LINK_TEXT[] = "The sign-in request is not valid. Go back to the application and start again.";
+static const char BAD_LINK_TEXT[] = "The sign-in request is not valid. Go back to the app and connect again.";
 
 static bool printable(const char *s) {
     for (; *s; s++)
@@ -167,24 +167,16 @@ static az_result validate(cb_ctx *ctx, azq *a, az_fail *f) {
 
 // ---- answers ----------------------------------------------------------------------------------------
 
-static void send_error_page(cb_http_res *res, int status, const char *heading, const char *text) {
-    cb_buf b;
-    cb_buf_init(&b);
-    cb_page_error(&b, heading, text);
-    cb_page_send(res, status, &b);
-    cb_buf_free(&b);
-}
-
 // A failure of the server itself, as a page.
-static void send_server_page(cb_http_res *res, int rc) {
+static void send_server_page(const cb_ctx *ctx, cb_http_res *res, int rc) {
     if (rc == CB_E_BUSY) {
-        send_error_page(res, 503, "Try again in a moment", "The server is busy. Reload this page in a few seconds.");
+        cb_page_notice(ctx, res, 503, "Try again in a moment", "The server is busy. Reload this page in a few seconds.");
         cb_res_header(res, "Retry-After", "1");
     } else if (rc == CB_E_STATE || rc == CB_E_NOTIMPL) {
-        send_error_page(res, 503, "Not available", "Sign-in is not available on this server right now.");
+        cb_page_notice(ctx, res, 503, "Not available", "Sign-in is not available on this server right now.");
     } else {
         CB_ERROR("oauth", "authorize failed: %s", cb_strerror(rc));
-        send_error_page(res, 500, "Something went wrong", "The server could not finish this request. Try again later.");
+        cb_page_notice(ctx, res, 500, "Something went wrong", "The server could not finish this request. Try again later.");
     }
 }
 
@@ -228,22 +220,22 @@ static void redirect_to(cb_http_res *res, const azq *a, const char *error, const
     query_param(&loc, &first, "iss", a->issuer);
     cb_buf none;
     cb_buf_init(&none);
-    cb_page_send(res, 302, &none);
+    cb_page_send(res, 302, &none, NULL, 0);
     cb_res_header(res, "Location", cb_buf_cstr(&loc));
     cb_buf_free(&none);
     cb_buf_free(&loc);
 }
 
 // Answers what validate refused. true when it did, and the request goes no further.
-static bool answer_failure(cb_http_res *res, const azq *a, az_result r, const az_fail *f) {
+static bool answer_failure(const cb_ctx *ctx, cb_http_res *res, const azq *a, az_result r, const az_fail *f) {
     switch (r) {
     case AZ_OK: return false;
-    case AZ_PAGE: send_error_page(res, f->status, f->heading, f->text); break;
+    case AZ_PAGE: cb_page_notice(ctx, res, f->status, f->heading, f->text); break;
     case AZ_REDIRECT:
         CB_INFO("oauth", "oauth authorize: client %s: refused: %s", a->client.client_id, f->error);
         redirect_to(res, a, f->error, f->desc, NULL);
         break;
-    case AZ_SERVER: send_server_page(res, f->rc); break;
+    case AZ_SERVER: send_server_page(ctx, res, f->rc); break;
     }
     return true;
 }
@@ -256,8 +248,9 @@ static void bind_of(const azq *a, uint8_t out[32]) {
 
 static int64_t now_s(void) { return cb_auth_now() / 1000; }
 
-static void fill_view(const azq *a, const char *csrf, cb_page_view *v) {
+static void fill_view(const cb_ctx *ctx, const azq *a, const char *csrf, cb_page_view *v) {
     memset(v, 0, sizeof *v);
+    cb_page_face_of(ctx, &v->face);
     v->client_id = a->p.client_id;
     v->redirect_uri = a->p.redirect_uri;
     v->code_challenge = a->p.code_challenge;
@@ -325,18 +318,27 @@ static void view_offer(cb_page_view *v, const passkey_offer *o) {
 
 // The login page with `status`; `error` is its visible line (NULL: none); retry_s > 0 adds Retry-After. With passkeys
 // on it offers one, but on a 429: an address past its bucket is shown no new ceremony (and costs no write).
-static void render_login(const cb_ctx *ctx, const azq *a, cb_http_res *res, int status, const char *error, int retry_s) {
+// `typed` is the username to give back, and only step_login gives one: it passed the form's token, so no link or other site can
+// fill in the field, and it is the same for a name that has an account and one that has none, so it tells nobody which it was.
+static void render_login(const cb_ctx *ctx, const azq *a, cb_http_res *res, int status, const char *error, int retry_s, const char *typed) {
     uint8_t bind[32];
-    char csrf[CB_OAUTH_FORM_TOKEN_MAX];
+    char csrf[CB_OAUTH_FORM_TOKEN_MAX], host[256];
     bind_of(a, bind);
+    // The redirect URI was matched against the client's registered ones, which parsed when registered.
+    if (!cb_redirect_host(a->p.redirect_uri, host, sizeof host)) {
+        cb_page_notice(ctx, res, 400, BAD_LINK_HEAD, BAD_LINK_TEXT);
+        return;
+    }
     if (!cb_oauth_form_token(ctx, CB_OAUTH_FORM_LOGIN, bind, "", now_s() + CB_OAUTH_FORM_LOGIN_S, csrf, sizeof csrf)) {
         CB_ERROR("oauth", "authorize: no form token can be made (CBASE_JWT_SECRET is empty)");
-        send_server_page(res, CB_E_STATE);
+        send_server_page(ctx, res, CB_E_STATE);
         return;
     }
     cb_page_view v;
-    fill_view(a, csrf, &v);
+    fill_view(ctx, a, csrf, &v);
     v.error = error;
+    v.redirect_host = host;
+    v.login_name = typed;
     // A product that serves one person offers no sign-up once their account exists (auth.h cb_auth_signup_offered);
     // the store still refuses a sign-up step sent anyway (step_login's "Sign-up is closed").
     v.offer_signup = ctx->cfg->oauth_allow_signup && ctx->app && ctx->app->account_domain && ctx->app->account_domain[0] &&
@@ -349,8 +351,7 @@ static void render_login(const cb_ctx *ctx, const azq *a, cb_http_res *res, int 
     cb_page_login(&b, &v);
     // The login's POST can end in the redirect to the client (a consent given before): form-action names it.
     // A page that offers a passkey carries the browser client, and its policy lets exactly that client run.
-    if (offer) cb_page_send_client_to(res, status, &b, a->p.redirect_uri);
-    else cb_page_send_to(res, status, &b, a->p.redirect_uri);
+    cb_page_send(res, status, &b, a->p.redirect_uri, (offer ? CB_PAGE_CLIENT : 0) | cb_page_face_parts(&v.face));
     cb_buf_free(&b);
     if (retry_s > 0) {
         char s[16];
@@ -367,14 +368,14 @@ static void render_consent(const cb_ctx *ctx, const azq *a, cb_http_res *res, co
     bind_of(a, bind);
     cb_redirect rd;
     if (!cb_oauth_form_token(ctx, CB_OAUTH_FORM_CONSENT, bind, u->id, now_s() + CB_OAUTH_FORM_CONSENT_S, csrf, sizeof csrf)) {
-        send_server_page(res, CB_E_STATE);
+        send_server_page(ctx, res, CB_E_STATE);
         return;
     }
     cb_page_view v;
-    fill_view(a, csrf, &v);
+    fill_view(ctx, a, csrf, &v);
     // The redirect URI was matched against the client's registered ones, which parsed when registered.
     if (!cb_redirect_host(a->p.redirect_uri, host, sizeof host) || !cb_redirect_parse(a->p.redirect_uri, &rd)) {
-        send_error_page(res, 400, BAD_LINK_HEAD, BAD_LINK_TEXT);
+        cb_page_notice(ctx, res, 400, BAD_LINK_HEAD, BAD_LINK_TEXT);
         return;
     }
     v.redirect_host = host;
@@ -398,8 +399,7 @@ static void render_consent(const cb_ctx *ctx, const azq *a, cb_http_res *res, co
     cb_buf_init(&b);
     cb_page_consent(&b, &v);
     // Allow and Deny both end in the redirect to the client: form-action names it.
-    if (offer) cb_page_send_client_to(res, status, &b, a->p.redirect_uri);
-    else cb_page_send_to(res, status, &b, a->p.redirect_uri);
+    cb_page_send(res, status, &b, a->p.redirect_uri, (offer ? CB_PAGE_CLIENT : 0) | cb_page_face_parts(&v.face));
     cb_buf_free(&b);
 }
 
@@ -416,18 +416,18 @@ static bool within(cb_limit_kind kind, const char *key, int *retry) {
 
 void cb_oauth_h_authorize_get(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
     azq *a = calloc(1, sizeof *a);
-    if (!a) { send_server_page(res, CB_E_NOMEM); return; }
+    if (!a) { send_server_page(ctx, res, CB_E_NOMEM); return; }
     const char *q = req->query ? req->query : "";
     az_fail f;
-    if (cb_oauth_params_parse(q, strlen(q), &a->p) != CB_OK) send_error_page(res, 400, BAD_LINK_HEAD, BAD_LINK_TEXT);
-    else if (!answer_failure(res, a, validate(ctx, a, &f), &f)) {
+    if (cb_oauth_params_parse(q, strlen(q), &a->p) != CB_OK) cb_page_notice(ctx, res, 400, BAD_LINK_HEAD, BAD_LINK_TEXT);
+    else if (!answer_failure(ctx, res, a, validate(ctx, a, &f), &f)) {
         // With passkeys on, this page writes a challenge row: the address's bucket (the one the POST's steps take) bounds
         // that, and a page past it is a 429 that writes none. With them off the page is as it was, with no bucket.
         char ip[96];
         int retry = 0;
         if (passkeys_on(ctx)) cb_viewer_key(ctx, req, ip, sizeof ip);
-        if (passkeys_on(ctx) && !within(CB_LIMIT_AUTHORIZE_IP, ip, &retry)) render_login(ctx, a, res, 429, ERR_MANY, retry);
-        else render_login(ctx, a, res, 200, NULL, 0);
+        if (passkeys_on(ctx) && !within(CB_LIMIT_AUTHORIZE_IP, ip, &retry)) render_login(ctx, a, res, 429, ERR_MANY, retry, NULL);
+        else render_login(ctx, a, res, 200, NULL, 0, NULL);
     }
     cb_oauth_params_clear(&a->p);
     free(a);
@@ -457,8 +457,8 @@ static int account_of(const cb_ctx *ctx, const char *username, char *canon, size
     return 0;
 }
 
-static void expired_page(cb_http_res *res) {
-    send_error_page(res, 403, "Please try again", "This form expired, go back and try again.");
+static void expired_page(const cb_ctx *ctx, cb_http_res *res) {
+    cb_page_notice(ctx, res, 403, "This page is too old", "Go back to the app and connect again.");
 }
 
 // The account is signed in (its password checked, or it was just made): the consent page.
@@ -469,17 +469,17 @@ static void step_login(cb_ctx *ctx, azq *a, cb_http_res *res, const char *ip, bo
     bind_of(a, bind);
     if (!cb_oauth_form_verify(ctx, CB_OAUTH_FORM_LOGIN, p->csrf, bind, "", now_s())) {
         CB_INFO("oauth", "oauth login: client %s: form token refused", a->client.client_id);
-        expired_page(res);
+        expired_page(ctx, res);
         return;
     }
     char canon[CBW_NAME_MAX * 2 + 8], email[CB_EMAIL_MAX + 1] = "";
     int named = account_of(ctx, p->username, canon, sizeof canon, email);
-    if (named == -2) { send_server_page(res, CB_E_STATE); return; }
+    if (named == -2) { send_server_page(ctx, res, CB_E_STATE); return; }
     cb_user_row row;
     int rc;
     if (signup) {
         if (!within(CB_LIMIT_SIGNUP_IP, ip, &retry) || !within(CB_LIMIT_SIGNUP_ALL, "*", &retry)) {
-            render_login(ctx, a, res, 429, ERR_MANY, retry);
+            render_login(ctx, a, res, 429, ERR_MANY, retry, p->username);
             return;
         }
         cb_session s;
@@ -501,32 +501,32 @@ static void step_login(cb_ctx *ctx, azq *a, cb_http_res *res, const char *ip, bo
         case CB_AUTH_E_BAD_EMAIL: msg = "That username cannot be used"; break;
         case CB_AUTH_E_TOO_MANY: msg = ERR_MANY; status = 429; break;
         case CB_AUTH_E_CLOSED: msg = "Sign-up is closed"; status = 403; break;   // one person's server, who has their account
-        default: send_server_page(res, rc); return;
+        default: send_server_page(ctx, res, rc); return;
         }
         if (msg) {
             CB_INFO("oauth", "oauth signup: client %s: refused", a->client.client_id);
-            render_login(ctx, a, res, status, msg, 0);
+            render_login(ctx, a, res, status, msg, 0, p->username);
             return;
         }
         CB_INFO("oauth", "oauth signup: client %s: account made", a->client.client_id);
     } else {
         if (named == 0 && (!within(CB_LIMIT_SIGNIN_IP, ip, &retry) || !within(CB_LIMIT_SIGNIN_NAME, email, &retry))) {
-            render_login(ctx, a, res, 429, ERR_MANY, retry);
+            render_login(ctx, a, res, 429, ERR_MANY, retry, p->username);
             return;
         }
         // A name that is none costs nothing to answer: the same page as a wrong password.
         rc = named == 0 ? cb_auth_check_password(ctx->auth, email, p->password, &row) : CB_AUTH_E_BAD_LOGIN;
         if (rc == CB_AUTH_E_BAD_LOGIN) {
             CB_INFO("oauth", "oauth login: client %s: refused", a->client.client_id);
-            render_login(ctx, a, res, 401, ERR_LOGIN, 0);
+            render_login(ctx, a, res, 401, ERR_LOGIN, 0, p->username);
             return;
         }
         if (rc == CB_AUTH_E_TOO_MANY) {
             CB_INFO("oauth", "oauth login: client %s: account locked", a->client.client_id);
-            render_login(ctx, a, res, 429, ERR_MANY, 0);
+            render_login(ctx, a, res, 429, ERR_MANY, 0, p->username);
             return;
         }
-        if (rc != CB_OK) { send_server_page(res, rc); return; }
+        if (rc != CB_OK) { send_server_page(ctx, res, rc); return; }
         CB_INFO("oauth", "oauth login: client %s: password accepted", a->client.client_id);
     }
     render_consent(ctx, a, res, &row, 200, NULL);
@@ -540,22 +540,22 @@ static void step_consent(cb_ctx *ctx, azq *a, cb_http_res *res) {
     cb_user_row u;
     if (!p->user[0] || !cb_oauth_form_verify(ctx, CB_OAUTH_FORM_CONSENT, p->csrf, bind, p->user, now_s())) {
         CB_INFO("oauth", "oauth consent: client %s: form token refused", a->client.client_id);
-        expired_page(res);
+        expired_page(ctx, res);
         return;
     }
     int rc = cb_auth_user_row(ctx->auth, p->user, &u);
-    if (rc == CB_E_NOT_FOUND) { expired_page(res); return; }   // the account is gone since the password was checked
-    if (rc != CB_OK) { send_server_page(res, rc); return; }
+    if (rc == CB_E_NOT_FOUND) { expired_page(ctx, res); return; }   // the account is gone since the password was checked
+    if (rc != CB_OK) { send_server_page(ctx, res, rc); return; }
     if (strcmp(p->decision, "deny") == 0) {
         CB_INFO("oauth", "oauth consent: client %s: denied", a->client.client_id);
         redirect_to(res, a, "access_denied", "The user denied the request.", NULL);
         return;
     }
-    if (strcmp(p->decision, "allow") != 0) { send_error_page(res, 400, BAD_LINK_HEAD, BAD_LINK_TEXT); return; }
+    if (strcmp(p->decision, "allow") != 0) { cb_page_notice(ctx, res, 400, BAD_LINK_HEAD, BAD_LINK_TEXT); return; }
     uint8_t raw[CODE_RAW];
     char code[64];
     cb_random_bytes(raw, sizeof raw);
-    if (b64url_encode(raw, sizeof raw, code, sizeof code) < 0) { OPENSSL_cleanse(raw, sizeof raw); send_server_page(res, CB_E_NOMEM); return; }
+    if (b64url_encode(raw, sizeof raw, code, sizeof code) < 0) { OPENSSL_cleanse(raw, sizeof raw); send_server_page(ctx, res, CB_E_NOMEM); return; }
     OPENSSL_cleanse(raw, sizeof raw);
     cb_oauth_code_row r;
     memset(&r, 0, sizeof r);
@@ -572,7 +572,7 @@ static void step_consent(cb_ctx *ctx, azq *a, cb_http_res *res) {
     r.valid_until = now + (int64_t)ttl * 1000;
     r.expires_at = r.valid_until + CODE_KEEP_MS;
     rc = CB_STORE_CALL(ctx->store, oauth_code_put, &r);
-    if (rc != CB_OK) { OPENSSL_cleanse(code, sizeof code); send_server_page(res, rc); return; }
+    if (rc != CB_OK) { OPENSSL_cleanse(code, sizeof code); send_server_page(ctx, res, rc); return; }
     // The client is in use: its retention moves on.
     rc = CB_STORE_CALL(ctx->store, oauth_client_touch, a->client.client_id, now + CB_OAUTH_CLIENT_KEEP_MS);
     if (rc != CB_OK) CB_WARN("oauth", "oauth consent: client %s: its retention was not extended: %s", a->client.client_id, cb_strerror(rc));
@@ -682,11 +682,11 @@ static void step_passkey(cb_ctx *ctx, azq *a, const cb_http_req *req, cb_http_re
     bind_of(a, bind);
     if (!cb_oauth_form_verify(ctx, CB_OAUTH_FORM_LOGIN, a->p.csrf, bind, "", now_s())) {
         CB_INFO("oauth", "oauth passkey: client %s: form token refused", a->client.client_id);
-        expired_page(res);
+        expired_page(ctx, res);
         return;
     }
     char rp_id[256], origin[300];
-    if (!rp_of(ctx, rp_id, sizeof rp_id, origin, sizeof origin)) { send_server_page(res, CB_E_STATE); return; }
+    if (!rp_of(ctx, rp_id, sizeof rp_id, origin, sizeof origin)) { send_server_page(ctx, res, CB_E_STATE); return; }
     cb_wa_rp rp = { rp_id, origin };
     pk_fields *f = pk_fields_read(req);
     cb_passkey_row cred;
@@ -721,13 +721,13 @@ static void step_passkey(cb_ctx *ctx, azq *a, const cb_http_req *req, cb_http_re
         if (rc == CB_E_NOT_FOUND) { rc = CB_OK; e = CB_WA_E_UNKNOWN_CREDENTIAL; }   // the account is gone
     }
     pk_fields_free(f);
-    if (rc != CB_OK) { send_server_page(res, rc); return; }
+    if (rc != CB_OK) { send_server_page(ctx, res, rc); return; }
     if (e != CB_WA_OK) {
         if (e == CB_WA_E_SIGN_COUNT)
             CB_WARN("oauth", "oauth passkey: client %s: refused: sign count (the counter did not move forward: a cloned passkey?)",
                     a->client.client_id);
         else CB_INFO("oauth", "oauth passkey: client %s: refused: %s", a->client.client_id, cb_wa_err_name(e));
-        render_login(ctx, a, res, 401, ERR_PASSKEY, 0);
+        render_login(ctx, a, res, 401, ERR_PASSKEY, 0, NULL);
         return;
     }
     CB_INFO("oauth", "oauth passkey: client %s: passkey accepted", a->client.client_id);
@@ -741,15 +741,15 @@ static void step_passkey_add(cb_ctx *ctx, azq *a, const cb_http_req *req, cb_htt
     bind_of(a, bind);
     if (!p->user[0] || !cb_oauth_form_verify(ctx, CB_OAUTH_FORM_CONSENT, p->csrf, bind, p->user, now_s())) {
         CB_INFO("oauth", "oauth passkey add: client %s: form token refused", a->client.client_id);
-        expired_page(res);
+        expired_page(ctx, res);
         return;
     }
     cb_user_row u;
     int rc = cb_auth_user_row(ctx->auth, p->user, &u);
-    if (rc == CB_E_NOT_FOUND) { expired_page(res); return; }
-    if (rc != CB_OK) { send_server_page(res, rc); return; }
+    if (rc == CB_E_NOT_FOUND) { expired_page(ctx, res); return; }
+    if (rc != CB_OK) { send_server_page(ctx, res, rc); return; }
     char rp_id[256], origin[300];
-    if (!rp_of(ctx, rp_id, sizeof rp_id, origin, sizeof origin)) { send_server_page(res, CB_E_STATE); return; }
+    if (!rp_of(ctx, rp_id, sizeof rp_id, origin, sizeof origin)) { send_server_page(ctx, res, CB_E_STATE); return; }
     cb_wa_rp rp = { rp_id, origin };
     pk_fields *f = pk_fields_read(req);
     cb_passkey_row *row = calloc(1, sizeof *row);
@@ -767,7 +767,7 @@ static void step_passkey_add(cb_ctx *ctx, azq *a, const cb_http_req *req, cb_htt
     }
     pk_fields_free(f);
     free(row);
-    if (rc != CB_OK) { send_server_page(res, rc); return; }
+    if (rc != CB_OK) { send_server_page(ctx, res, rc); return; }
     if (e != CB_WA_OK || taken) {
         CB_INFO("oauth", "oauth passkey add: client %s: refused: %s", a->client.client_id, taken ? "credential id registered" : cb_wa_err_name(e));
         render_consent(ctx, a, res, &u, 400, ERR_PASSKEY_ADD);
@@ -779,23 +779,23 @@ static void step_passkey_add(cb_ctx *ctx, azq *a, const cb_http_req *req, cb_htt
 
 void cb_oauth_h_authorize_post(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
     if (!is_form(req)) {
-        send_error_page(res, 415, BAD_LINK_HEAD, "The form could not be read.");
+        cb_page_notice(ctx, res, 415, BAD_LINK_HEAD, "The form could not be read.");
         return;
     }
     azq *a = calloc(1, sizeof *a);
-    if (!a) { send_server_page(res, CB_E_NOMEM); return; }
+    if (!a) { send_server_page(ctx, res, CB_E_NOMEM); return; }
     az_fail f;
     if (cb_oauth_params_parse((const char *)req->body, req->body_len, &a->p) != CB_OK) {
-        send_error_page(res, 400, BAD_LINK_HEAD, BAD_LINK_TEXT);
+        cb_page_notice(ctx, res, 400, BAD_LINK_HEAD, BAD_LINK_TEXT);
         goto out;
     }
-    if (answer_failure(res, a, validate(ctx, a, &f), &f)) goto out;
+    if (answer_failure(ctx, res, a, validate(ctx, a, &f), &f)) goto out;
     // The address's login bucket, for every step: it bounds what a script can make this endpoint do.
     char ip[96];
     int retry = 0;
     cb_viewer_key(ctx, req, ip, sizeof ip);
     if (!within(CB_LIMIT_AUTHORIZE_IP, ip, &retry)) {
-        render_login(ctx, a, res, 429, ERR_MANY, retry);
+        render_login(ctx, a, res, 429, ERR_MANY, retry, NULL);
         goto out;
     }
     const char *step = a->p.step;
@@ -804,7 +804,7 @@ void cb_oauth_h_authorize_post(cb_ctx *ctx, const cb_http_req *req, cb_http_res 
     else if (strcmp(step, "consent") == 0) step_consent(ctx, a, res);
     else if (strcmp(step, "passkey") == 0 && passkeys_on(ctx)) step_passkey(ctx, a, req, res);
     else if (strcmp(step, "passkey_add") == 0 && passkeys_on(ctx)) step_passkey_add(ctx, a, req, res);
-    else send_error_page(res, 400, BAD_LINK_HEAD, BAD_LINK_TEXT);   // no step, an unknown one, or sign-up or a passkey where it is off
+    else cb_page_notice(ctx, res, 400, BAD_LINK_HEAD, BAD_LINK_TEXT);   // no step, an unknown one, or sign-up or a passkey where it is off
 out:
     cb_oauth_params_clear(&a->p);
     free(a);

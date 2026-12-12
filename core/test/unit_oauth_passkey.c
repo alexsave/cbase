@@ -702,7 +702,7 @@ static size_t golden(const char *name, char *out, size_t cap) {
     return n;
 }
 
-// The view the goldens were written from, by the renderer as it was before passkeys (oauth_pages.c at b98814d).
+// The view the goldens were written from: no passkey, and a product with no look.
 static void golden_view(cb_page_view *v) {
     memset(v, 0, sizeof *v);
     v->client_id = "c_AAAAAAAAAAAAAAAAAAAAAA";
@@ -714,9 +714,10 @@ static void golden_view(cb_page_view *v) {
     v->authorize_url = ISSUER "/authorize";
     v->csrf = "CSRF-TOKEN";
     v->client_name = "Test <Client>";
+    v->redirect_host = "claude.ai";
 }
 
-// OFF: the renderer writes what it wrote before passkeys existed, byte for byte, for both pages.
+// OFF and no look: both pages whole, byte for byte, so a change to the look or to passkeys that reaches the plain page shows here.
 static void off_pages_match_the_golden(void) {
     static char want[8192];
     cb_page_view v;
@@ -765,6 +766,7 @@ static void off_endpoint_pages_are_as_before(void) {
     v.authorize_url = ISSUER "/authorize";
     v.csrf = fl.csrf;
     v.client_name = "Test Client";
+    v.redirect_host = "claude.ai";
     cb_buf b;
     cb_buf_init(&b);
     cb_page_login(&b, &v);
@@ -774,7 +776,6 @@ static void off_endpoint_pages_are_as_before(void) {
     check_page();
     take_page(&fl);
     v.csrf = fl.csrf;
-    v.redirect_host = "claude.ai";
     v.username = "ALICE";
     v.user_id = fl.user;
     cb_buf_init(&b);
@@ -827,7 +828,7 @@ static void on_the_pages_offer_a_passkey(void) {
                  "default-src 'none'; style-src 'unsafe-inline'; script-src%s 'wasm-unsafe-eval'; connect-src data:; "
                  "form-action 'self' " REDIRECT "; frame-ancestors 'none'; base-uri 'none'", src);
         T_EQ_STR(header_value("Content-Security-Policy", got, sizeof got), want);
-        // cb_page_csp_client_for writes that policy itself; a URI that is not a redirect URI gets false and CB_PAGE_CSP
+        // cb_page_csp writes that policy itself; a URI that is not a redirect URI gets false and CB_PAGE_CSP
         // alone, with no script-src: a page that could not name its form's target runs none of its scripts.
         static const struct { const char *uri; bool ok; } CASES[] = {
             { REDIRECT, true }, { "javascript:alert(1)", false }, { "", false }, { NULL, false },
@@ -835,7 +836,7 @@ static void on_the_pages_offer_a_passkey(void) {
         for (size_t i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
             cb_buf b;
             cb_buf_init(&b);
-            T_EQ_INT(cb_page_csp_client_for(&b, CASES[i].uri), CASES[i].ok);
+            T_EQ_INT(cb_page_csp(&b, CASES[i].uri, CB_PAGE_CLIENT), CASES[i].ok);
             T_EQ_STR(cb_buf_cstr(&b), CASES[i].ok ? want : CB_PAGE_CSP);
             cb_buf_free(&b);
         }
@@ -942,7 +943,7 @@ static void whole_trip(const char *public_url, const char *resource) {
         login_page(&fl);
         T_EQ_INT(sign_in(&fl, &c, handle, &ok), 200);
         take_page(&fl);
-        T_CHECK(body_has("<h1>Allow access?</h1>") && body_has("Signed in as <strong>ALICE</strong>"));
+        T_CHECK(body_has("<h1>Allow access?</h1>") && body_has("<dt>Account</dt><dd>ALICE</dd>"));
         T_EQ_STR(fl.user, g_row.id);
         T_EQ_INT(auth_fakestore_passkey_at(g_ctx.store, 0, &row), CB_OK);
         T_EQ_INT((int)row.sign_count, (int)c.count);
