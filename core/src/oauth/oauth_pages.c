@@ -39,7 +39,7 @@ static const char STYLE[] =
     "body{margin:0;min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:32px 16px;"
     "background:var(--bg);color:var(--text);font:var(--fs)/1.55 var(--ff);-webkit-font-smoothing:antialiased}"
     "main{width:100%;max-width:400px;display:flex;flex-direction:column;gap:20px}main.sign{max-width:320px}"
-    "main.note{text-align:center}"
+    "main.note{text-align:center;text-wrap:balance}"
     "h1{margin:0;font-size:1.385em;line-height:1.4;font-weight:600}p{margin:0}"
     "h1.off{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}"
     "strong{font-weight:600}bdi,.host{overflow-wrap:anywhere}"
