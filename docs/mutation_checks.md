@@ -2848,3 +2848,31 @@ Each mutant was built, `build/test/smoke_offsite_s3 build/test/fake_aws build/cb
 - offsite_s3.c: the absolute-path check of OFFSITE_S3_CONF removed -> `the_config_path_must_be_absolute` `strstr(r.err, "OFFSITE_S3_CONF") != NULL` (the relative name).
 - offsite_s3.c: one or more arguments accepted (`argc < 2`) -> `the_argument_count_is_one` `r.status == 2` (two arguments).
 - fake_aws.c: --verify-sigv4 not checking the signature -> `a_secret_the_fake_does_not_know_is_refused` `r.status == 1`, `status 403`, the failed line and `read_object(...) == CB_E_NOT_FOUND`.
+
+## The Mac tunnel
+
+All in providers/local/ops: mac_tunnel.sh with its tests test/mac_tunnel_test.sh (37 assertions), mac_watchdog.sh's tunnel mode with test/mac_watchdog_test.sh, and mac_Caddyfile's tunnel door with mac_app.caddy and test/mac_caddy_tunnel_test.sh (the real caddy in a scratch directory).
+Each mutant was made in the tree, the test run, and the file restored from a copy and compared byte for byte.
+
+- mac_tunnel.sh: the door grep's `|| die` made a no-op -> `a Caddyfile without the tunnel's door is refused`.
+- mac_tunnel.sh: the cert.pem test made always false -> `a second install does not log in again`.
+- mac_tunnel.sh: tunnel_id's `$2 == n` dropped -> `an existing tunnel of another name is not taken`.
+- mac_tunnel.sh: the credentials made 644 -> `the credentials are the user's, 0600`.
+- mac_tunnel.sh: `--overwrite-dns` dropped -> `the record is pointed at the tunnel, replacing an A record`.
+- mac_tunnel.sh: the ingress rule check's `|| die` made a no-op -> `a config that does not send the name to the door is refused`.
+- mac_tunnel.sh: the job step's cmp short-circuit made always false -> `a second install leaves the job running`.
+- mac_tunnel.sh: the capped-logs grep made always false -> `the tunnel's log is capped once`.
+- mac_tunnel.sh: remove's rm of the marker made a no-op -> `remove turns tunnel mode off`.
+- mac_watchdog.sh: the tunnel guard dropped from the A record check -> `tunnel mode: the A record is not asked`.
+- mac_watchdog.sh: the router door's elif made a separate if -> `tunnel mode: the router's door is not asked`.
+- mac_watchdog.sh: the cloudflared kickstart made a no-op -> `tunnel mode: a disconnected cloudflared is kickstarted`.
+- mac_watchdog.sh: the second readiness test's `!` dropped -> `tunnel mode: still disconnected checks in to /fail`.
+- mac_watchdog.sh: the tunnel front door's `!` dropped -> `tunnel mode: a name that does not answer through Cloudflare checks in to /fail`.
+- mac_watchdog.sh: the tunnel guard dropped from the Wi-Fi address check -> `tunnel mode: healthy checks in to the plain URL`.
+- mac_watchdog.sh: the cloudflared block's guard made always true -> `router mode: cloudflared is not asked`.
+- mac_watchdog.sh: the `tunnel=` addition to the status line made a no-op -> `tunnel mode: the status line names the tunnel`.
+- mac_Caddyfile: `client_ip_headers Cf-Connecting-IP` deleted -> `the door names the visitor Cloudflare names`.
+- mac_app.caddy: `{client_ip}` put back to `{remote_host}` -> the same.
+- mac_Caddyfile: the servers block's listener address dropped (trust on every listener) -> `HTTPS does not believe Cf-Connecting-IP`.
+- mac_Caddyfile: the door's catch-all for other names deleted -> `the door turns other names away`.
+- mac_Caddyfile: the door's site block deleted -> the test's precheck, `the scratch Caddyfile has no door`.

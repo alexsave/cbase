@@ -32,6 +32,14 @@
 # path"; realpath dropped (the link allowed, not the binary) -> the same; the wifi-mac branch made to compare
 # with the hardware address -> "a private address named in wifi-mac checks in to the plain URL"; its "!=" made
 # "=" -> "an address other than the one in wifi-mac checks in to /fail".
+# Tunnel mode (mac_watchdog.sh with TUNNEL_FILE; each red on the assertion named): the tunnel guard dropped from the
+# A record check -> "tunnel mode: the A record is not asked"; the elif made a plain if (the router door asked in
+# tunnel mode too) -> "tunnel mode: the router's door is not asked"; the kickstart deleted -> "tunnel mode: a
+# disconnected cloudflared is kickstarted"; the second readiness test's "!" dropped -> "tunnel mode: still
+# disconnected checks in to /fail"; the front door's "!" dropped -> "tunnel mode: a name that does not answer
+# through Cloudflare checks in to /fail"; the tunnel guard dropped from the Wi-Fi check -> "tunnel mode: healthy
+# checks in to the plain URL"; the "[ -n "$tunnel_name" ]" around cloudflared made always true -> "router mode:
+# cloudflared is not asked"; the tunnel= line deleted -> "tunnel mode: the status line names the tunnel".
 # The stub bodies are written to files and expand when the stub runs, so they are single-quoted.
 # shellcheck disable=SC2016
 set -u
@@ -58,6 +66,8 @@ case "$*" in
     *captive.apple.com*) [ "$FAKE_ONLINE" = 1 ] && echo "<HTML>Success</HTML>"; exit 0 ;;
     *checkip.amazonaws.com*) echo "$FAKE_IPV4"; exit 0 ;;
     *--resolve*) [ "$FAKE_FRONT" = 1 ]; exit $? ;;
+    *127.0.0.1:20241/ready*) [ "$FAKE_TUNNEL" = 1 ] || { [ -f "$FAKE_DIR/tunnel_kicked" ] && [ "$FAKE_TUNNEL_RECOVERS" = 1 ]; }; exit $? ;;
+    *"-o /dev/null https://home.example.com/"*) [ "$FAKE_CF_FRONT" = 1 ]; exit $? ;;
 esac
 url=""; data=""; prev=""
 for a in "$@"; do
@@ -78,7 +88,13 @@ if [ "$FAKE_TS" = 1 ] || { [ -f "$FAKE_DIR/kicked" ] && [ "$FAKE_TS_RECOVERS" = 
     exit 0
 fi
 exit 1'
-stub launchctl 'echo "launchctl $*" >> "$FAKE_LOG"; [ "$1" = kickstart ] && touch "$FAKE_DIR/kicked"; exit 0'
+stub launchctl '
+echo "launchctl $*" >> "$FAKE_LOG"
+case "$*" in
+    kickstart*mac-tunnel*) touch "$FAKE_DIR/tunnel_kicked" ;;
+    kickstart*) touch "$FAKE_DIR/kicked" ;;
+esac
+exit 0'
 stub df 'printf "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3s1 100 50 50 $FAKE_DISK%% /System/Volumes/Data\n"'
 stub sysctl 'echo "{ sec = $FAKE_BOOT, usec = 0 } Thu Jan  1 00:00:00 2026"'
 stub scutil 'echo us-east-3'
@@ -111,7 +127,7 @@ now=$(date +%s)
 
 # Each case starts from a healthy, plugged-in, online Mac that booted 2 hours ago.
 fresh() {
-    rm -rf "$tmp/state" "$tmp/conf" "$tmp/kicked" "$tmp/checkins" "$FAKE_LOG"
+    rm -rf "$tmp/state" "$tmp/conf" "$tmp/kicked" "$tmp/tunnel_kicked" "$tmp/checkins" "$FAKE_LOG"
     mkdir -p "$tmp/conf"
     echo "https://hc.example/abc" > "$tmp/conf/healthcheck-url"
     echo "pass" > "$tmp/conf/pf.conf"
@@ -122,6 +138,7 @@ fresh() {
     export MAC_WATCHDOG_FW_APPS="$tmp/bin-links/caddy $tmp/bin-links/missing" FAKE_FW_ON=1
     export FAKE_IPV4=203.0.113.7 FAKE_DNS=203.0.113.7 FAKE_FRONT=1 FAKE_MAC=74:8f:3c:c0:cc:af
     export FAKE_PF_MAIN=1 FAKE_PF_LOADED=1 FAKE_PF_ENABLED=1 FAKE_PF_LOAD_FAILS=0
+    export FAKE_TUNNEL=1 FAKE_TUNNEL_RECOVERS=0 FAKE_CF_FRONT=1
     export FAKE_POWER="AC Power" FAKE_BATT=80 FAKE_ONLINE=1 FAKE_TS=1 FAKE_TS_RECOVERS=0 FAKE_DISK=40
     export FAKE_BOOT=$((now - 7200))
     touch "$FAKE_LOG"
@@ -174,6 +191,35 @@ check "the /fail line names the front door" "$(checkin_data | grep -c 'https://h
 
 fresh; FAKE_FRONT=0; run
 check "with no public name the front door is not asked" "$(calls '--resolve')" "0"
+
+# ---- tunnel mode --------------------------------------------------------------
+# The public name through Cloudflare: the router's checks give way to the tunnel's.
+tunnel_mode() { echo "home.example.com" > "$tmp/conf/domain"; echo "us-east-3" > "$tmp/conf/tunnel"; }
+
+fresh; tunnel_mode; FAKE_DNS=104.16.1.1 FAKE_FRONT=0 FAKE_MAC=de:cb:ad:ac:9b:b3; run
+check "tunnel mode: healthy checks in to the plain URL (A record, router door and Wi-Fi address not alarms)" "$(checkin_url)" "https://hc.example/abc"
+check "tunnel mode: the A record is not asked" "$(calls dig)" "0"
+check "tunnel mode: the router's door is not asked" "$(calls '--resolve')" "0"
+check "tunnel mode: the front door is asked by the name alone" "$(calls 'curl -fsS -m 10 -o /dev/null https://home.example.com/')" "1"
+check "tunnel mode: cloudflared's readiness is asked" "$(calls '127.0.0.1:20241/ready')" "1"
+check "tunnel mode: a connected cloudflared is not restarted" "$(calls 'mac-tunnel')" "0"
+check "tunnel mode: the status line names the tunnel" "$(checkin_data | grep -o ' tunnel=[^ ]*')" " tunnel=us-east-3"
+
+fresh; tunnel_mode; FAKE_TUNNEL=0; run
+check "tunnel mode: a disconnected cloudflared is kickstarted" "$(calls 'launchctl kickstart -k system/com.cbase.mac-tunnel')" "1"
+check "tunnel mode: still disconnected checks in to /fail" "$(checkin_url)" "https://hc.example/abc/fail"
+check "tunnel mode: the /fail line names cloudflared" "$(checkin_data | grep -c 'cloudflared not connected to Cloudflare after restart (tunnel us-east-3)')" "1"
+
+fresh; tunnel_mode; FAKE_TUNNEL=0 FAKE_TUNNEL_RECOVERS=1; run
+check "tunnel mode: cloudflared that reconnects checks in to the plain URL" "$(checkin_url)" "https://hc.example/abc"
+
+fresh; tunnel_mode; FAKE_CF_FRONT=0; run
+check "tunnel mode: a name that does not answer through Cloudflare checks in to /fail" "$(checkin_url)" "https://hc.example/abc/fail"
+check "tunnel mode: the /fail line names the name and the tunnel" "$(checkin_data | grep -c 'https://home.example.com does not answer through Cloudflare (tunnel us-east-3)')" "1"
+
+fresh; echo "home.example.com" > "$tmp/conf/domain"; FAKE_TUNNEL=0; run
+check "router mode: cloudflared is not asked" "$(calls '20241')" "0"
+check "router mode: the status line has no tunnel" "$(checkin_data | grep -c 'tunnel=')" "0"
 
 # ---- the Wi-Fi address --------------------------------------------------------
 fresh; FAKE_MAC=de:cb:ad:ac:9b:b3; run

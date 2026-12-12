@@ -7,6 +7,7 @@
 #
 # The hostname defaults to us-east-3. The public name (for example us-east-3.example.com, an A record to the
 # house's address, with the router forwarding 80 and 443 to the Mac) turns on Caddy; without it Caddy is left off.
+# Where the router cannot forward, mac_tunnel.sh then serves the name through a Cloudflare Tunnel instead.
 #
 # Needs Homebrew's tailscale and batt installed first: brew install tailscale batt
 
@@ -296,7 +297,12 @@
         # the public name pinned to 127.0.0.1; then the way in from the internet, which only the public
         # address tests (never pinned: a pinned check would pass with the router's forwards missing).
         check "Caddy serves https://$DOMAIN locally (its certificate and site, asked on 127.0.0.1)" "curl -fsS -m 20 --resolve $DOMAIN:443:127.0.0.1 https://$DOMAIN/"
-        check "https://$DOMAIN is reachable through the router (needs its port forwards for 80 and 443, a minute or so after the A record exists; some routers cannot loop back to their own public IP, so a FAIL here alone can be that: check from outside)" "curl -fsS -m 20 https://$DOMAIN/"
+        check "Caddy's tunnel door answers locally (127.0.0.1:8780, for mac_tunnel.sh)" "curl -fsS -m 10 -H 'Host: $DOMAIN' http://127.0.0.1:8780/"
+        if [ -s "$CONF_DIR/tunnel" ]; then
+            check "https://$DOMAIN answers through Cloudflare (tunnel $(cat "$CONF_DIR/tunnel"); mac_tunnel.sh status)" "curl -fsS -m 20 -D - -o /dev/null https://$DOMAIN/ | grep -qi '^cf-ray:'"
+        else
+            check "https://$DOMAIN is reachable through the router (needs its port forwards for 80 and 443, a minute or so after the A record exists; some routers cannot loop back to their own public IP, so a FAIL here alone can be that: check from outside)" "curl -fsS -m 20 https://$DOMAIN/"
+        fi
         check "web requests are logged (the ones just above, at least)" "[ -s $USER_HOME/Library/Logs/cbase-mac-caddy-access.log ]"
     fi
     check "check-in URL set" "[ -s $HC ]"

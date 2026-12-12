@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+    cloudflared on the Mac server (mac_tunnel.sh, mac_tunnel.yml), a LaunchDaemon: up at boot, before anyone logs in,
+    and restarted when it exits. It runs as the user, not root, like Caddy: it talks to the internet, and its binary is
+    under /opt/homebrew, which the user can change. It only connects out, so the macOS firewall needs no rule for it.
+    mac_tunnel.sh fills in __USER__ and __HOME__.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.cbase.mac-tunnel</string>
+    <key>UserName</key>
+    <string>__USER__</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/homebrew/bin/cloudflared</string>
+        <string>tunnel</string>
+        <string>--config</string>
+        <string>/etc/cbase-mac/cloudflared/config.yml</string>
+        <string>run</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key>
+        <string>__HOME__</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/cbase-mac-tunnel.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/cbase-mac-tunnel.log</string>
+</dict>
+</plist>
