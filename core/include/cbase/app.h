@@ -104,6 +104,45 @@ typedef struct {
 
 #define CB_APP_LIMITS_MAX 16
 
+// THE LOOK of the platform's own pages for this product: the OAuth server's sign-in, allow and error pages and
+// cb_page_notice (core/src/oauth/oauth_pages.h, docs/OAUTH.md "A product's own look"). The layout, the forms and every
+// security property are the platform's; the product gives its name, its mark, its colors and what its tools do, as data.
+// Text goes through the page's one escape. Boot checks the whole struct (cb_oauth_look_check) and refuses a bad one.
+typedef struct {
+    const char *label;   // 1 to 9 characters: "Sees"
+    const char *text;    // plain words: "All your events and tasks"
+} cb_oauth_look_row;
+
+// One set of colors, each "#rrggbb", for the one scheme the product draws in.
+typedef struct {
+    bool        dark;        // the browser's own parts (scrollbar, autofill) are drawn dark
+    const char *bg;          // the page
+    const char *field;       // a text field
+    const char *text;
+    const char *muted;       // labels and the second line of a row
+    const char *line;        // the rule between rows
+    const char *edge;        // the border of a field and of a button that is not the main one
+    const char *button;      // the main button, and the ring of the keyboard's focus
+    const char *on_button;   // the text on it
+    const char *error;
+} cb_oauth_look_colors;
+
+typedef struct cb_oauth_look {
+    const char *name;                     // the product's name in the pages' sentences and titles (required)
+    // The product's mark: an image the product serves itself, by its path under CBASE_PUBLIC_URL ("/brand/mark.svg": a '/',
+    // then letters, digits and - . _ ~ /). The pages load it by address and their policy gains img-src 'self' and nothing
+    // else. An image takes no color from the page, so the file carries its own ink. mark_w and mark_h are its proportions;
+    // the sign-in page draws it 110 px tall and every other page 64. NULL: the name, in text.
+    const char *mark;
+    int         mark_w, mark_h;
+    const cb_oauth_look_row *does;        // what the scope "mcp" lets an application do, a row each (NULL: one neutral row)
+    int         n_does;                   // at most 8
+    const char *font;                     // a CSS font-family list of fonts the person has (NULL: the system's)
+    int         font_px;                  // the text's size, 11 to 20 (0: 16)
+    int         radius_px;                // the corners of fields and buttons, 0 to 20
+    const cb_oauth_look_colors *colors;   // NULL: neutral ones, light or dark by the person's setting
+} cb_oauth_look;
+
 struct cb_app {
     const char          *name;            // "example": the log tag, later the stack and the key namespace
     const cb_route_list *const *routes;   // n_route_lists of them
@@ -130,6 +169,8 @@ struct cb_app {
     bool                 admin_routes;
     bool                 auth_routes;
     bool                 oauth_server;
+    // The look of the OAuth server's pages (above). NULL: neutral pages that name no product.
+    const cb_oauth_look *oauth_look;
     // Runs once at boot, before anything is served: CB_OK, or a CB_E_* with
     // a sentence in err, and the process must not serve. NULL: none.
     int (*selftest)(char *err, size_t cap);

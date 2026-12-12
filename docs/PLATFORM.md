@@ -41,6 +41,9 @@ struct cb_app {
     const char *const *host_allow;    int n_host_allow;      // (2.1)
     const struct cb_mcp_tool *mcp_tools; int n_mcp_tools;     // an MCP server of tools (2.13)
     const char *mcp_name, *mcp_instructions; size_t mcp_max_body;
+    const char *mcp_title, *mcp_description, *mcp_website;   // who the server is (2.13)
+    const char *mcp_icon_png; const unsigned long *mcp_icon_len;
+    const struct cb_oauth_look *oauth_look;             // the OAuth pages' look (docs/OAUTH.md 4.3)
     void (*mcp_before)(cb_ctx *, const struct cb_user *, const struct cb_mcp_tool *, struct cb_mcp_result *);
 };
 extern const cb_app *const cb_main_app;
@@ -57,6 +60,7 @@ The platform's own routes are the app's to declare (2.9, items 5 and 6), and `oa
 Left false, none of them is registered, so each is the app's own 404.
 Its accounts live in the platform's store, so a storeless app that declares it is refused at boot, and outside dev mode it needs `CBASE_PUBLIC_URL`, the issuer.
 It does not need `auth_routes`.
+`oauth_look` gives the sign-in pages the product's name, mark, colors and words (OAUTH.md section 4.3).
 [OAUTH.md](OAUTH.md) is the whole description.
 
 Handlers run on the request pool under serve (`CB_ROUTE_POOL`, the default), on the loop thread for a route that must not wait (`CB_ROUTE_LOOP`), and once per invocation under Lambda.
@@ -356,6 +360,8 @@ The fields of `cb_app`:
 
 - `mcp_tools`, `n_mcp_tools`: the table; `tools/list` keeps its order.
 - `mcp_name`: `initialize`'s `serverInfo.name` (`NULL`: the app's `name`); `serverInfo.version` is cbase's version.
+- `mcp_title`, `mcp_description`, `mcp_website`: `serverInfo`'s `title`, `description` and `websiteUrl`, for a client that shows who the server is; each is left out when `NULL`.
+- `mcp_icon_png`, `mcp_icon_len`: `serverInfo`'s one icon, a square PNG of at most 10000 bytes that the product embeds (`APP_EMBED`, cbase.mk); it is sent as a `data:` URL with its size read from the file.
 - `mcp_instructions`: `initialize`'s `instructions`, or `NULL` to leave it out.
 - `mcp_max_body`: a request body's cap, `0` for 1 MiB, at most `CB_ROUTE_MAX_BODY`.
 - `mcp_before`: called before every tool's function with the same result, for a gate the app keeps once (a per-person limit, an account's state).

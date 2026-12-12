@@ -444,9 +444,9 @@ Enter the URL `https://mcp.example.com/mcp`, the `CBASE_PUBLIC_URL` and the reso
 Claude's side of this was read from its documentation (docs/OAUTH.md section 8) and has not been run against a live connector.
 
 The person sees:
-1. A browser page from your server, "Sign in", naming the application that is asking.
+1. A browser page from your server, "Sign in", with the name that the application gave itself and the host it sends the browser back to.
    They type the owner's username and password.
-2. A page, "Allow access?", that says who is signed in, names the application and the host it sends the browser back to, and lists what it can do.
+2. A page, "Allow access?" (a product with its own look asks "Allow this app to use your <product>?"), with the application's name, the host, what it can do and who is signed in.
    They press Allow, and the browser returns to Claude, which now lists the connector's tools.
 
 Disconnecting is done in the same Connectors list in Claude.

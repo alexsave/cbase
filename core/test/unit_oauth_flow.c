@@ -590,7 +590,8 @@ static void the_whole_flow(void) {
     T_EQ_INT(authorize(&a), 200);
     check_page();
     T_CHECK(body_has("<h1>Sign in</h1>"));
-    T_CHECK(body_has("<strong>Claude</strong> is asking to use your account."));
+    T_CHECK(body_has("An app that calls itself <strong><bdi>Claude</bdi></strong> asks to use your account. "
+                     "It sends you back to <strong class=\"host\">claude.ai</strong>."));
     T_CHECK(body_has("autocomplete=\"username\"") && body_has("autocomplete=\"current-password\""));
     T_CHECK(!body_has("Create account"));   // sign-up is off
     char v[1024];
@@ -607,11 +608,11 @@ static void the_whole_flow(void) {
     T_EQ_INT(do_login(&fl, "alice", PASSWORD), 200);
     check_page();
     T_CHECK(body_has("<h1>Allow access?</h1>"));
-    T_CHECK(body_has("Signed in as <strong>ALICE</strong>"));
-    T_CHECK(body_has("<div class=\"app-name\">Claude</div>"));
-    T_CHECK(body_has("Sends you back to <strong>claude.ai</strong>"));
+    T_CHECK(body_has("<dt>Account</dt><dd>ALICE</dd>"));
+    T_CHECK(body_has("<dt>App</dt><dd><strong><bdi>Claude</bdi></strong><span class=\"muted\">The app chose this name. This server has not checked it.</span></dd>"));
+    T_CHECK(body_has("<dt>Next</dt><dd>Your browser goes to <strong class=\"host\">claude.ai</strong></dd>"));
     T_CHECK(!body_has("runs on your own computer"));
-    T_CHECK(body_has("Use this service's tools on your behalf") || body_has("Use this service&#39;s tools on your behalf"));
+    T_CHECK(body_has("<dt>Uses</dt><dd>This service&#39;s tools, on your behalf</dd>") && body_has("<dt>Keeps</dt><dd>This access, until it is ended</dd>"));
     T_CHECK(body_has("name=\"decision\" value=\"deny\"") && body_has("name=\"decision\" value=\"allow\""));
     take_page(&fl);
     T_EQ_STR(fl.user, g_row.id);
@@ -1090,7 +1091,7 @@ static void csrf_is_required_and_bound(void) {
     f_free(&f);
     T_EQ_INT(st, 403);
     check_page();
-    T_CHECK(body_has("This form expired"));
+    T_CHECK(body_has("<h1>This page is too old</h1>") && body_has("Go back to the app and connect again."));
     T_CHECK(answered_with_no_location());
     // Wrong (garbage, and a flipped byte of a real one).
     flow bad = fl;
@@ -1151,7 +1152,18 @@ static void csrf_is_required_and_bound(void) {
     teardown();
 }
 
-// A wrong password and an unknown name look the same, a name that is no name too.
+// Writes `page`, which gives back the name alice, into out as it gives back `name` instead.
+static const char *with_name(const char *page, const char *name, char *out, size_t cap) {
+    static const char FIELD[] = " required value=\"alice\">";
+    const char *at = strstr(page, FIELD);
+    T_CHECK(at != NULL);
+    if (at) snprintf(out, cap, "%.*s required value=\"%s\">%s", (int)(at - page), page, name, at + strlen(FIELD));
+    else out[0] = 0;
+    return out;
+}
+
+// A wrong password and an unknown name look the same, a name that is no name too: the one thing that differs is the name
+// that was typed, given back.
 static void login_failures_look_alike(void) {
     setup();
     flow fl;
@@ -1163,14 +1175,14 @@ static void login_failures_look_alike(void) {
     check_page();
     T_CHECK(body_has("Wrong username or password"));
     T_CHECK(body_has("name=\"password\""));
-    char wrong[sizeof g_a.body];
+    static char wrong[sizeof g_a.body], want[sizeof g_a.body];
     cb_strlcpy(wrong, g_a.body, sizeof wrong);
     int64_t m0 = cb_mono_ms();
     T_EQ_INT(do_login(&fl, "nobody", "wrong-wrong-wrong"), 401);
     T_CHECK(cb_mono_ms() - m0 >= 10);                      // a miss costs a bcrypt too
-    T_EQ_STR(g_a.body, wrong);                             // byte for byte
+    T_EQ_STR(g_a.body, with_name(wrong, "nobody", want, sizeof want));   // byte for byte
     T_EQ_INT(do_login(&fl, "not a name!", "wrong-wrong-wrong"), 401);
-    T_EQ_STR(g_a.body, wrong);
+    T_EQ_STR(g_a.body, with_name(wrong, "not a name!", want, sizeof want));
     T_EQ_INT(do_login(&fl, "", ""), 401);
     T_EQ_INT(do_login(&fl, NULL, NULL), 401);
     teardown();
@@ -1281,7 +1293,7 @@ static void consent_deny_and_signup(void) {
     login_body(&fl, "newbie", "a-long-enough-password", "signup", &f);
     T_EQ_INT(post("/authorize", f_str(&f)), 200);
     f_free(&f);
-    T_CHECK(body_has("Signed in as <strong>NEWBIE</strong>") || body_has("Signed in as <strong>newbie</strong>") || body_has("Allow access?"));
+    T_CHECK(body_has("<dt>Account</dt><dd>NEWBIE</dd>") && body_has("Allow access?"));
     take_page(&fl);
     T_EQ_INT(do_consent(&fl, "allow"), 302);
     T_EQ_INT(strlen(loc_param("code", v, sizeof v)), 43);
@@ -1471,7 +1483,7 @@ static void form_action_names_the_redirect_uri(void) {
     for (size_t i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
         cb_buf b;
         cb_buf_init(&b);
-        T_EQ_INT(cb_page_csp_for(&b, CASES[i].uri), CASES[i].ok);
+        T_EQ_INT(cb_page_csp(&b, CASES[i].uri, 0), CASES[i].ok);
         char want[512];
         snprintf(want, sizeof want, "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'%s; frame-ancestors 'none'; base-uri 'none'",
                  CASES[i].source);
@@ -1481,7 +1493,7 @@ static void form_action_names_the_redirect_uri(void) {
 }
 
 // cb_page_csp_source refuses parts the parse never gives (a port past 65535 or of 0, a host with a separator, another
-// scheme) without writing a byte, so cb_page_csp_for's one refusal path leaves 'self' alone and never the origin.
+// scheme) without writing a byte, so cb_page_csp's one refusal path leaves 'self' alone and never the origin.
 static void csp_source_refuses_whole(void) {
     static const struct { const char *scheme, *host; int port; bool ok; const char *src; } CASES[] = {
         { "http", "127.0.0.1", 57002, true, "http://127.0.0.1:57002/cb" },
@@ -1533,7 +1545,7 @@ static void pages_escape_and_carry_headers(void) {
     teardown();
 }
 
-// A loopback redirect says so on the consent page; a client with no name is "An application".
+// A loopback redirect says so on the consent page; a client with no name is said to have given none.
 static void consent_page_notes(void) {
     setup();
     flow fl;
@@ -1543,11 +1555,41 @@ static void consent_page_notes(void) {
     authz_args a = args_for(fl.client_id);
     a.redirect_uri = LOOPBACK;
     T_EQ_INT(authorize(&a), 200);
-    T_CHECK(body_has("<strong>An application</strong> is asking"));
+    T_CHECK(body_has("An app that gave no name asks to use your account."));
     take_page(&fl);
     T_EQ_INT(do_login(&fl, "alice", PASSWORD), 200);
-    T_CHECK(body_has("This application runs on your own computer."));
-    T_CHECK(body_has("Sends you back to <strong>127.0.0.1</strong>"));
+    T_CHECK(body_has("This app runs on your own computer. Allow it only if you started it yourself."));
+    T_CHECK(body_has("Your browser goes to <strong class=\"host\">127.0.0.1</strong>") && body_has("<dt>App</dt><dd>It gave no name</dd>"));
+    teardown();
+}
+
+// A refused sign-in gives back the username as it was typed, through the escape, with the cursor at the password. The password
+// never comes back, and a name in the address of a GET fills in nothing. (login_failures_look_alike: the page tells nobody
+// whether the name has an account.)
+static void a_refused_sign_in_keeps_the_typed_name(void) {
+    setup();
+    flow fl;
+    memset(&fl, 0, sizeof fl);
+    make_user("ALICE");
+    make_client("none", REDIRECT, fl.client_id, fl.secret);
+    authz_args a = args_for(fl.client_id);
+    T_EQ_INT(authorize(&a), 200);
+    T_CHECK(body_has("spellcheck=\"false\" required autofocus>"));   // an empty name: the cursor waits there
+    take_page(&fl);
+    T_EQ_INT(do_login(&fl, "alice", "wrong-pass"), 401);
+    check_page();
+    T_CHECK(body_has("Wrong username or password"));
+    T_CHECK(body_has("spellcheck=\"false\" required value=\"alice\"></label>"));
+    T_CHECK(body_has("autocomplete=\"current-password\" required autofocus></label>"));
+    T_CHECK(!body_has("wrong-pass"));
+    T_EQ_INT(do_login(&fl, "\"><script>x</script>", "wrong-pass"), 401);
+    check_page();
+    T_CHECK(body_has("value=\"&quot;&gt;&lt;script&gt;x&lt;/script&gt;\"></label>"));
+    char q[2048];
+    snprintf(q, sizeof q, "response_type=code&client_id=%s&redirect_uri=https%%3A%%2F%%2Fclaude.ai%%2Fapi%%2Fmcp%%2Fauth_callback&code_challenge=" CHALLENGE
+             "&code_challenge_method=S256&scope=mcp&state=s&username=planted", fl.client_id);
+    send_rq((rq){ .method = "GET", .path = "/authorize", .query = q });
+    T_CHECK(body_has("name=\"username\"") && !body_has("planted"));
     teardown();
 }
 
@@ -1634,6 +1676,7 @@ int main(void) {
     T_RUN(form_action_names_the_redirect_uri);
     T_RUN(csp_source_refuses_whole);
     T_RUN(consent_page_notes);
+    T_RUN(a_refused_sign_in_keeps_the_typed_name);
     T_RUN(logs_hold_no_secrets);
     T_RUN(every_token_answer_is_no_store);
     return T_DONE();
