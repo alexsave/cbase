@@ -407,6 +407,10 @@ static cb_mcp_tool g_tools[] = {
 static int64_t g_now;
 static int64_t fake_now(void) { return g_now; }
 
+// The first 33 bytes of a PNG: its signature and IHDR, 258 by 258 (two bytes of each number count).
+static const char ICON[] = "\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x01\x02\0\0\x01\x02\x08\x06\0\0\0\0\0\0";
+static const unsigned long ICON_LEN = 33;
+
 static void app_init(void) {
     memset(&g_app, 0, sizeof g_app);
     g_app.name = "unit-mcp";
@@ -1049,6 +1053,19 @@ static void version_header_body_and_methods(void) {
     post("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\"}");
     T_CHECK(body_is("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},"
                     "\"serverInfo\":{\"name\":\"Named\",\"version\":\"" CB_VERSION "\"},\"instructions\":\"Call \\\"probe\\\" first.\"}}"));
+    // Who the server is: each field that the app gives, its icon as a data: URL with the size its own header says.
+    g_app.mcp_instructions = NULL;
+    g_app.mcp_title = "The \"Title\"";
+    g_app.mcp_description = "What it is";
+    g_app.mcp_website = "https://site.example/about";
+    g_app.mcp_icon_png = ICON;
+    g_app.mcp_icon_len = &ICON_LEN;
+    post("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\"}");
+    T_CHECK(body_is("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},"
+                    "\"serverInfo\":{\"name\":\"Named\",\"title\":\"The \\\"Title\\\"\",\"version\":\"" CB_VERSION "\",\"description\":\"What it is\","
+                    "\"websiteUrl\":\"https://site.example/about\",\"icons\":[{\"src\":\"data:image/png;base64,"
+                    "iVBORw0KGgoAAAANSUhEUgAAAQIAAAECCAYAAAAAAAAA\",\"mimeType\":\"image/png\",\"sizes\":[\"258x258\"]}]}}}"));
+    g_app.mcp_title = g_app.mcp_description = g_app.mcp_website = g_app.mcp_icon_png = NULL;
     // ping, an unknown method, a notification and a client's answer.
     T_EQ_INT(post("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}"), 200);
     T_CHECK(body_is("{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{}}"));
@@ -1131,6 +1148,32 @@ static void the_route_follows_the_config(void) {
 // ---- boot's check -----------------------------------------------------------------------------------------
 
 static char g_err[512];
+
+// Boot takes a square PNG of 33 to 10000 bytes with its length, and refuses the rest with a sentence.
+static void boot_checks_the_icon(void) {
+    app_init();
+    static char png[10001];
+    unsigned long len = 10000;
+    memcpy(png, ICON, 33);
+    g_app.mcp_icon_png = png;
+    g_app.mcp_icon_len = &len;
+    T_EQ_INT(cb_mcp_check(&g_app, g_err, sizeof g_err), CB_OK);
+    len = 10001;
+    T_EQ_INT(cb_mcp_check(&g_app, g_err, sizeof g_err), CB_E_INVALID);
+    T_CHECK(strstr(g_err, "mcp_icon_png is not a square PNG of at most 10000 bytes") != NULL);
+    len = 32;
+    T_EQ_INT(cb_mcp_check(&g_app, g_err, sizeof g_err), CB_E_INVALID);
+    len = 33;
+    png[23] = 3;   // 258 by 259
+    T_EQ_INT(cb_mcp_check(&g_app, g_err, sizeof g_err), CB_E_INVALID);
+    png[23] = 2;
+    png[1] = 'p';
+    T_EQ_INT(cb_mcp_check(&g_app, g_err, sizeof g_err), CB_E_INVALID);
+    png[1] = 'P';
+    T_EQ_INT(cb_mcp_check(&g_app, g_err, sizeof g_err), CB_OK);
+    g_app.mcp_icon_len = NULL;
+    T_EQ_INT(cb_mcp_check(&g_app, g_err, sizeof g_err), CB_E_INVALID);
+}
 
 static int check_tools(cb_mcp_tool *tools, int n) {
     app_init();
@@ -1349,6 +1392,7 @@ int main(void) {
     T_RUN(the_route_follows_the_config);
     T_RUN(the_deepest_table_can_be_called);
     T_RUN(boot_refuses_a_malformed_table);
+    T_RUN(boot_checks_the_icon);
     T_RUN(boot_runs_the_check);
     free(g_a.body);
     return T_DONE();

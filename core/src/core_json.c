@@ -5,6 +5,7 @@
 #include "util/err.h"
 #include "util/log.h"
 #define NUM_PARSE_F64
+#include "b64/b64.h"
 #include "num_parse.h"
 #include "util/clock.h"
 #include "util/json.h"
@@ -1458,8 +1459,36 @@ int cb_js_mcp_error(cb_buf *b, cb_span id, int code, const char *message) {
     return mcp_close_reply(&w, b, mark);
 }
 
-int cb_js_mcp_initialize(cb_buf *b, cb_span id, const char *protocol_version, const char *name, const char *version,
-                         const char *instructions) {
+// "icons": [{one PNG}], its bytes in the URL itself and its size read from its own header (IHDR: width and height, big-endian
+// at 16 and 20; cb_mcp_check saw they are there).
+static void mcp_icons(cb_jw *w, const unsigned char *png, size_t n) {
+    static const char HEAD[] = "data:image/png;base64,";
+    size_t cap = sizeof HEAD + (n + 2) / 3 * 4 + 1;
+    char *src = malloc(cap);
+    if (!src) {
+        w->err = true;
+        return;
+    }
+    memcpy(src, HEAD, sizeof HEAD);
+    b64_encode(png, n, src + sizeof HEAD - 1, cap - (sizeof HEAD - 1));   // cap was made for it
+    char sizes[32];
+    snprintf(sizes, sizeof sizes, "%ux%u", (unsigned)png[16] << 24 | (unsigned)png[17] << 16 | (unsigned)png[18] << 8 | png[19],
+             (unsigned)png[20] << 24 | (unsigned)png[21] << 16 | (unsigned)png[22] << 8 | png[23]);
+    cb_jw_key(w, "icons");
+    cb_jw_arr(w);
+    cb_jw_obj(w);
+    cb_jw_kstr(w, "src", src);
+    cb_jw_kstr(w, "mimeType", "image/png");
+    cb_jw_key(w, "sizes");
+    cb_jw_arr(w);
+    cb_jw_str(w, sizes);
+    cb_jw_end(w);
+    cb_jw_end(w);
+    cb_jw_end(w);
+    free(src);
+}
+
+int cb_js_mcp_initialize(cb_buf *b, cb_span id, const char *protocol_version, const cb_js_mcp_server *who, const char *instructions) {
     size_t mark = b->len;
     cb_jw w;
     mcp_open_reply(&w, b, id);
@@ -1474,8 +1503,12 @@ int cb_js_mcp_initialize(cb_buf *b, cb_span id, const char *protocol_version, co
     cb_jw_end(&w);
     cb_jw_key(&w, "serverInfo");
     cb_jw_obj(&w);
-    cb_jw_kstr(&w, "name", name ? name : "");
-    cb_jw_kstr(&w, "version", version ? version : "");
+    cb_jw_kstr(&w, "name", who->name ? who->name : "");
+    if (who->title) cb_jw_kstr(&w, "title", who->title);
+    cb_jw_kstr(&w, "version", who->version ? who->version : "");
+    if (who->description) cb_jw_kstr(&w, "description", who->description);
+    if (who->website) cb_jw_kstr(&w, "websiteUrl", who->website);
+    if (who->icon_png) mcp_icons(&w, who->icon_png, who->icon_len);
     cb_jw_end(&w);
     if (instructions) cb_jw_kstr(&w, "instructions", instructions);
     return mcp_close_reply(&w, b, mark);

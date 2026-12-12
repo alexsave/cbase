@@ -175,7 +175,8 @@ void cb_mcp_knull(cb_mcp_result *r, const char *key);
 // is malformed (a name missing, too long, outside that set or repeated, no kinds or an unknown one, enum_values beside
 // no STRING kind, beside a kind other than STRING and NULL, or with no value, max_len below 0 or beside neither STRING nor ARRAY, items beside
 // no ARRAY kind or missing where ARRAY is the one non-null kind, props or strict beside no OBJECT
-// kind, nesting deeper than CB_MCP_PARAM_DEPTH_MAX); mcp_max_body over CB_ROUTE_MAX_BODY.
+// kind, nesting deeper than CB_MCP_PARAM_DEPTH_MAX); mcp_max_body over CB_ROUTE_MAX_BODY; an mcp_icon_png that is not a
+// square PNG of at most 10000 bytes, or has no mcp_icon_len.
 int cb_mcp_check(const cb_app *app, char *err, size_t cap);
 // Registers POST and GET at the resource path when the app declares tools. CB_OK or the router's code.
 int cb_mcp_routes(cb_ctx *ctx);

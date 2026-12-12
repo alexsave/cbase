@@ -272,6 +272,15 @@ struct cb_app {
     int                  n_mcp_tools;
     const char          *mcp_name;           // initialize's serverInfo.name (NULL: cb_app.name)
     const char          *mcp_instructions;   // initialize's instructions, or NULL (left out)
+    // Who the server is, for a client that shows it (MCP 2025-11-25, Implementation): serverInfo's title, description and
+    // websiteUrl, each NULL to leave it out, and one icon, sent inside serverInfo as a data: URL. The icon is a square PNG
+    // of at most 10000 bytes (tools/embed.c writes its bytes and the length mcp_icon_len points at); Claude's own rule is
+    // 64 to 128 px. NULL: no icon.
+    const char          *mcp_title;
+    const char          *mcp_description;
+    const char          *mcp_website;
+    const char          *mcp_icon_png;
+    const unsigned long *mcp_icon_len;
     size_t               mcp_max_body;       // a request body's cap, 413 past it (0: 1 MiB), at most CB_ROUTE_MAX_BODY
     // Called before every tool's function, with the same result: a gate the app keeps once (a
     // per-person limit, an account's state, a preamble). One that marks the result failed
