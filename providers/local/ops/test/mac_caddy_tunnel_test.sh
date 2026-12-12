@@ -9,7 +9,8 @@
 # HTTPS listener Cf-Connecting-IP is not believed; the OAuth well-known paths reach the app through the door; the
 # door answers / for the public name and 404 for other paths and for any other name; an app at the root of its own
 # name (mac_app_host.caddy) gets every path as it came, the OAuth metadata at the root included, with the visitor's
-# address, and only on the door: HTTPS has no site, so no certificate is ever asked for that name.
+# address, and only on the door: HTTPS has no site, so no certificate is ever asked for that name; a WebSocket upgrade
+# through the door reaches the app as an upgrade, with the visitor's address, and its 101 comes back.
 #
 # Mutation checks (each made in turn, the test red on the assertion named, then restored): client_ip_headers
 # deleted from mac_Caddyfile -> "the door names the visitor Cloudflare names"; mac_app.caddy's {client_ip} put back
@@ -35,14 +36,16 @@ pid=""
 trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; rm -rf "$tmp"' EXIT
 
 # Four free ports: the door, HTTP, HTTPS and the echo app, from a base that moves with the process id.
-base=$((20000 + ($$ % 4000) * 4))
-DOOR=$base P80=$((base + 1)) P443=$((base + 2)) APP=$((base + 3))
+base=$((20000 + ($$ % 2000) * 5))
+DOOR=$base P80=$((base + 1)) P443=$((base + 2)) APP=$((base + 3)) WSP=$((base + 4))
 NAME=tunnel.test
 
 APPNAME=app.test
 mkdir -p "$tmp/sites" "$tmp/hosts" "$tmp/home"
 sed -e 's|__NAME__|t|g' -e 's|__PREFIX__|/t|g' -e "s|__PORT__|$APP|g" "$here/mac_app.caddy" > "$tmp/sites/t.caddy"
 sed -e "s|__APP_HOST__|$APPNAME|g" -e "s|__PORT__|$APP|g" -e "s|8780|$DOOR|g" "$here/mac_app_host.caddy" > "$tmp/hosts/t.caddy"
+# A second app at its own name whose port is a one-shot WebSocket stand-in (nc): it answers the upgrade with 101.
+sed -e "s|__APP_HOST__|ws.test|g" -e "s|__PORT__|$WSP|g" -e "s|8780|$DOOR|g" "$here/mac_app_host.caddy" > "$tmp/hosts/ws.caddy"
 # The global block's first line is "{" alone: the scratch options go right after it.
 awk -v d="$tmp" -v h="$P80" -v s="$P443" '
     !done && $0 == "{" { print; print "    admin off"; print "    http_port " h; print "    https_port " s;
@@ -102,6 +105,21 @@ check "an app's own name gets the OAuth metadata at the root (an issuer with no 
 check "an app's own name gets / as the app's" "$(app / -H 'Cf-Connecting-IP: 203.0.113.9')" "xff=203.0.113.9 fwd= path=/"
 check "an app's own name is not served on HTTPS (no certificate asked for it)" \
     "$(curl -sk -m 5 -o /dev/null -w '%{http_code}' --resolve "$APPNAME:$P443:127.0.0.1" "https://$APPNAME:$P443/")" "000"
+
+# A WebSocket through the door: the upgrade reaches the app as an upgrade, with the visitor's address, and its 101 comes
+# back (cbase's sockets, /ws and /ws/public, through Cloudflare and the tunnel take this path).
+(printf 'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n' \
+    | nc -l 127.0.0.1 "$WSP" > "$tmp/ws.req" 2>/dev/null) &
+wspid=$!
+# nc listens at once; a half second is ample (a probe would use up its one connection).
+sleep 0.5
+ws="$(curl -si -m 3 "http://127.0.0.1:$DOOR/ws/public" -H 'Host: ws.test' -H 'Cf-Connecting-IP: 203.0.113.9' \
+    -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+    -H 'Origin: https://ws.test' 2>/dev/null | head -1 | tr -d '\r')"
+kill "$wspid" 2>/dev/null
+check "a WebSocket upgrade through the door comes back 101" "$ws" "HTTP/1.1 101 Switching Protocols"
+check "the app gets the upgrade on its path" "$(grep -c '^GET /ws/public HTTP/1.1' "$tmp/ws.req") $(grep -ci '^Upgrade: websocket' "$tmp/ws.req")" "1 1"
+check "the app gets the visitor's address with the upgrade" "$(grep -i '^X-Forwarded-For:' "$tmp/ws.req" | tr -d '\r')" "X-Forwarded-For: 203.0.113.9"
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"

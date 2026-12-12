@@ -40,8 +40,9 @@
 # through Cloudflare checks in to /fail"; the tunnel guard dropped from the Wi-Fi check -> "tunnel mode: healthy
 # checks in to the plain URL"; the "[ -n "$tunnel_name" ]" around cloudflared made always true -> "router mode:
 # cloudflared is not asked"; the tunnel= line deleted -> "tunnel mode: the status line names the tunnel"; the names
-# read from the file's first line instead of the rest -> "tunnel mode: each listed name is asked"; the fallback to
-# the public name dropped -> "tunnel mode: the front door is asked by the name alone"; the per-name issue's "!"
+# read from the file's first line instead of the rest -> "tunnel mode: each listed name is asked"; a fallback to the
+# public name put back for a file with no names -> "a tunnel file with no names left keeps the public name's router
+# checks"; the per-name issue's "!"
 # dropped -> "tunnel mode: the /fail line names the app's name". An app's own name only in the tunnel (the public name
 # kept out): public_tunneled made always 1 -> "app name only: the public name's A record is still asked", "...
 # router door is still asked", "... a private Wi-Fi address still checks in to /fail"; the "!=" in the public_tunneled
@@ -216,7 +217,7 @@ check "with no public name the front door is not asked" "$(calls '--resolve')" "
 
 # ---- tunnel mode --------------------------------------------------------------
 # The public name through Cloudflare: the router's checks give way to the tunnel's.
-tunnel_mode() { echo "home.example.com" > "$tmp/conf/domain"; echo "us-east-3" > "$tmp/conf/tunnel"; }
+tunnel_mode() { echo "home.example.com" > "$tmp/conf/domain"; printf 'us-east-3\nhome.example.com\n' > "$tmp/conf/tunnel"; }
 
 fresh; tunnel_mode; FAKE_DNS=104.16.1.1 FAKE_FRONT=0 FAKE_MAC=de:cb:ad:ac:9b:b3; run
 check "tunnel mode: healthy checks in to the plain URL (A record, router door and Wi-Fi address not alarms)" "$(checkin_url)" "https://hc.example/abc"
@@ -287,6 +288,10 @@ check "the public name in the tunnel: its certificate is not asked" "$(calls 'op
 
 fresh; export FAKE_CERT_LEFT_S=864000; run
 check "with no public name no certificate is asked" "$(calls 'openssl')" "0"
+
+fresh; echo "home.example.com" > "$tmp/conf/domain"; echo "us-east-3" > "$tmp/conf/tunnel"; run
+check "a tunnel file with no names left keeps the public name's router checks" "$(calls '--resolve home.example.com:443:203.0.113.7') $(calls 'dig +short')" "1 1"
+check "a tunnel file with no names left still watches cloudflared" "$(calls '20241/ready')" "1"
 
 fresh; echo "home.example.com" > "$tmp/conf/domain"; FAKE_TUNNEL=0; run
 check "router mode: cloudflared is not asked" "$(calls '20241')" "0"

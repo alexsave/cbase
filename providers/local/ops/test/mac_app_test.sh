@@ -68,8 +68,21 @@ for a in "$@"; do
     prev=$a
     url=$a
 done
+# Caddy answers the app only on a path a site serves: <a site'"'"'s prefix>/health under the public name (at 443 or
+# at the tunnel'"'"'s door), or /health at the door for a name a host site serves; anything else is its 404.
+h=""; for a in "$@"; do case "$a" in "Host: "*) h=${a#Host: } ;; esac; done
+served() {
+    case "$1" in */health) ;; *) return 1 ;; esac
+    local pre=${1%/health}
+    if [ -n "$2" ] && [ "$2" != "$FAKE_HOST" ]; then
+        [ -z "$pre" ] && grep -qsF "http://$2:8780 {" "$FAKE_ROOT"/etc/cbase-mac/hosts/*.caddy
+    else
+        [ -n "$pre" ] && grep -qsF "handle_path $pre/* {" "$FAKE_ROOT"/etc/cbase-mac/sites/*.caddy
+    fi
+}
 case "$url" in
-    http://127.0.0.1:8780/*) body="${FAKE_CURL_DOOR_BODY-${FAKE_CURL_DIRECT_BODY-openloops ok}}" code="${FAKE_CURL_DOOR_CODE:-200}" ;;
+    http://127.0.0.1:8780/*) body="${FAKE_CURL_DOOR_BODY-${FAKE_CURL_DIRECT_BODY-openloops ok}}" code="${FAKE_CURL_DOOR_CODE:-200}"
+        served "${url#http://127.0.0.1:8780}" "$h" || { body="404 page not found" code=404; } ;;
     http://127.0.0.1:*) body="${FAKE_CURL_DIRECT_BODY-openloops ok}" code="${FAKE_CURL_DIRECT_CODE:-200}" ;;
     *) body="${FAKE_CURL_BODY-openloops ok}" code="${FAKE_CURL_CODE:-200}"
         # FAKE_CURL_502_FIRST=N: the first N public answers are 502 (Caddy before the snippet is loaded).
@@ -77,7 +90,8 @@ case "$url" in
             k=$(($(cat "$FAKE_DIR/public_calls" 2>/dev/null || echo 0) + 1))
             echo "$k" > "$FAKE_DIR/public_calls"
             if [ "$k" -le "$FAKE_CURL_502_FIRST" ]; then body="bad gateway" code=502; fi
-        fi ;;
+        fi
+        p=${url#https://*/}; served "/$p" "" || { body="404 page not found" code=404; } ;;
 esac
 if [ -n "$out" ]; then printf "%s\n" "$body" > "$out"; else printf "%s\n" "$body"; fi
 [ -z "$w" ] || printf "%s" "$code"
@@ -92,6 +106,7 @@ if [ "$(PATH="$MAC_APP_PATH" command -v launchctl)" != "$tmp/bin/launchctl" ]; t
 fi
 
 root="$tmp/root"
+export FAKE_ROOT="$root" FAKE_HOST=us-east-3.example.test
 me="$(id -un)"
 grp="$(id -gn)"
 host=us-east-3.example.test
@@ -330,6 +345,38 @@ check "with the issuer at the app's name, the prefix site keeps its prefix" "$(g
 export FAKE_CURL_DOOR_BODY="example.test is up"
 check "a door that does not answer with the app fails install" "$(host_install) $(out_has 'is the host site loaded?')" "1 yes"
 unset FAKE_CURL_DOOR_BODY
+
+# ---- after the issuer moves to the app's own name ------------------------------------------
+fresh; host_install > /dev/null
+sed -i '' "s|^CBASE_PUBLIC_URL=.*|CBASE_PUBLIC_URL=https://$apphost|" "$root$ENVF"
+: > "$FAKE_LOG"
+check "upgrade after the issuer moved succeeds" "$(run upgrade openloops --binary "$tmp/cbase-v2")" "0"
+check "upgrade asks the health under the installed site's prefix" "$(calls "^curl .*https://$host/openloops/health\$")" "1"
+check "status after the issuer moved succeeds" "$(run status openloops) $(out_has "https://$host/openloops/health: ok")" "0 yes"
+check "install after the issuer moved keeps the site's prefix" "$(host_install) $(grep -c 'handle_path /openloops/\*' "$root$SNIP")" "0 1"
+run install olx --binary "$tmp/cbase-v1" --port 8720 --prefix /custom --host olx.example.test --user "$me" > /dev/null
+sed -i '' "s|^CBASE_PUBLIC_URL=.*|CBASE_PUBLIC_URL=https://olx.example.test|" "$root/etc/cbase-mac/apps/olx.env"
+check "an install without --prefix after the issuer moved keeps the site's own prefix, not the default" \
+    "$(run install olx --binary "$tmp/cbase-v1" --host olx.example.test --user "$me") $(grep -c 'handle_path /custom/\*' "$root/etc/cbase-mac/sites/olx.caddy")" "0 1"
+run remove olx > /dev/null
+check "another app at the moved app's prefix is refused, by its site" \
+    "$(run install second --binary "$tmp/cbase-v1" --port 8706 --prefix /openloops --user "$me") $(out_has "sites/openloops.caddy serves under it")" "1 yes"
+
+# ---- tunnel mode: Caddy asked through the door, not 443 -------------------------------------
+printf 'us-east-3\n%s\n' "$apphost" > "$root/etc/cbase-mac/tunnel"
+: > "$FAKE_LOG"
+check "status in tunnel mode succeeds" "$(run status openloops)" "0"
+check "in tunnel mode the health is asked at the door with the public name" "$(calls "^curl .*-H Host: $host http://127.0.0.1:8780/openloops/health\$")" "1"
+check "in tunnel mode 443 is not asked" "$(calls -- '--resolve')" "0"
+check "in tunnel mode the health line names the door" "$(out_has "(the tunnel's door, Host $host): ok")" "yes"
+
+# ---- Caddy is always reloaded ---------------------------------------------------------------
+check "an install that changes nothing still reloads Caddy" "$(host_install) $(out_has 'skipped under --root: caddy reload')" "0 yes"
+
+# ---- remove takes the app's name out of the tunnel names ----------------------------------------
+check "remove of an app at its own name succeeds" "$(run remove openloops)" "0"
+check "remove takes its name out of the tunnel file, keeping the tunnel's name" "$(tr '\n' ' ' < "$root/etc/cbase-mac/tunnel")" "us-east-3 "
+check "remove says what is left at the tunnel and at Cloudflare" "$(out_has "$apphost left the watchdog's tunnel names") $(out_has "delete")" "yes yes"
 
 fresh; install_openloops > /dev/null
 check "install --host over an env file that exists does not rewrite it" "$(host_install) $(env_val CBASE_PUBLIC_URL)" "0 https://$host/openloops"

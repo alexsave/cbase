@@ -73,103 +73,145 @@ Every request, to the public name or to the bare address (scanners), goes on one
 
 ## The Cloudflare Tunnel
 
-Where the router cannot forward 80 and 443 to the Mac (the eero at the second house may be manageable only through TDS), the public name is served through a Cloudflare Tunnel instead.
+Where the router cannot forward 80 and 443 to the Mac (the eero at the second house may be manageable only through TDS), names are served through a Cloudflare Tunnel instead.
 `cloudflared` (`com.cbase.mac-tunnel`, from `mac_tunnel.plist` and `mac_tunnel.yml`) keeps outbound connections open to Cloudflare's nearest data center (Newark, about 16 ms from the house), and each visitor's request comes down one of them to Caddy's tunnel door, `127.0.0.1:8780`.
-Nothing connects in to the house, so the router, the house's address, its changes and the Mac's Wi-Fi address stop mattering to the website.
+Nothing connects in to the house.
 SSH and Screen Sharing stay on Tailscale.
 
-Quick start (Alex, once):
+The server's own public name, `us-east-3.alexsave.com`, stays out of the tunnel unless `--public-name` says otherwise: it keeps its A record to the house, DNS only, so it is a way back that does not depend on Cloudflare, and the watchdog keeps every check of its own route (the A record, the router's door, the Wi-Fi address, its certificate).
 
-1. Cloudflare dashboard: Add a site, `alexsave.com`, Free plan; check that the imported records include the apex and `www` (Squarespace) and `us-east-3`, and add any that are missing.
+Cloudflare's side (Alex, once):
+
+1. Cloudflare dashboard: Add a site, `alexsave.com`, Free plan. In the imported DNS records, the apex and `www` (Squarespace's) and `us-east-3` must be DNS only (grey cloud), so Squarespace and the old name are served exactly as before; add any record that is missing.
 2. Squarespace, Domains, `alexsave.com`, DNS settings, Nameservers: Use custom nameservers, the two Cloudflare named; wait for Cloudflare's "active" email (minutes to hours).
-3. Cloudflare, SSL/TLS, Overview: Full; Edge Certificates: Always Use HTTPS on, Automatic HTTPS Rewrites on; Speed, Optimization: Rocket Loader off; Security, Bots: Bot Fight Mode off (it challenges the MCP and OAuth clients, which are not browsers).
-4. On the Mac (`ssh us-east-3`): `brew install cloudflared`, then `sudo providers/local/ops/mac_setup.sh us-east-3 us-east-3.alexsave.com` (the current Caddyfile, with the tunnel door), then `sudo providers/local/ops/mac_app.sh install openloops --binary <the live build> --port 8642 --prefix /openloops` (the site file's `{client_ip}`).
-5. `sudo providers/local/ops/mac_tunnel.sh install us-east-3.alexsave.com openloops.alexsave.com` (every name the tunnel serves; an app's own name needs its host site first, "An app at its own name" below): it prints a Cloudflare login URL once; open it in a browser on any machine, choose `alexsave.com`, and the script carries on by itself.
-6. Read its Verify block: every line OK.
+3. Cloudflare settings, each because it would change what the Mac sends or refuse who calls it:
+   - SSL/TLS, Overview: Full.
+   - SSL/TLS, Edge Certificates: Always Use HTTPS on; Automatic HTTPS Rewrites off (it rewrites the page's bytes).
+   - Scrape Shield: Email Address Obfuscation off (it rewrites the page's bytes).
+   - Speed, Optimization: Rocket Loader off (it rewrites the page's scripts).
+   - Security, Bots: Bot Fight Mode off, and "Block AI bots" and AI crawler controls (AI Crawl Control) off for the app's name: the MCP and OAuth clients, Claude's connector included, are not browsers.
+   `mac_tunnel.sh`'s Verify compares each page through Cloudflare with the page at Caddy's door, byte for byte, so a setting left on that rewrites the page shows as a FAIL.
 
-What `mac_tunnel.sh install` does, each step left alone when already right:
+`sudo providers/local/ops/mac_tunnel.sh install <name>...` (the order is in the script's header; each step is safe to re-run after any failure):
 
 | step | what |
 |---|---|
-| login | `cloudflared tunnel login` as the user, once: `~/.cloudflared/cert.pem`, the account's permission to make tunnels and DNS records in the zone |
-| tunnel | `cloudflared tunnel create <host>` once; its credentials, the tunnel's secret, in `/etc/cbase-mac/cloudflared/<id>.json`, the user's, 0600, in a 0700 directory |
-| config | `/etc/cbase-mac/cloudflared/config.yml` from `mac_tunnel.yml`: the public name to `http://127.0.0.1:8780`, anything else 404; checked by `cloudflared tunnel ingress validate` and `ingress rule` |
-| DNS | `cloudflared tunnel route dns --overwrite-dns`: the public name becomes a proxied CNAME to `<id>.cfargotunnel.com`, replacing the A record to the house |
-| job | `com.cbase.mac-tunnel`, as the user, at boot, restarted when it exits; its log `~/Library/Logs/cbase-mac-tunnel.log`, capped by the watchdog |
-| watchdog | `/etc/cbase-mac/tunnel` (the tunnel's name, then one name per line) turns tunnel mode on: each run asks cloudflared's `http://127.0.0.1:20241/ready` and kickstarts it when not connected, and asks each `https://<name>/` by name; the A record, the router's door and the Wi-Fi address are no longer checked; the status line ends `tunnel=<name>` |
+| names | the installed ones (`/etc/cbase-mac/tunnel`) and the ones given; `--replace` drops the others, and only it; the public name only with `--public-name`; refused while any Caddy site still names the visitor by `{remote_host}` |
+| login | `cloudflared tunnel login` as the user, once: `~/.cloudflared/cert.pem`, which can make tunnels and DNS records anywhere in the zone; it prints a URL to open in a browser on any machine |
+| tunnel | `cloudflared tunnel create <server>` once, its credentials written into the user's `~/.cloudflared` and copied (a regular file, never a link) into `/etc/cbase-mac/cloudflared/<id>.json`: root's, 0640, the user's group may read, in a 0750 directory |
+| config | `config.yml` from `mac_tunnel.yml`, one rule per name to `http://127.0.0.1:8780`, anything else 404; written beside it, checked by `cloudflared tunnel ingress validate` and `ingress rule` for each name, then renamed into place; a refused one leaves the installed one as it is |
+| job | `com.cbase.mac-tunnel`, as the user, (re)loaded on every install so it runs this config; `ExitTimeOut` 40 s for cloudflared's 30 s grace period; its log `~/Library/Logs/cbase-mac-tunnel.log`, capped by the watchdog; then `http://127.0.0.1:20241/ready` waited for: without it, install stops with DNS and the watchdog untouched |
+| DNS | each name's records before, from public DNS, kept in `/etc/cbase-mac/cloudflared/dns-before` (once per name); then `cloudflared tunnel route dns --overwrite-dns`: a proxied CNAME to `<id>.cfargotunnel.com`; a failure says which names moved, which failed and which were not tried |
+| watchdog | `/etc/cbase-mac/tunnel` (the tunnel's name, then the names), written only after DNS: each run asks `/ready` and kickstarts cloudflared when not connected, and asks each `https://<name>/` by name; the public name keeps its own checks unless it is listed; the status line ends `tunnel=<name>` |
+| Verify | each name's page through Cloudflare and at Caddy's door, both 200 and the same bytes (decoded): an error page or a rewritten page fails; then, when every line is OK, `cert.pem` is deleted (`--keep-login` keeps it, and the last line says to delete it by hand) |
 
-`sudo providers/local/ops/mac_tunnel.sh status` prints the job's state, whether it is connected, and the watchdog's mode.
+`sudo providers/local/ops/mac_tunnel.sh status` prints the job's state, whether it is connected, and the watchdog's names.
 
 The tunnel's door:
 
-- Caddy serves the same site there as on 443 (the `public_site` snippet in `mac_Caddyfile`), over plain HTTP on loopback: Cloudflare holds the visitor's HTTPS, and cloudflared to Cloudflare is its own TLS.
+- Caddy serves the public name's site there as on 443 (the `public_site` snippet in `mac_Caddyfile`), and each app's own name (`/etc/cbase-mac/hosts`), over plain HTTP on loopback: Cloudflare holds the visitor's HTTPS, and cloudflared to Cloudflare is its own TLS.
 - Only that listener believes the visitor's address that Cloudflare names in `Cf-Connecting-IP`, and only from `127.0.0.1` (the `servers 127.0.0.1:8780` block): `{client_ip}` is the visitor there and the peer everywhere else, and the app sites pass it on as `X-Forwarded-For`, replacing any the client sent.
   So `cbase serve` (`CBASE_TRUSTED_PROXIES=127.0.0.1`) sees the real client, and its per-address limits work as before.
-- `test/mac_caddy_tunnel_test.sh` runs the real Caddyfile and site template in a scratch Caddy and checks all of it.
-- The issuer and every public URL stay `https://us-east-3.alexsave.com/...`: the visitor's Host is passed on unchanged.
+- `test/mac_caddy_tunnel_test.sh` runs the real Caddyfile and site templates in a scratch Caddy and checks all of it, a WebSocket upgrade included.
 
 What changes with Cloudflare in front:
 
-- Cloudflare decrypts each request at its edge and serves its own certificate for the name.
-  Caddy's Let's Encrypt certificate (expiring 2027-02-24) only matters for the 443 door, which nothing reaches through the TDS router; it stops renewing, harmlessly, and comes back by itself if the router ever forwards 80 and 443 again.
+- Cloudflare decrypts each request at its edge and serves its own certificate for each name it proxies.
 - A request body over 100 MB is refused at Cloudflare (Free plan).
 - A response that sends no bytes for 100 seconds ends in a 524 at Cloudflare; WebSockets and server-sent events work, as long as a long-lived stream sends something (a comment line, a ping) at least that often.
 - Cloudflare caches by file extension only (images, scripts, styles, fonts); HTML and API answers are never cached unless a rule says so, and none is set.
 - Video streaming (Jellyfin) is against the Free plan's terms: it stays on Tailscale.
 
-Undo (back to the router, where it can forward): `sudo providers/local/ops/mac_tunnel.sh remove` unloads the job and turns the watchdog back to router mode; in Cloudflare's DNS replace the name's CNAME with an A record to the house's address, DNS only (grey cloud); forward TCP 80 and 443 at the router.
+Updating cloudflared: `brew upgrade cloudflared` (Homebrew owns the binary; `no-autoupdate` keeps cloudflared from replacing itself), then `sudo launchctl kickstart -k system/com.cbase.mac-tunnel` (it drains for up to 30 s, within the plist's `ExitTimeOut` 40 s), then `curl -s http://127.0.0.1:20241/ready` answers 200 within a few seconds and `sudo providers/local/ops/mac_tunnel.sh status` says connected.
+If the new version will not connect: `brew uninstall cloudflared && brew install cloudflared@<the previous version>` where Homebrew still has it, or download the previous release from GitHub (cloudflare/cloudflared) into `/opt/homebrew/bin/cloudflared` after checking its SHA-256 against the release page, and kickstart again.
+
+Undo: `sudo providers/local/ops/mac_tunnel.sh remove` unloads the job, turns the watchdog's tunnel mode off, and prints each name's DNS now and before; then at Cloudflare's DNS each tunneled name goes back to what `dns-before` says (the public name, if it was tunneled: its A record to the house, DNS only) or is deleted.
 The tunnel and its credentials stay for a later `install`.
+
+## The old name over Tailscale, and its certificate
+
+How `us-east-3.alexsave.com` reaches the Mac over Tailscale today (checked on the Mac on 2026-12-12 with `tailscale dns status`): not through MagicDNS.
+MagicDNS is on for the tailnet (suffix `tail1267a5.ts.net`), so `us-east-3` and `us-east-3.tail1267a5.ts.net` resolve to the Mac's Tailscale address, 100.79.167.97, on a device that uses Tailscale's DNS; but the tailnet has no split-DNS route for `alexsave.com` (its only route is `ts.net`), so the name itself resolves through public DNS, to the house's address, which the TDS router does not forward.
+It works only on a client with a hosts line, `100.79.167.97 us-east-3.alexsave.com` (Alex's laptop, since 2026-12-03); Caddy then answers on 443 with the Let's Encrypt certificate for the name.
+
+That certificate expires on 2027-02-24, and Caddy renews it only through the router's ports 80 and 443, which the TDS router does not open.
+The watchdog checks in to `/fail` from 21 days before (2027-02-03), naming the date, while the public name is not in the tunnel.
+By 2027-02-01, Alex decides one of:
+
+1. Recommended: retire `us-east-3.alexsave.com` as a way to the apps. Over Tailscale use `https://us-east-3.tail1267a5.ts.net/openloops/` with Tailscale's own certificate: switch on HTTPS Certificates in the Tailscale admin console (DNS page; today the tailnet has none: `CertDomains` is empty), let Caddy's user fetch it from tailscaled (tailscaled's `TS_PERMIT_CERT_UID` set to vlad's uid in its launchd environment; check this against Tailscale's and Caddy's current documentation when doing it), and add a site for that name on 443 (Caddy gets and renews Tailscale certificates for `*.ts.net` names from tailscaled by itself, with no ports opened). The prefix site and the rollback then use that name.
+2. A certificate by DNS-01 for `us-east-3.alexsave.com` (no ports needed): a Caddy built with the Cloudflare DNS module (`xcaddy build --with github.com/caddy-dns/cloudflare`) and an API token scoped to the zone's DNS, kept like the other secrets. It keeps the name but adds a custom Caddy build and a token to keep.
+3. Caddy's internal CA for the name, Tailscale-only: free and portless, but every client must trust Caddy's root certificate.
+
+Until then the old name keeps working over Tailscale as it does today; after 2027-02-24, without one of the three, it does not (and neither does a rollback to it).
 
 ## An app at its own name
 
 An app can also be served at the root of a name of its own, `https://openloops.alexsave.com`, through the tunnel: no path prefix, so its issuer has no path, its OAuth metadata sits at the root where RFC 9728 and RFC 8414 put it for such an issuer, and Caddy hands it every request as it came.
 `mac_app.sh install <name> ... --host <its name>` writes the site from `mac_app_host.caddy` into `/etc/cbase-mac/hosts/<name>.caddy`, on Caddy's tunnel door alone (`127.0.0.1:8780`): the name has no block on 443, so Caddy never asks Let's Encrypt for it, and Cloudflare holds its HTTPS.
-The prefix site under the public name stays (`https://us-east-3.alexsave.com/openloops/`), for Tailscale and for a rollback.
-A new env file then names `CBASE_PUBLIC_URL=https://<its name>` and `CBASE_ALLOWED_ORIGINS=https://<public name>` (the page under the prefix opens its socket from that origin); an env file that exists is never rewritten, and install prints the two lines to set by hand.
-Install ends with the health check through the door as well: `http://127.0.0.1:8780/health` with the app's name as Host must answer what the app answers itself.
-`remove` takes the host site out with the prefix site.
+The prefix site under the public name stays (`https://us-east-3.alexsave.com/openloops/`), for Tailscale and for a rollback; every verb takes the prefix from that installed site, since after the move `CBASE_PUBLIC_URL` holds none.
+A new env file names `CBASE_PUBLIC_URL=https://<its name>` and `CBASE_ALLOWED_ORIGINS=https://<its name>,https://<public name>`; an env file that exists is never rewritten, and install prints the lines to set by hand, in two phases (below).
+Install, upgrade and status check the health through Caddy on this Mac: on 443 with the public name, or, in tunnel mode, at the door (the 443 certificate may have run out); and at the door with the app's name as Host.
+Caddy is reloaded on every install.
+`remove` takes out both sites and the app's name from the watchdog's tunnel names, and says what is left at the tunnel and at Cloudflare.
 
 What a name of its own changes for a cbase app (openloops, on cbase `1aa94082`):
 
-| what | at the root of its own name | under `/openloops` of the public name, after the issuer moves |
+| what | at the root of its own name | under `/openloops` of the public name |
 |---|---|---|
 | the page and its assets | served at `/`; the page's paths are relative to its own directory (`brand/...`), and the client sends requests and the socket under the page's directory (cbase `client/hosts/cdom/cbc_cdom.h`, THE BASE PATH), which is empty at the root | still served; same page, base `/openloops` |
-| `/v1/...` and the sockets `/ws`, `/ws/public` | at the root | under the prefix; the socket's upgrade is checked against the allowed origins (`cb_config_origin_allowed`), so the public name's origin must be in `CBASE_ALLOWED_ORIGINS` |
+| `/v1/...` and the sockets `/ws`, `/ws/public` | at the root | under the prefix |
+| a socket's Origin | checked against the allowed origins (`cb_config_origin_allowed`: `CBASE_PUBLIC_URL`'s own origin, and each of `CBASE_ALLOWED_ORIGINS`, an exact comma list) | the same rule: with both names listed, both work in both phases |
 | sessions | the page keeps its session in the browser's storage for each site (IndexedDB, `openloops.session`), so a new name signs in once; cbase sets no cookies, so there is no cookie path | kept: first-party tokens do not name the public URL |
-| OAuth issuer, `/authorize`, `/token`, `/register`, `/mcp` | `https://<its name>`, `https://<its name>/authorize`, ... | the metadata documents still answer under the prefix, but name the new issuer and resource: a client that starts here is told to go to the new name |
-| the two metadata documents | `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource/mcp` at the root | the prefix-inserted forms still route to the app, and name the new issuer |
-| OAuth tokens | a token's audience is `<issuer>/mcp` (docs/OAUTH.md), so tokens issued before the move are refused (`401 invalid_token`), and so are their refreshes: a connector is removed and added again at the new name | the same |
-| openloops' Google sign-in (`OL_GOOGLE_CLIENT_ID`) | its redirect URI is `CBASE_PUBLIC_URL` + `/v1/google/callback` (openloops `src/server/gconnect.c`), so `https://<its name>/v1/google/callback` must be an authorized redirect URI of the Google OAuth client | the old URI stops being sent |
+| OAuth issuer, metadata, `/authorize`, `/token`, `/register`, `/mcp` | all from `CBASE_PUBLIC_URL`: they name whichever issuer it holds, at either name | the same |
+| the two metadata documents | `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource/mcp` at the root | the prefix-inserted forms |
+| OAuth tokens | a token's audience is `<issuer>/mcp` (docs/OAUTH.md), so when the issuer moves, tokens issued before are refused (`401 invalid_token`), and so are their refreshes: the connector is removed and added again at the new name | the same |
+| openloops' Google sign-in (`OL_GOOGLE_CLIENT_ID`) | its redirect URI is `CBASE_PUBLIC_URL` + `/v1/google/callback` (openloops `src/server/gconnect.c`), so `https://<its name>/v1/google/callback` must be an authorized redirect URI of the Google OAuth client before the issuer moves | the old URI stops being sent once it moves |
 
-The move of openloops to `openloops.alexsave.com`, in order (ALEX marks a step Alex does himself):
+The move of openloops to `openloops.alexsave.com`, in order (each step is Alex's; none changes the issuer until step 8):
 
-1. ALEX, Google Cloud Console, the OAuth client of `OL_GOOGLE_CLIENT_ID`: add `https://openloops.alexsave.com/v1/google/callback` to the authorized redirect URIs, keeping the old one.
-2. ALEX: Cloudflare zone active for `alexsave.com` (the quick start of "The Cloudflare Tunnel", steps 1 to 3).
-3. ALEX on the Mac: `brew install cloudflared`, then `sudo providers/local/ops/mac_setup.sh us-east-3 us-east-3.alexsave.com` (the Caddyfile with the door and the hosts import).
-4. ALEX: `sudo providers/local/ops/mac_app.sh install openloops --binary <the live build> --port 8642 --prefix /openloops --host openloops.alexsave.com`; it writes the host site, reloads Caddy and prints the two env lines.
-5. ALEX: `sudo -e /etc/cbase-mac/apps/openloops.env`: `CBASE_PUBLIC_URL=https://openloops.alexsave.com` and `CBASE_ALLOWED_ORIGINS=https://us-east-3.alexsave.com`; then `sudo launchctl kickstart -k system/com.cbase.app.openloops`.
-6. ALEX: `sudo providers/local/ops/mac_tunnel.sh install us-east-3.alexsave.com openloops.alexsave.com` (the Cloudflare login URL once), and its Verify block.
-7. ALEX, claude.ai: remove the openloops connector and add it again as `https://openloops.alexsave.com/mcp`.
-8. The checks from outside below.
+1. Google Cloud Console, the OAuth client of `OL_GOOGLE_CLIENT_ID`: add `https://openloops.alexsave.com/v1/google/callback` to the authorized redirect URIs, keeping the old one.
+2. Cloudflare's side of "The Cloudflare Tunnel" (the zone active, the settings).
+3. On the Mac: `brew install cloudflared`, then `sudo providers/local/ops/mac_setup.sh us-east-3 us-east-3.alexsave.com`: the Caddyfile with the door and the hosts import, validated with the installed sites first and put back if Caddy does not come up (Caddy restarts for a few seconds).
+4. `sudo providers/local/ops/mac_app.sh install openloops --binary /usr/local/cbase/openloops/bin/cbase --port 8642 --prefix /openloops --host openloops.alexsave.com` (the running binary, so the job is not restarted): the host site, `{client_ip}` in the prefix site, Caddy reloaded; it prints phase 1 and phase 2.
+5. Phase 1, now: `sudo -e /etc/cbase-mac/apps/openloops.env`, `CBASE_ALLOWED_ORIGINS=https://openloops.alexsave.com,https://us-east-3.alexsave.com`; `sudo launchctl kickstart -k system/com.cbase.app.openloops`.
+6. `sudo providers/local/ops/mac_tunnel.sh install openloops.alexsave.com` (the public name stays out): the login URL once, and every Verify line OK; `cert.pem` is deleted at the end.
+7. From outside (the checks below, phase 1 column): the page loads and signs in, the socket opens, and the OAuth metadata still names the old issuer.
+8. Phase 2: `sudo -e /etc/cbase-mac/apps/openloops.env`, `CBASE_PUBLIC_URL=https://openloops.alexsave.com`; `sudo launchctl kickstart -k system/com.cbase.app.openloops`.
+9. claude.ai: remove the openloops connector and add it again as `https://openloops.alexsave.com/mcp`.
+10. From outside again (phase 2 column), and over Tailscale at the old name.
 
-Rollback, in order:
+In the interval between steps 6 and 8, the new name serves the app with the old issuer: the page loads at `https://openloops.alexsave.com/`, signs in (same-origin requests, no issuer in them) and opens its socket (its origin is allowed since step 5); the OAuth metadata at the new name names the old issuer and resource (`https://us-east-3.alexsave.com/openloops`), so the connector stays at the old name until step 9; Google sign-in still sends the old redirect URI.
 
-1. ALEX: the env file back to `CBASE_PUBLIC_URL=https://us-east-3.alexsave.com/openloops` (the allowed-origins line can stay), and kickstart the job.
-2. ALEX, claude.ai: the connector back to `https://us-east-3.alexsave.com/openloops/mcp` (a new sign-in).
-3. The host site may stay (it answers only through the tunnel); `sudo providers/local/ops/mac_tunnel.sh remove` if the tunnel goes too, then the DNS of "The Cloudflare Tunnel"'s undo.
-4. The Google redirect URI can keep both entries.
+Rollback, in order (each Alex's):
+
+1. Before step 8: nothing in openloops changed but the allowed origins. `sudo providers/local/ops/mac_tunnel.sh remove`, then delete the `openloops` record at Cloudflare (it prints the records before); the old name never left its A record.
+2. After step 8: the env file back to `CBASE_PUBLIC_URL=https://us-east-3.alexsave.com/openloops` (the allowed-origins line can stay), kickstart the job, and the connector back to `https://us-east-3.alexsave.com/openloops/mcp` (a new sign-in); then step 1 if the tunnel goes too.
+3. The Google redirect URIs can keep both entries.
+A rollback to the old name needs its certificate: until 2027-02-24, or after the step of "The old name over Tailscale, and its certificate".
 
 Checks from outside (a phone on cellular, Tailscale off; or cbase-vm through SSM Run Command):
 
-- `curl -sI https://openloops.alexsave.com/` answers 200 with a `cf-ray` header; the page loads and signs in in a browser.
-- `curl -s https://openloops.alexsave.com/.well-known/oauth-authorization-server` names `"issuer":"https://openloops.alexsave.com"`, and `curl -s https://openloops.alexsave.com/.well-known/oauth-protected-resource/mcp` names `"resource":"https://openloops.alexsave.com/mcp"`.
-- `curl -si -X POST https://openloops.alexsave.com/mcp` answers 401 with `resource_metadata="https://openloops.alexsave.com/.well-known/oauth-protected-resource/mcp"`.
-- The connector added at the new name signs in and lists the tools.
-- The socket: the page shows live updates; `curl -si -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H 'Origin: https://openloops.alexsave.com' https://openloops.alexsave.com/ws/public` answers 101 (Cloudflare passes WebSockets); with `Origin: https://evil.example` it is refused.
-- The visitor's address reaches serve: in `~/Library/Logs/cbase-mac-caddy-access.log` the request's client_ip is the phone's address, not 127.0.0.1; repeated bad sign-ins from it are limited while another address is not.
-- `curl -s -o /dev/null -w '%{http_code}' https://openloops.alexsave.com/nothing` is the app's 404, and a name the tunnel does not route answers Cloudflare's 404.
-- Over Tailscale, `https://us-east-3.alexsave.com/openloops/` still loads, signs in and opens its socket.
-- After a rollback, the same checks against `https://us-east-3.alexsave.com/openloops`.
+| check | phase 1 (after step 6) | phase 2 (after step 8) |
+|---|---|---|
+| `curl -sI https://openloops.alexsave.com/` | 200, with `cf-ray` | the same |
+| the page, from Cloudflare and at the door (on the Mac): `curl -s --compressed https://openloops.alexsave.com/ \| shasum -a 256` and `curl -s --compressed -H 'Host: openloops.alexsave.com' http://127.0.0.1:8780/ \| shasum -a 256` | the same sum (`mac_tunnel.sh` Verify does this) | the same |
+| sign in, in a browser; live updates (the socket) | works | works |
+| `curl -s https://openloops.alexsave.com/.well-known/oauth-authorization-server` | `"issuer":"https://us-east-3.alexsave.com/openloops"` | `"issuer":"https://openloops.alexsave.com"` |
+| `curl -s https://openloops.alexsave.com/.well-known/oauth-protected-resource/mcp` | its `resource` is the old one | `"resource":"https://openloops.alexsave.com/mcp"` |
+| `curl -si -X POST https://openloops.alexsave.com/mcp` | 401 | 401, `resource_metadata="https://openloops.alexsave.com/.well-known/oauth-protected-resource/mcp"` |
+| the connector at the new name: signs in, lists the tools | not yet | works |
+| `curl -si -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H 'Origin: https://openloops.alexsave.com' https://openloops.alexsave.com/ws/public` | 101 | 101; with `Origin: https://evil.example`, refused |
+| the visitor's address reaches serve: `~/Library/Logs/cbase-mac-caddy-access.log` shows the phone's address as `client_ip`; repeated bad sign-ins from it are limited while another address is not | yes | yes |
+| `https://openloops.alexsave.com/nothing`: the app's 404; a name the tunnel does not route: Cloudflare's 404 | yes | yes |
+| over Tailscale (the hosts line), `https://us-east-3.alexsave.com/openloops/`: loads, signs in, opens its socket | yes | yes |
+
+After a rollback: the old name's checks over Tailscale, and the connector at the old name.
+
+`~/ol-deploy.sh` (Alex's, not in this repo) after the move, three changes:
+
+- `MAC_APP` points at `openloops-o1`'s cbase, whose `mac_app.sh upgrade` takes the prefix from `CBASE_PUBLIC_URL`: after step 8 that is empty, the health check asks `https://us-east-3.alexsave.com/health`, gets Caddy's 404, and the deploy runs `--back` by itself. Point `MAC_APP` at a cbase checkout with this change (main, once merged).
+- Its own `health()` asks 443 with `--resolve`, which fails after 2027-02-24: ask the door instead, `curl -s -m 5 -H "Host: openloops.alexsave.com" http://127.0.0.1:8780/health`.
+- `--back` copies the env file kept by the last deploy over the live one: a deploy made before step 8 and undone after it would move the issuer back silently. Take a deploy (or copy the env into `rollback/` by hand) right after step 8, or have `--back` keep the live `CBASE_PUBLIC_URL`.
 
 ## Running a cbase app
 
@@ -240,7 +282,7 @@ On 2026-12-12 a move of `us-east-3` took it from -67 to -29 dBm, and its link fr
 | its state | `/var/db/cbase-mac/` (`offline_runs`, `last_watchdog_reboot`, `last_report`: the last status line) |
 | SSH logins, accepted and refused | `/var/log/cbase-mac-ssh.log`, copied from the system log as they happen by `com.cbase.mac-sshlog` (from `mac_sshlog.plist`) and capped by the watchdog |
 | web requests | `~/Library/Logs/cbase-mac-caddy-access.log` |
-| the tunnel | `/etc/cbase-mac/cloudflared/` (config and credentials), `/Library/LaunchDaemons/com.cbase.mac-tunnel.plist`, its log `~/Library/Logs/cbase-mac-tunnel.log`; tunnel mode is `/etc/cbase-mac/tunnel` |
+| the tunnel | `/etc/cbase-mac/cloudflared/` (config, credentials, `dns-before`), `/Library/LaunchDaemons/com.cbase.mac-tunnel.plist`, its log `~/Library/Logs/cbase-mac-tunnel.log`; tunnel mode is `/etc/cbase-mac/tunnel` |
 | pf rules | `/etc/cbase-mac/pf.conf` (from `mac_pf.conf`) in the anchor `com.apple/250.cbase-mac`: `sudo pfctl -a com.apple/250.cbase-mac -s rules`, blocked sources `sudo pfctl -a com.apple/250.cbase-mac -t cbase_ssh_abuse -T show` |
 | the check-in URL | `/etc/cbase-mac/healthcheck-url` (mode 0600) |
 | Tailscale | `sudo brew services info tailscale`, `tailscale status` |
@@ -251,6 +293,6 @@ The watchdog's check-in is one plain-text POST, so a cbase endpoint on the VM ca
 ## Testing
 
 `make ops-test` runs `test/mac_watchdog_test.sh`: the watchdog against stub macOS commands, on Linux as on macOS.
-It runs `test/mac_tunnel_test.sh`, `mac_tunnel.sh` with `--root` against stub `cloudflared`, `launchctl`, `curl` and `dig` (macOS, for `plutil`), and `test/mac_caddy_tunnel_test.sh`, the real Caddyfile in a scratch Caddy on spare loopback ports (skipped without Caddy).
+It runs `test/mac_tunnel_test.sh`, `mac_tunnel.sh` with `--root` against stub `cloudflared`, `launchctl`, `curl` and `dig` and a fake public DNS (macOS, for `plutil`), `test/mac_caddy_tunnel_test.sh`, the real Caddyfile and site templates in a scratch Caddy on spare loopback ports with a one-shot WebSocket stand-in (skipped without Caddy), and `test/mac_setup_lib_test.sh`, the capped-logs list and the validated Caddyfile install of `mac_setup.sh`.
 It also runs `test/mac_app_test.sh`: `mac_app.sh` with `--root` in a scratch directory, against stub `launchctl`, `caddy` and `curl`, on macOS (it needs `plutil`); with Caddy installed, the real `caddy validate` checks the main Caddyfile with the snippet, on copies in the scratch directory.
 After a change to `mac_setup.sh`, re-run it on the Mac and read its Verify block, then reboot and check in from another machine.

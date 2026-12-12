@@ -27,6 +27,8 @@
     CONF_DIR=/etc/cbase-mac
 
     step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+    # shellcheck source=providers/local/ops/mac_setup_lib.sh
+    . "$HERE/mac_setup_lib.sh"
     warn() { printf '\033[33mWARN: %s\033[0m\n' "$*"; }
 
     # (Re)load a launchd job: bootout returns before the job has stopped, and a bootstrap sent then fails
@@ -222,25 +224,37 @@
 
     step "Caddy on 80 and 443 (HTTPS for ${DOMAIN:-no public name}, its certificates by itself)"
     if [ -n "$DOMAIN" ] && [ -x /opt/homebrew/bin/caddy ]; then
-        install -m 644 "$HERE/mac_Caddyfile" "$CONF_DIR/Caddyfile"
-        echo "$DOMAIN" > "$CONF_DIR/domain"
-        sed -e "s|__USER__|$SUDO_USER|g" -e "s|__HOME__|$USER_HOME|g" -e "s|__DOMAIN__|$DOMAIN|g" \
-            "$HERE/mac_caddy.plist" > /Library/LaunchDaemons/com.cbase.mac-caddy.plist
-        chown root:wheel /Library/LaunchDaemons/com.cbase.mac-caddy.plist
-        chmod 644 /Library/LaunchDaemons/com.cbase.mac-caddy.plist
-        reload_job system com.cbase.mac-caddy /Library/LaunchDaemons/com.cbase.mac-caddy.plist
+        # Validated with the installed site files before it goes in; the old one kept, and put back when Caddy does
+        # not come up on the new one.
+        CADDY_STAGE=$(mktemp -d)
+        if install_caddyfile "$HERE/mac_Caddyfile" "$CONF_DIR/Caddyfile" /opt/homebrew/bin/caddy "$DOMAIN" "$CADDY_STAGE"; then
+            echo "$DOMAIN" > "$CONF_DIR/domain"
+            sed -e "s|__USER__|$SUDO_USER|g" -e "s|__HOME__|$USER_HOME|g" -e "s|__DOMAIN__|$DOMAIN|g" \
+                "$HERE/mac_caddy.plist" > /Library/LaunchDaemons/com.cbase.mac-caddy.plist
+            chown root:wheel /Library/LaunchDaemons/com.cbase.mac-caddy.plist
+            chmod 644 /Library/LaunchDaemons/com.cbase.mac-caddy.plist
+            reload_job system com.cbase.mac-caddy /Library/LaunchDaemons/com.cbase.mac-caddy.plist
+            n=0
+            until curl -s -o /dev/null -m 2 -H "Host: $DOMAIN" http://127.0.0.1:8780/ || [ $n -gt 15 ]; do
+                sleep 1
+                n=$((n + 1))
+            done
+            if ! curl -s -o /dev/null -m 2 -H "Host: $DOMAIN" http://127.0.0.1:8780/; then
+                warn "Caddy does not answer on the new Caddyfile: putting the old one back"
+                restore_caddyfile "$CONF_DIR/Caddyfile" && reload_job system com.cbase.mac-caddy /Library/LaunchDaemons/com.cbase.mac-caddy.plist
+            fi
+        else
+            warn "caddy validate refused mac_Caddyfile with the installed sites; the installed Caddyfile is unchanged"
+        fi
+        rm -rf "$CADDY_STAGE"
     else
         echo "left off: pass the public name as the second argument, and brew install caddy"
     fi
 
     # The watchdog caps these (they outgrow newsyslog: their writers keep them open). The apps' logs, which
-    # mac_app.sh adds under /var/log/cbase-mac/, are kept.
+    # mac_app.sh adds under /var/log/cbase-mac/, and the tunnel's, which mac_tunnel.sh adds, are kept.
     CAPPED_NEW=$(mktemp)
-    {
-        printf '%s\n' "$USER_HOME/Library/Logs/cbase-mac-claude.log" "$USER_HOME/Library/Logs/cbase-mac-caddy.log" \
-            /var/log/cbase-mac-ssh.log
-        grep '^/var/log/cbase-mac/' "$CONF_DIR/capped-logs" 2>/dev/null || true
-    } > "$CAPPED_NEW"
+    capped_logs "$USER_HOME" "$CONF_DIR/capped-logs" > "$CAPPED_NEW"
     install -m 644 "$CAPPED_NEW" "$CONF_DIR/capped-logs"
     rm -f "$CAPPED_NEW"
 
