@@ -3,15 +3,17 @@
 # cloudflared, a LaunchDaemon, keeps outbound connections open to Cloudflare, and visitors' requests come down them
 # to Caddy's tunnel door on 127.0.0.1:8780, so the router forwards nothing.
 #
-#   sudo providers/local/ops/mac_tunnel.sh install <public name> [--name <tunnel name>] [--user $SUDO_USER]
+#   sudo providers/local/ops/mac_tunnel.sh install <name> [<name>...] [--name <tunnel name>] [--user $SUDO_USER]
 #   sudo providers/local/ops/mac_tunnel.sh status
 #   sudo providers/local/ops/mac_tunnel.sh remove
 #
 # install, safe to re-run: logs cloudflared in to the Cloudflare account once (it prints a URL to open in any
 # browser, on any machine), makes the named tunnel once (its credentials in /etc/cbase-mac/cloudflared, the user's,
-# 0600), writes config.yml from mac_tunnel.yml, points the public name's DNS record at the tunnel (a proxied
-# CNAME, replacing an A record of the same name), loads com.cbase.mac-tunnel, and turns the watchdog's tunnel mode
-# on (/etc/cbase-mac/tunnel). remove unloads the job and turns tunnel mode off; the tunnel, its credentials and the
+# 0600), writes config.yml from mac_tunnel.yml with one rule per name, points each name's DNS record at the tunnel (a
+# proxied CNAME, replacing an A record of the same name), loads com.cbase.mac-tunnel, and turns the watchdog's tunnel
+# mode on (/etc/cbase-mac/tunnel: the tunnel's name, then the names). Each name must answer at Caddy's tunnel door
+# first: the server's public name (mac_setup.sh), or an app's own (mac_app.sh install --host). The tunnel is named for
+# the first name's first label unless --name says. remove unloads the job and turns tunnel mode off; the tunnel, its credentials and the
 # DNS record stay, and it says how to point the name back at the house.
 #
 # Needs: the public name's zone on Cloudflare (its nameservers switched to Cloudflare's), brew install cloudflared,
@@ -37,12 +39,14 @@ usage() { sed -n '6,8p' "$0" | sed 's/^# *//' >&2; exit 1; }
 [ $# -ge 1 ] || usage
 VERB=$1
 shift
-DOMAIN=""
+NAMES=()
 case "$VERB" in
     install)
-        [ $# -ge 1 ] || usage
-        DOMAIN=$1
-        shift
+        while [ $# -gt 0 ] && [ "${1:0:2}" != -- ]; do
+            NAMES+=("$1")
+            shift
+        done
+        [ ${#NAMES[@]} -ge 1 ] || usage
         ;;
     status|remove) ;;
     *) usage ;;
@@ -130,8 +134,12 @@ check() {
 # ---- the verbs -----------------------------------------------------------------------
 
 do_install() {
-    # The name goes into a DNS record, a YAML file and sed replacements: a plain hostname only.
-    [[ $DOMAIN =~ ^[a-z0-9]([a-z0-9-]{0,62}\.)+[a-z]{2,63}$ ]] || die "'$DOMAIN' is not a lowercase hostname"
+    local d code
+    # Each name goes into a DNS record, a YAML file and an awk program: a plain hostname only, and each once.
+    for d in "${NAMES[@]}"; do
+        [[ $d =~ ^[a-z0-9]([a-z0-9-]{0,62}\.)+[a-z]{2,63}$ ]] || die "'$d' is not a lowercase hostname"
+    done
+    [ "$(printf '%s\n' "${NAMES[@]}" | sort | uniq -d)" = "" ] || die "a name is given twice"
     TUSER=${TUSER:-${SUDO_USER:-$(id -un)}}
     if ! [[ $TUSER =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || ! id -u "$TUSER" > /dev/null 2>&1; then
         die "no user '$TUSER'"
@@ -143,22 +151,27 @@ do_install() {
     else
         UHOME=$(dscl . -read "/Users/$TUSER" NFSHomeDirectory | awk '{ print $2 }')
     fi
-    TNAME=${TNAME:-${DOMAIN%%.*}}
+    TNAME=${TNAME:-${NAMES[0]%%.*}}
     [[ $TNAME =~ ^[a-z][a-z0-9-]{0,31}$ ]] || die "the tunnel name '$TNAME' is not a lowercase letter then up to 31 of a-z 0-9 -"
     [ -x "$CLOUDFLARED" ] || die "$CLOUDFLARED is missing: brew install cloudflared"
 
     step "Caddy's tunnel door ($DOOR)"
     grep -qF "$DOOR_SITE" "$ROOT$CADDYFILE" 2>/dev/null \
         || die "$CADDYFILE has no tunnel door ($DOOR_SITE): re-run mac_setup.sh to install the current mac_Caddyfile"
-    curl -fsS -m 10 -o /dev/null -H "Host: $DOMAIN" "http://$DOOR/" \
-        || die "Caddy does not answer for $DOMAIN on http://$DOOR/: is com.cbase.mac-caddy running the current Caddyfile?"
-    echo "answers"
+    # The door's catch-all answers 404 to a name no site serves: each name must get something else.
+    for d in "${NAMES[@]}"; do
+        code="$(curl -sS -m 10 -o /dev/null -w '%{http_code}' -H "Host: $d" "http://$DOOR/" 2>/dev/null)" || code=000
+        case "$code" in
+            000|404|5*) die "Caddy answers $code for $d on http://$DOOR/: is its site loaded (mac_setup.sh for the public name, mac_app.sh install --host for an app's)?" ;;
+        esac
+        echo "$d: $code"
+    done
 
     step "Cloudflare login ($UHOME/.cloudflared/cert.pem)"
     if [ -s "$UHOME/.cloudflared/cert.pem" ]; then
         echo "already logged in"
     else
-        echo "Open the URL below in a browser, on any machine, and choose the zone of $DOMAIN:"
+        echo "Open the URL below in a browser, on any machine, and choose the zone of ${NAMES[0]}:"
         as_user tunnel login || die "cloudflared tunnel login failed"
         [ -s "$UHOME/.cloudflared/cert.pem" ] || die "no $UHOME/.cloudflared/cert.pem after the login"
     fi
@@ -182,7 +195,11 @@ do_install() {
     own "$TUSER:$TGROUP" 600 "$ROOT$CFDIR/$TID.json"
 
     step "config.yml (from mac_tunnel.yml)"
-    sed -e "s|__TUNNEL_ID__|$TID|g" -e "s|__DOMAIN__|$DOMAIN|g" "$HERE/mac_tunnel.yml" > "$ROOT$CONFIG.new"
+    for d in "${NAMES[@]}"; do
+        printf '    - hostname: %s\n      service: http://%s\n      originRequest:\n          connectTimeout: 10s\n' "$d" "$DOOR"
+    done > "$STAGE/ingress"
+    sed -e "s|__TUNNEL_ID__|$TID|g" "$HERE/mac_tunnel.yml" \
+        | awk -v f="$STAGE/ingress" '$0 == "__INGRESS__" { while ((getline l < f) > 0) print l; next } { print }' > "$ROOT$CONFIG.new"
     if cmp -s "$ROOT$CONFIG.new" "$ROOT$CONFIG"; then
         rm -f "$ROOT$CONFIG.new"
         CONFIG_CHANGED=0
@@ -194,11 +211,15 @@ do_install() {
     fi
     own "$TUSER:$TGROUP" 600 "$ROOT$CONFIG"
     as_user tunnel --config "$ROOT$CONFIG" ingress validate > /dev/null || die "cloudflared refuses $CONFIG"
-    as_user tunnel --config "$ROOT$CONFIG" ingress rule "https://$DOMAIN/" | grep -qF "http://$DOOR" \
-        || die "$CONFIG does not send https://$DOMAIN/ to http://$DOOR"
+    for d in "${NAMES[@]}"; do
+        as_user tunnel --config "$ROOT$CONFIG" ingress rule "https://$d/" | grep -qF "http://$DOOR" \
+            || die "$CONFIG does not send https://$d/ to http://$DOOR"
+    done
 
-    step "DNS: $DOMAIN to the tunnel (a proxied CNAME, replacing the A record)"
-    as_user tunnel route dns --overwrite-dns "$TID" "$DOMAIN" || die "cloudflared could not point $DOMAIN at the tunnel"
+    for d in "${NAMES[@]}"; do
+        step "DNS: $d to the tunnel (a proxied CNAME, replacing an A record)"
+        as_user tunnel route dns --overwrite-dns "$TID" "$d" || die "cloudflared could not point $d at the tunnel"
+    done
 
     step "The job ($LABEL)"
     sed -e "s|__USER__|$TUSER|g" -e "s|__HOME__|${UHOME#"$ROOT"}|g" "$HERE/mac_tunnel.plist" > "$STAGE/plist"
@@ -213,7 +234,7 @@ do_install() {
     fi
 
     step "The watchdog's tunnel mode ($MARKER) and the capped log"
-    echo "$TNAME" > "$ROOT$MARKER"
+    printf '%s\n' "$TNAME" "${NAMES[@]}" > "$ROOT$MARKER"
     own root:wheel 644 "$ROOT$MARKER"
     TLOG="${UHOME#"$ROOT"}/Library/Logs/cbase-mac-tunnel.log"
     grep -qxF "$TLOG" "$ROOT$CAPPED" 2>/dev/null || echo "$TLOG" >> "$ROOT$CAPPED"
@@ -229,10 +250,11 @@ do_install() {
     verify_fails=0
     check "$LABEL running" "launchctl print system/$LABEL | grep -q 'state = running'"
     check "cloudflared is connected to Cloudflare (http://$METRICS/ready)" "ready"
-    check "Caddy's tunnel door answers for $DOMAIN (http://$DOOR/)" "curl -fsS -m 10 -H 'Host: $DOMAIN' http://$DOOR/"
-    check "public DNS sends $DOMAIN to Cloudflare (no longer the house's address; a few minutes after the change)" \
-        "[ -n \"\$(dig +short $DOMAIN @1.1.1.1)\" ] && ! dig +short $DOMAIN @1.1.1.1 | grep -qxF \"\$(curl -4 -s -m 10 https://checkip.amazonaws.com)\""
-    check "https://$DOMAIN/ answers through Cloudflare (its cf-ray header)" "curl -fsS -m 20 -D - -o /dev/null https://$DOMAIN/ | grep -qi '^cf-ray:'"
+    for d in "${NAMES[@]}"; do
+        check "public DNS sends $d to Cloudflare (no longer the house's address; a few minutes after the change)" \
+            "[ -n \"\$(dig +short $d @1.1.1.1)\" ] && ! dig +short $d @1.1.1.1 | grep -qxF \"\$(curl -4 -s -m 10 https://checkip.amazonaws.com)\""
+        check "https://$d/ answers through Cloudflare (its cf-ray header)" "curl -sS -m 20 -D - -o /dev/null https://$d/ | grep -qi '^cf-ray:'"
+    done
     check "the watchdog is in tunnel mode" "[ -s $ROOT$MARKER ]"
     [ "$verify_fails" -eq 0 ] || exit 1
 }
@@ -240,7 +262,11 @@ do_install() {
 do_status() {
     launchctl print "system/$LABEL" 2>/dev/null | grep -E '^\s*(state|pid|last exit code|runs) =' || echo "$LABEL is not loaded"
     if ready; then echo "connected to Cloudflare"; else echo "not connected to Cloudflare (http://$METRICS/ready)"; fi
-    if [ -s "$ROOT$MARKER" ]; then echo "watchdog: tunnel mode ($(cat "$ROOT$MARKER"))"; else echo "watchdog: router mode"; fi
+    if [ -s "$ROOT$MARKER" ]; then
+        echo "watchdog: tunnel mode (tunnel $(head -1 "$ROOT$MARKER"); names: $(tail -n +2 "$ROOT$MARKER" | tr '\n' ' '))"
+    else
+        echo "watchdog: router mode"
+    fi
 }
 
 do_remove() {
@@ -251,8 +277,9 @@ do_remove() {
     step "The watchdog back to router mode"
     rm -f "$ROOT$MARKER"
     echo "Kept: $CFDIR (the tunnel's credentials and config), the tunnel itself at Cloudflare, and the DNS record."
-    echo "To serve the name from the house again: in Cloudflare's DNS, replace the CNAME for the public name with an"
-    echo "A record to the house's address (DNS only, grey cloud), and forward TCP 80 and 443 to this Mac at the router."
+    echo "To serve the public name from the house again: in Cloudflare's DNS, replace its CNAME with an A record to the"
+    echo "house's address (DNS only, grey cloud), and forward TCP 80 and 443 to this Mac at the router. An app's own name"
+    echo "(mac_app.sh --host) has no way in but the tunnel: delete its record, or keep the tunnel."
 }
 
 STAGE="$(mktemp -d)"

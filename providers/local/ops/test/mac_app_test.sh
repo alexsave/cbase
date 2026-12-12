@@ -69,6 +69,7 @@ for a in "$@"; do
     url=$a
 done
 case "$url" in
+    http://127.0.0.1:8780/*) body="${FAKE_CURL_DOOR_BODY-${FAKE_CURL_DIRECT_BODY-openloops ok}}" code="${FAKE_CURL_DOOR_CODE:-200}" ;;
     http://127.0.0.1:*) body="${FAKE_CURL_DIRECT_BODY-openloops ok}" code="${FAKE_CURL_DIRECT_CODE:-200}" ;;
     *) body="${FAKE_CURL_BODY-openloops ok}" code="${FAKE_CURL_CODE:-200}"
         # FAKE_CURL_502_FIRST=N: the first N public answers are 502 (Caddy before the snippet is loaded).
@@ -105,6 +106,7 @@ fresh() {
         > "$root/Library/LaunchDaemons/com.cbase.mac-caddy.plist"
     touch "$FAKE_LOG"
     unset FAKE_CURL_RC FAKE_CADDY_RC FAKE_CURL_BODY FAKE_CURL_CODE FAKE_CURL_DIRECT_BODY FAKE_CURL_DIRECT_CODE
+    unset FAKE_CURL_DOOR_BODY FAKE_CURL_DOOR_CODE
 }
 run() { bash "$app" "$@" --root "$root" > "$tmp/out" 2>&1; echo $?; }
 calls() { grep -c -e "$1" "$FAKE_LOG"; }
@@ -304,6 +306,45 @@ check "remove says where the data and the env file are" "$(out_has "Kept: the da
 : > "$FAKE_LOG"
 check "a second remove succeeds" "$(run remove openloops)" "0"
 check "a second remove calls no launchctl verb that acts" "$(calls '^launchctl \(bootstrap\|bootout\|kickstart\)')" "0"
+
+# ---- an app at its own name (--host) ----------------------------------------------------
+apphost=openloops.example.test
+HSNIP=/etc/cbase-mac/hosts/openloops.caddy
+host_install() { run install openloops --binary "$tmp/cbase-v1" --port 8642 --prefix /openloops --host "$apphost" --user "$me"; }
+fresh
+check "install --host succeeds" "$(host_install)" "0"
+check "the host site is on the tunnel's door at the app's name" "$(grep -cxF "http://$apphost:8780 {" "$root$HSNIP")" "1"
+check "the host site proxies to the app's port" "$(grep -c 'reverse_proxy 127.0.0.1:8642 {' "$root$HSNIP")" "1"
+check "the host site is 0644 and root's" "$(mode $HSNIP) $(owner $HSNIP)" "644 root:wheel"
+check "no placeholder is left in the host site" "$(grep -c '__[A-Z_]*__' "$root$HSNIP")" "0"
+check "a new env file's issuer is the app's name" "$(env_val CBASE_PUBLIC_URL)" "https://$apphost"
+check "a new env file allows the public name's origin" "$(env_val CBASE_ALLOWED_ORIGINS)" "https://$host"
+check "the prefix site under the public name is still written" "$(exists $SNIP)" "yes"
+check "the host site is validated with the Caddyfile" "$(calls '^caddy validate')" "1"
+check "the door's health is asked with the app's name" "$(calls "^curl .*-H Host: $apphost http://127.0.0.1:8780/health\$")" "1"
+check "install --host reports the door's health" "$(out_has "$apphost (the tunnel's door, http://127.0.0.1:8780/health): ok, openloops ok")" "yes"
+check "an install without --host keeps the host site" "$(install_openloops) $(exists $HSNIP)" "0 yes"
+check "with the issuer at the app's name, the prefix site keeps its prefix" "$(grep -c 'handle_path /openloops/\*' "$root$SNIP")" "1"
+
+export FAKE_CURL_DOOR_BODY="example.test is up"
+check "a door that does not answer with the app fails install" "$(host_install) $(out_has 'is the host site loaded?')" "1 yes"
+unset FAKE_CURL_DOOR_BODY
+
+fresh; install_openloops > /dev/null
+check "install --host over an env file that exists does not rewrite it" "$(host_install) $(env_val CBASE_PUBLIC_URL)" "0 https://$host/openloops"
+check "and says which lines to change" "$(out_has "CBASE_PUBLIC_URL=https://$apphost") $(out_has "CBASE_ALLOWED_ORIGINS=https://$host")" "yes yes"
+check "and still writes the host site" "$(exists $HSNIP)" "yes"
+
+fresh
+check "a --host that is not a lowercase hostname is refused" "$(run install openloops --binary "$tmp/cbase-v1" --port 8642 --host 'Bad_Name' --user "$me") $(exists $HSNIP)" "1 no"
+check "a --host that is the public name is refused" "$(run install openloops --binary "$tmp/cbase-v1" --port 8642 --host "$host" --user "$me") $(out_has 'is the public name itself')" "1 yes"
+grep -v 'import /etc/cbase-mac/hosts/' "$here/mac_Caddyfile" > "$root/etc/cbase-mac/Caddyfile"
+check "a Caddyfile that does not import the hosts refuses --host" "$(host_install) $(out_has 'does not import /etc/cbase-mac/hosts/*.caddy')" "1 yes"
+
+fresh; host_install > /dev/null
+check "another app at the same name is refused" \
+    "$(run install other --binary "$tmp/cbase-v1" --port 8700 --host "$apphost" --user "$me") $(out_has "the name $apphost is taken")" "1 yes"
+check "remove deletes the host site" "$(run remove openloops) $(exists $HSNIP)" "0 no"
 
 echo "$asserts assertions, $fails failed"
 [ "$fails" -eq 0 ]

@@ -68,7 +68,9 @@ exit 0'
 stub curl '
 echo "curl $*" >> "$FAKE_LOG"
 case "$*" in
-    *127.0.0.1:8780*) [ "${FAKE_DOOR:-1}" = 1 ] ;;
+    *127.0.0.1:8780*) h=""; for a in "$@"; do case "$a" in "Host: "*) h=${a#Host: } ;; esac; done
+        # FAKE_DOOR_404 lists the names the door does not serve (its catch-all 404).
+        case " ${FAKE_DOOR_404:-} " in *" $h "*) printf 404 ;; *) printf 200 ;; esac ;;
     *20241/ready*) exit 0 ;;
     *checkip.amazonaws.com*) echo 203.0.113.7 ;;
     *"-D -"*) printf "HTTP/2 200\r\ncf-ray: 8f00-EWR\r\n\r\n" ;;
@@ -86,7 +88,7 @@ fresh() {
     mkdir -p "$root/etc/cbase-mac" "$root/home"
     sed 's|import /etc/cbase-mac/sites/\*\.caddy|import '"$tmp"'/sites/*.caddy|' "$here/mac_Caddyfile" > "$root/etc/cbase-mac/Caddyfile"
     touch "$FAKE_LOG"
-    export FAKE_DOOR=1 FAKE_VALIDATE_RC=0
+    export FAKE_DOOR_404="" FAKE_VALIDATE_RC=0
 }
 run() { bash "$tun" "$@" --root "$root" > "$tmp/out" 2>&1; }
 calls() { grep -c -e "$1" "$FAKE_LOG"; }
@@ -98,8 +100,8 @@ run install us-east-3.example.com; rc=$?
 check "a Caddyfile without the tunnel's door is refused" "$rc $(grep -c 'has no tunnel door' "$tmp/out")" "1 1"
 check "a refused install writes nothing" "$([ -e "$root/etc/cbase-mac/cloudflared" ] && echo written)" ""
 
-fresh; FAKE_DOOR=0; run install us-east-3.example.com; rc=$?
-check "a door that does not answer is refused" "$rc $(grep -c 'Caddy does not answer' "$tmp/out")" "1 1"
+fresh; FAKE_DOOR_404=us-east-3.example.com; run install us-east-3.example.com; rc=$?
+check "a name the door does not serve is refused" "$rc $(grep -c 'Caddy answers 404 for us-east-3.example.com' "$tmp/out")" "1 1"
 
 fresh; run install 'Us-East-3.example.com'; rc=$?
 check "a name that is not a lowercase hostname is refused" "$rc $(grep -c 'is not a lowercase hostname' "$tmp/out")" "1 1"
@@ -125,7 +127,7 @@ check "the plist is valid" "$(plutil -lint "$plist" > /dev/null 2>&1 && echo ok)
 check "the plist names the user" "$(plutil -extract UserName raw "$plist")" "$me"
 check "no placeholder is left in the plist" "$(grep -c '__' "$plist")" "0"
 check "the job is bootstrapped" "$(calls 'launchctl bootstrap system')" "1"
-check "tunnel mode is on, with the tunnel's name" "$(cat "$root/etc/cbase-mac/tunnel")" "us-east-3"
+check "tunnel mode is on, with the tunnel's name and the name" "$(tr '\n' ' ' < "$root/etc/cbase-mac/tunnel")" "us-east-3 us-east-3.example.com "
 check "the tunnel's log is capped" "$(grep -c 'cbase-mac-tunnel.log$' "$root/etc/cbase-mac/capped-logs")" "1"
 check "Verify passes" "$(grep -c 'FAIL' "$tmp/out")" "0"
 
@@ -151,6 +153,26 @@ check "a config cloudflared refuses stops the install" "$rc $(calls 'launchctl b
 fresh; sed -i '' 's|service: http://127.0.0.1:8780|service: http://127.0.0.1:9999|' "$tmp/bin/cloudflared"; run install us-east-3.example.com; rc=$?
 check "a config that does not send the name to the door is refused" "$rc $(grep -c 'does not send' "$tmp/out")" "1 1"
 sed -i '' 's|service: http://127.0.0.1:9999|service: http://127.0.0.1:8780|' "$tmp/bin/cloudflared"
+
+# ---- two names: the server's public name and an app's own -------------------------------
+fresh; run install us-east-3.example.com openloops.example.com; rc=$?
+cfg="$root/etc/cbase-mac/cloudflared/config.yml"
+check "two names install" "$rc" "0"
+check "the tunnel is named for the first name" "$(calls 'tunnel create --credentials-file .* us-east-3$')" "1"
+check "the config has a rule for each name, to the door" \
+    "$(grep -A1 -E -- '- hostname: (us-east-3|openloops)\.example\.com$' "$cfg" | grep -c 'service: http://127.0.0.1:8780')" "2"
+check "the catch-all stays last" "$(grep -E -- '^    - ' "$cfg" | tail -1)" "    - service: http_status:404"
+check "each name's record is pointed at the tunnel" \
+    "$(calls "route dns --overwrite-dns $TID us-east-3.example.com") $(calls "route dns --overwrite-dns $TID openloops.example.com")" "1 1"
+check "each name is checked by ingress rule" "$(calls 'ingress rule https://openloops.example.com/')" "1"
+check "tunnel mode lists the tunnel, then the names" "$(tr '\n' ' ' < "$root/etc/cbase-mac/tunnel")" "us-east-3 us-east-3.example.com openloops.example.com "
+
+fresh; FAKE_DOOR_404=openloops.example.com; run install us-east-3.example.com openloops.example.com; rc=$?
+check "an app name the door does not serve is refused before anything is written" \
+    "$rc $([ -e "$root/etc/cbase-mac/cloudflared" ] && echo written)" "1 "
+
+fresh; run install openloops.example.com openloops.example.com; rc=$?
+check "a name given twice is refused" "$rc $(grep -c 'given twice' "$tmp/out")" "1 1"
 
 # ---- remove ------------------------------------------------------------------------------------
 fresh; run install us-east-3.example.com; run remove; rc=$?
