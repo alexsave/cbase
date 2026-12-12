@@ -108,6 +108,16 @@ What each file is, for an app `<name>`:
 | `/var/log/cbase-mac/<name>.log` | | the job's output; launchd keeps it open, so the watchdog caps it (a line in `/etc/cbase-mac/capped-logs`) |
 | `/etc/cbase-mac/sites/<name>.caddy` | `mac_app.caddy` | the site: the prefix stripped for everything under it, the two OAuth well-known paths handed over unchanged (RUNBOOK.md "Under a path prefix"), validated with the whole Caddyfile before it goes in, then `caddy reload` |
 
+## Finding a Wi-Fi spot
+
+1. At the Mac's screen, run `open providers/local/ops/mac_wifi.command`.
+2. Carry the Mac to a spot with a power outlet, lid open, and wait 10 seconds.
+3. Keep the spot with the best 10 second average, then plug the Mac in.
+
+The window shows the live signal in dBm, with labels in Russian and English; closer to 0 is better.
+-65 or better is good, and -73 or worse is weak.
+On 2026-12-12 a move of `us-east-3` took it from -67 to -29 dBm, and its link from 288 to 1200 Mbit/s.
+
 ## Getting in
 
 - `ssh vlad@us-east-3` through Tailscale SSH, with your tailnet login.
