@@ -4,7 +4,9 @@
     cloudflared on the Mac server (mac_tunnel.sh, mac_tunnel.yml), a LaunchDaemon: up at boot, before anyone logs in,
     and restarted when it exits. It runs as the user, not root, like Caddy: it talks to the internet, and its binary is
     under /opt/homebrew, which the user can change. It only connects out, so the macOS firewall needs no rule for it.
-    mac_tunnel.sh fills in __USER__ and __HOME__.
+    mac_tunnel.sh fills in __USER__ and __HOME__. On a stop (bootout, a reboot) cloudflared drains its connections for its
+    grace period, 30 s by default, so launchd waits ExitTimeOut 40 s before it kills it (launchd's own default is 20 s,
+    which would cut the drain short).
 -->
 <plist version="1.0">
 <dict>
@@ -29,6 +31,8 @@
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <key>ExitTimeOut</key>
+    <integer>40</integer>
     <key>ThrottleInterval</key>
     <integer>10</integer>
     <key>StandardOutPath</key>
