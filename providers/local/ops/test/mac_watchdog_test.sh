@@ -50,7 +50,9 @@
 # dropped -> "a certificate that runs out within 21 days checks in to /fail"; CERT_WARN_DAYS made 0 -> the same;
 # CERT_WARN_DAYS made 60 -> "a certificate with 30 days left is not an alarm yet"; the
 # [ -n "$cert_end" ] guard dropped -> "no certificate to read is not an alarm here"; the public_tunneled guard
-# dropped -> "the public name in the tunnel: its certificate is not asked".
+# dropped -> "the public name in the tunnel: its certificate is not asked". no-router: its test dropped from
+# router_checks -> "no-router: the public name's A record is not asked", "... a router door that cannot answer ...";
+# the certificate's guard made router_checks -> "no-router: the certificate is still asked".
 # The stub bodies are written to files and expand when the stub runs, so they are single-quoted.
 # shellcheck disable=SC2016
 set -u
@@ -266,6 +268,34 @@ check "app name only: a private Wi-Fi address still checks in to /fail" "$(check
 
 fresh; app_only; FAKE_DNS=198.51.100.9; run
 check "app name only: an A record that points elsewhere still checks in to /fail" "$(checkin_data | grep -c 'the A record for home.example.com is 198.51.100.9')" "1"
+
+# ---- no-router: a router that cannot forward ------------------------------------
+fresh; app_only; touch "$tmp/conf/no-router"; FAKE_FRONT=0 FAKE_MAC=de:cb:ad:ac:9b:b3; run
+check "no-router: the public name's A record is not asked" "$(calls 'dig +short')" "0"
+check "no-router: the router's door is not asked" "$(calls 'resolve home')" "0"
+check "no-router: a router door that cannot answer and a private Wi-Fi address are not alarms" "$(checkin_url)" "https://hc.example/abc"
+check "no-router: the certificate is still asked" "$(calls 'openssl s_client -connect 127.0.0.1:443 -servername home.example.com')" "1"
+check "no-router: the tunnel's names are still asked" "$(calls 'curl -fsS -m 10 -o /dev/null https://app.example.com/')" "1"
+
+fresh; app_only; touch "$tmp/conf/no-router"; export FAKE_CF_APP=0; run
+check "no-router: a tunnel alarm is not hidden" "$(checkin_url) $(checkin_data | grep -c 'https://app.example.com does not answer through Cloudflare')" "https://hc.example/abc/fail 1"
+unset FAKE_CF_APP
+
+# ---- a new internet provider ----------------------------------------------------
+# The house's address, the router and the Mac's Wi-Fi address all change between two runs; the state is kept.
+fresh; app_only; touch "$tmp/conf/no-router"; run
+FAKE_ONLINE=0; run; run
+FAKE_ONLINE=1 FAKE_IPV4=198.51.100.77 FAKE_MAC=de:cb:ad:ac:9b:b3 FAKE_TUNNEL=0 FAKE_TUNNEL_RECOVERS=1; rm -f "$tmp/checkins"; run
+check "new provider: a tunnel still down after the gap is restarted, and the check-in is healthy" \
+    "$(calls 'launchctl kickstart -k system/com.cbase.mac-tunnel') $(checkin_url)" "1 https://hc.example/abc"
+check "new provider: the status line carries the new address" "$(checkin_data | grep -o 'ipv4=[^ ]*')" "ipv4=198.51.100.77"
+
+fresh; app_only; touch "$tmp/conf/no-router"; FAKE_IPV4=""; run
+check "new provider: IPv6 only, no public IPv4 address to see, is not an alarm" "$(checkin_url)" "https://hc.example/abc"
+
+fresh; echo "home.example.com" > "$tmp/conf/domain"; FAKE_IPV4=198.51.100.77; run
+check "new provider with a router that forwards: the old A record is an alarm that names the new address" \
+    "$(checkin_data | grep -c 'A record for home.example.com is 203.0.113.7 but the house is at 198.51.100.77: point it at 198.51.100.77')" "1"
 
 # ---- the public name's certificate ---------------------------------------------
 fresh; echo "home.example.com" > "$tmp/conf/domain"; run
