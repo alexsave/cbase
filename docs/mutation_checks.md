@@ -2898,3 +2898,41 @@ Then an app at its own name (mac_app.sh --host, mac_app_host.caddy; mac_app_test
 - mac_tunnel.sh: the ingress rules written for the first name alone -> `the config has a rule for each name, to the door`.
 - mac_tunnel.sh: the twice-given check made always true -> `a name given twice is refused`.
 - mac_tunnel.sh: the tunnel file without the names -> `tunnel mode lists the tunnel, then the names`.
+
+Then the review of 558f1816 (H1-H4, M1-M6, L1-L4) and the dispatcher's changes; each mutant made in the tree, the test run, the file restored from a copy and compared byte for byte:
+
+- mac_tunnel.sh: the readiness die made a no-op -> `not ready: DNS untouched`.
+- mac_tunnel.sh: the tunnel file written before the DNS loop -> `the tunnel file is written only after DNS`.
+- mac_tunnel.sh: ingress validate of the new config skipped -> `a config cloudflared refuses stops the install`.
+- mac_tunnel.sh: the job reloaded only when not loaded -> `a second install reloads the job, so it runs the config just written`.
+- mac_tunnel.sh: the installed names left out of the union -> `a new name is added to the installed ones`.
+- mac_tunnel.sh: --replace ignored -> `--replace drops the names not given`.
+- mac_tunnel.sh: the installed tunnel's name not enforced -> `a --name other than the installed tunnel's is refused`.
+- mac_tunnel.sh: the link test dropped from the staged credentials -> `credentials that are a link are refused, nothing copied`.
+- mac_tunnel.sh: config.yml written through instead of renamed -> `a link at config.yml is replaced, its target untouched`.
+- mac_tunnel.sh: the {remote_host} refusal made a no-op -> `a site that names the visitor by {remote_host} is refused`.
+- mac_tunnel.sh: the DNS state line dropped -> `it says which names moved, which failed and which were not tried`.
+- mac_tunnel.sh: the records before not kept -> `the records before are kept`.
+- mac_tunnel.sh: the copied credentials 0644 -> `the credentials are root's, the group may read`.
+- mac_tunnel.sh: the re-run's mode fix dropped -> `a re-run puts the installed credentials back to root's, the group's to read`.
+- mac_tunnel.sh: -f dropped from the page through Cloudflare -> `a Cloudflare error page fails Verify`.
+- mac_tunnel.sh: remove's DNS lines dropped -> `remove prints each name's DNS now and before`.
+- mac_tunnel.sh: the user's staged credentials left -> `the user's copy of the credentials is removed`.
+- mac_tunnel.sh: the public-name refusal made always false -> `the server's own public name is refused without --public-name`.
+- mac_tunnel.sh: the tunnel named for the first name instead of the server -> `it creates the tunnel, named for the server, ...`.
+- mac_tunnel.sh: same_page made always true -> `a page Cloudflare rewrote fails Verify`.
+- mac_tunnel.sh: the login's deletion made a no-op -> `once Verify passes the account login is deleted`.
+- mac_tunnel.sh: --keep-login ignored -> `--keep-login keeps the account login, and says to delete it`.
+- mac_tunnel.sh: a failed Verify going on to delete the login -> `a failed Verify keeps the login for the re-run`.
+- mac_app.sh: upgrade's prefix from the env file alone -> `upgrade asks the health under the installed site's prefix`.
+- mac_app.sh: install's site-prefix branch skipped -> `an install without --prefix after the issuer moved keeps the site's own prefix, not the default`.
+- mac_app.sh: the door's health label dropped -> `in tunnel mode the health line names the door`; the door's request made 443's -> `in tunnel mode the health is asked at the door with the public name`.
+- mac_app.sh: the reload made a no-op -> `an install that changes nothing still reloads Caddy`.
+- mac_app.sh: remove leaving the name in the tunnel file -> `remove takes its name out of the tunnel file, keeping the tunnel's name`.
+- mac_app.sh: the site-prefix refusal made a no-op -> `another app at the moved app's prefix is refused, by its site`.
+- mac_app.sh: both origins reduced to the public name's -> `a new env file allows both origins`; phase 1 never said -> `and says phase 1`; phase 1 always said -> `with phase 1 done, only phase 2 is said`; phase 2 never said -> `and phase 2, the issuer once the name answers from outside`.
+- mac_watchdog.sh: public_tunneled always 1 -> `app name only: the public name's A record is still asked`, `... router door ...`, `... a private Wi-Fi address still checks in to /fail`; the loop's != made = -> the first of those.
+- mac_watchdog.sh: the certificate's checkend "!" dropped -> `a certificate that runs out within 21 days checks in to /fail`; CERT_WARN_DAYS 0 -> the same; CERT_WARN_DAYS 60 -> `a certificate with 30 days left is not an alarm yet`; the cert_end guard dropped -> `no certificate to read is not an alarm here`; the public_tunneled guard dropped -> `the public name in the tunnel: its certificate is not asked`.
+- mac_watchdog.sh: a fallback to the public name for a file with no names put back -> `a tunnel file with no names left keeps the public name's router checks`.
+- mac_setup_lib.sh: the five mutations listed in test/mac_setup_lib_test.sh's header.
+- mac_app_host.caddy: {client_ip} put back to {remote_host} -> `the app gets the visitor's address with the upgrade`; `request_header -Upgrade` added -> `a WebSocket upgrade through the door comes back 101`.

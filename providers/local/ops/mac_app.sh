@@ -183,6 +183,10 @@ prefix_ok() {
 env_get() { sed -n "s/^$1=//p" "$2" | tail -1; }
 env_port() { env_get CBASE_LISTEN "$1" | sed -n 's/.*:\([0-9][0-9]*\)$/\1/p'; }
 env_prefix() { env_get CBASE_PUBLIC_URL "$1" | sed -n 's|^https://[^/]*||p'; }
+# The prefix an installed site serves (its "handle_path /<prefix>/* {" line): the one record of the prefix once the
+# app's issuer has moved to its own name, whose CBASE_PUBLIC_URL then holds none.
+site_prefix() { sed -n 's|^handle_path \(/[^ ]*\)/\* {$|\1|p' "$1" 2>/dev/null | head -1; }
+
 env_url_host() { env_get CBASE_PUBLIC_URL "$1" | sed -n 's|^https://\([^/]*\).*|\1|p'; }
 
 # The public name and Caddy's HOME, from the plist mac_setup.sh installed for Caddy.
@@ -200,9 +204,13 @@ settle_port_and_prefix() {
         p="$(env_port "$ROOT$ENVF")"
         [ -z "$PORT" ] || [ "$PORT" = "$p" ] || die "--port $PORT differs from $ENVF's CBASE_LISTEN port $p: edit the env file, or leave --port out"
         PORT=$p
-        # An env file whose public URL is the app's own name (--host) holds no prefix: the prefix under the public
-        # name is then the option's, or the default.
-        if [ "$(env_url_host "$ROOT$ENVF")" = "$HOST" ]; then
+        # The installed site holds the prefix; before one exists, an env file whose public URL is under the public
+        # name does. An env file at the app's own name (--host) holds none: the option's, or the default, then.
+        if [ -f "$ROOT$SNIP" ]; then
+            q="$(site_prefix "$ROOT$SNIP")"
+            [ -z "$PREFIX" ] || [ "$PREFIX" = "$q" ] || die "--prefix $PREFIX differs from the installed site's $q ($SNIP): remove the app first, or leave --prefix out"
+            PREFIX=$q
+        elif [ "$(env_url_host "$ROOT$ENVF")" = "$HOST" ]; then
             q="$(env_prefix "$ROOT$ENVF")"
             [ -z "$PREFIX" ] || [ "$PREFIX" = "$q" ] || die "--prefix $PREFIX differs from $ENVF's CBASE_PUBLIC_URL path $q: edit the env file, or leave --prefix out"
             PREFIX=$q
@@ -223,6 +231,8 @@ settle_port_and_prefix() {
         if [ "$(env_url_host "$f")" = "$HOST" ] && [ "$(env_prefix "$f")" = "$PREFIX" ]; then
             die "the prefix $PREFIX is taken: ${f#"$ROOT"} serves under it"
         fi
+        [ "$(site_prefix "$ROOT$CONF/sites/$(basename "$f" .env).caddy")" != "$PREFIX" ] \
+            || die "the prefix $PREFIX is taken: $CONF/sites/$(basename "$f" .env).caddy serves under it"
         [ -z "$APP_HOST" ] || [ ! -f "$ROOT$CONF/hosts/$(basename "$f" .env).caddy" ] \
             || ! grep -qF "http://$APP_HOST:" "$ROOT$CONF/hosts/$(basename "$f" .env).caddy" \
             || die "the name $APP_HOST is taken: ${f#"$ROOT"}'s app is served at it"
@@ -250,9 +260,16 @@ health() {
     # the app's own (cbase serve's "ok cbase ..." or the app's /health, openloops' "openloops ok"). Asked
     # once a second up to $1 times: the snippet's reload and the app's start take a moment.
     local url="https://$HOST$PREFIX/health" direct="http://127.0.0.1:$PORT/health" n=0 pc dc pb db
+    # In tunnel mode (mac_tunnel.sh) Caddy is asked through the tunnel's door: its 443 certificate may have run out,
+    # with nothing to renew it through the router, and the door serves the same site.
+    [ ! -s "$ROOT$CONF/tunnel" ] || url="http://$DOOR$PREFIX/health (the tunnel's door, Host $HOST)"
     while [ $n -lt "$1" ]; do
         dc="$(curl -sS -m 5 -o "$STAGE/direct" -w '%{http_code}' "$direct" 2>/dev/null)" || dc=000
-        pc="$(curl -sS -m 5 -o "$STAGE/public" -w '%{http_code}' --resolve "$HOST:443:127.0.0.1" "$url" 2>/dev/null)" || pc=000
+        if [ -s "$ROOT$CONF/tunnel" ]; then
+            pc="$(curl -sS -m 5 -o "$STAGE/public" -w '%{http_code}' -H "Host: $HOST" "http://$DOOR$PREFIX/health" 2>/dev/null)" || pc=000
+        else
+            pc="$(curl -sS -m 5 -o "$STAGE/public" -w '%{http_code}' --resolve "$HOST:443:127.0.0.1" "$url" 2>/dev/null)" || pc=000
+        fi
         db="$(head -c 200 "$STAGE/direct" 2>/dev/null)"
         pb="$(head -c 200 "$STAGE/public" 2>/dev/null)"
         if [ "$dc" = 200 ] && [ "$pc" = 200 ] && [ -n "$db" ] && [ "$db" = "$pb" ]; then
@@ -367,7 +384,7 @@ do_install() {
     if ! grep -qF "$SITES_IMPORT" "$ROOT$CADDYFILE" 2>/dev/null; then
         die "$CADDYFILE does not $SITES_IMPORT: re-run mac_setup.sh to install the current mac_Caddyfile"
     fi
-    local me="$APP_USER:$APP_GROUP" bin_changed plist_changed snip_changed host_changed=0
+    local me="$APP_USER:$APP_GROUP" bin_changed plist_changed
 
     step "$NAME: $BIN, its data in $DATA (user $APP_USER), port $PORT, https://$HOST$PREFIX${APP_HOST:+ and https://$APP_HOST}"
     ensure_dir 755 root:wheel /usr/local/cbase
@@ -431,12 +448,10 @@ do_install() {
         validate_sites "$STAGE/snippet"
     fi
     put_file "$STAGE/snippet" 644 root:wheel "$SNIP"
-    snip_changed=$CHANGED
     if [ -n "$APP_HOST" ]; then
         step "Caddy: $HSNIP (https://$APP_HOST through the tunnel's door)"
         ensure_dir 755 root:wheel "$CONF/hosts"
         put_file "$STAGE/host" 644 root:wheel "$HSNIP"
-        host_changed=$CHANGED
     fi
 
     step "Running it: system/$LABEL"
@@ -451,9 +466,9 @@ do_install() {
     else
         echo "loaded and unchanged: left running"
     fi
-    if [ "$snip_changed" = 1 ] || [ "$host_changed" = 1 ]; then
-        reload_caddy
-    fi
+    # Always: a run after a failed reload (or a failed bootstrap before it) finds the files already right, and must
+    # still put them into the running Caddy.
+    reload_caddy
 
     step "Health"
     health "$HEALTH_TRIES" || exit 1
@@ -467,7 +482,8 @@ do_upgrade() {
     if [ ! -f "$BINARY" ] || [ ! -x "$BINARY" ]; then
         die "$BINARY is not an executable file"
     fi
-    PREFIX="$(env_prefix "$ROOT$ENVF")"
+    PREFIX="$(site_prefix "$ROOT$SNIP")"
+    PREFIX=${PREFIX:-$(env_prefix "$ROOT$ENVF")}
     PORT="$(env_port "$ROOT$ENVF")"
 
     step "$NAME: the binary $BIN"
@@ -486,6 +502,8 @@ do_upgrade() {
 
 do_remove() {
     step "$NAME: out of Caddy"
+    local appname=""
+    [ ! -f "$ROOT$HSNIP" ] || appname="$(sed -n 's|^http://\([^:]*\):8780 {$|\1|p' "$ROOT$HSNIP" | head -1)"
     if [ -f "$ROOT$SNIP" ] || [ -f "$ROOT$HSNIP" ]; then
         read_caddy_plist
         rm -f "$ROOT$SNIP" "$ROOT$HSNIP"
@@ -503,6 +521,15 @@ do_remove() {
         grep -vxF "$LOG" "$ROOT$CAPPED" > "$STAGE/capped"
         put_file "$STAGE/capped" 644 root:wheel "$CAPPED"
     fi
+    # Its own name leaves the watchdog's list of tunnel names (the tunnel file); the tunnel's rule and the DNS record
+    # are mac_tunnel.sh's and Cloudflare's, so what is left there is said.
+    if [ -n "$appname" ] && [ -s "$ROOT$CONF/tunnel" ] && tail -n +2 "$ROOT$CONF/tunnel" | grep -qxF "$appname"; then
+        awk -v n="$appname" 'NR == 1 || $0 != n' "$ROOT$CONF/tunnel" > "$STAGE/tunnel"
+        put_file "$STAGE/tunnel" 644 root:wheel "$CONF/tunnel"
+        echo "$appname left the watchdog's tunnel names ($CONF/tunnel). The tunnel still routes it to Caddy's door, which"
+        echo "now answers 404 there: sudo providers/local/ops/mac_tunnel.sh install <the names left> --replace, and delete"
+        echo "the DNS record of $appname at Cloudflare."
+    fi
     echo "Kept: the data in $DATA, the env file $ENVF and the log $LOG."
     echo "Delete them by hand once they are not wanted: rm -r $DATA $ENVF $LOG"
 }
@@ -510,7 +537,8 @@ do_remove() {
 do_status() {
     read_caddy_plist
     [ -f "$ROOT$PLIST" ] || die "$NAME is not installed ($PLIST is missing)"
-    PREFIX="$(env_prefix "$ROOT$ENVF")"
+    PREFIX="$(site_prefix "$ROOT$SNIP")"
+    PREFIX=${PREFIX:-$(env_prefix "$ROOT$ENVF")}
     PORT="$(env_port "$ROOT$ENVF")"
     step "system/$LABEL"
     launchctl print "system/$LABEL" 2>/dev/null | grep -E '^[[:space:]]*(state|pid|last exit code|runs) = ' \

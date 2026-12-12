@@ -215,9 +215,8 @@ domain=""
 [ -s "$DOMAIN_FILE" ] && domain=$(head -1 "$DOMAIN_FILE")
 if [ -s "$TUNNEL_FILE" ]; then
     tunnel_name=$(head -1 "$TUNNEL_FILE")
-    # The names the tunnel serves (a file from before the names were listed: the public name).
+    # The names the tunnel serves, as mac_tunnel.sh wrote them (none left after mac_app.sh removed the last app's).
     tunnel_names=$(tail -n +2 "$TUNNEL_FILE")
-    [ -n "$tunnel_names" ] || tunnel_names=$domain
 fi
 # The public name goes through the router (its A record, the forwards, the Wi-Fi address they follow, Caddy's own
 # certificate) unless the tunnel serves it too: an app's own name in the tunnel leaves the public name as it was.

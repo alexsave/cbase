@@ -1,0 +1,68 @@
+#!/bin/bash
+# mac_setup_lib_test.sh - mac_setup_lib.sh, the parts of mac_setup.sh that decide what goes into a file: the list of
+# capped logs, and the Caddyfile installed only once caddy validates it, the old one kept and restorable. A stub caddy
+# answers validate as told; with Caddy installed, the real one also checks a broken and a good file, in a scratch
+# directory. No root, nothing live.
+#
+# Covered: capped_logs keeps the server's own three logs, the apps' logs and the tunnel's log, drops anything else, and
+# lists each once; install_caddyfile leaves the installed file alone (and no .prev) when validate refuses, and
+# otherwise installs the new one (mode 0644) with the old kept as .prev; restore_caddyfile puts it back, and fails
+# with nothing kept.
+#
+# Mutation checks (each made in turn, the test red on the assertion named, then restored): the tunnel log's pattern
+# dropped from capped_logs -> "the tunnel's log is kept"; awk's dedupe dropped -> "each log is listed once"; the
+# validate's "!" dropped -> "a file validate refuses is not installed"; the cp to .prev dropped -> "the old file is
+# kept as .prev"; restore_caddyfile's mv made a no-op -> "restore puts the old file back".
+# shellcheck disable=SC2016
+set -u
+here="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=providers/local/ops/mac_setup_lib.sh
+. "$here/mac_setup_lib.sh"
+fails=0
+check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2] want [$3]"; fails=$((fails + 1)); fi; }
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+# ---- capped_logs ---------------------------------------------------------------------------
+printf '%s\n' /Users/v/Library/Logs/cbase-mac-claude.log /var/log/cbase-mac/openloops.log /Users/v/Library/Logs/cbase-mac-tunnel.log \
+    /var/log/cbase-mac/openloops.log /tmp/stray.log > "$tmp/capped"
+out="$(capped_logs /Users/v "$tmp/capped")"
+check "the server's own logs come first" "$(printf '%s\n' "$out" | head -3 | tr '\n' ' ')" \
+    "/Users/v/Library/Logs/cbase-mac-claude.log /Users/v/Library/Logs/cbase-mac-caddy.log /var/log/cbase-mac-ssh.log "
+check "an app's log is kept" "$(printf '%s\n' "$out" | grep -cx /var/log/cbase-mac/openloops.log)" "1"
+check "the tunnel's log is kept" "$(printf '%s\n' "$out" | grep -cx /Users/v/Library/Logs/cbase-mac-tunnel.log)" "1"
+check "anything else is dropped" "$(printf '%s\n' "$out" | grep -c stray)" "0"
+check "each log is listed once" "$(printf '%s\n' "$out" | sort | uniq -d | wc -l | tr -d ' ')" "0"
+check "no file gives the server's own logs alone" "$(capped_logs /Users/v "$tmp/none" | wc -l | tr -d ' ')" "3"
+
+# ---- install_caddyfile and restore_caddyfile ---------------------------------------------------
+printf '#!/bin/bash\n[ "$1" = validate ] && exit "${FAKE_VALIDATE_RC:-0}"\nexit 1\n' > "$tmp/caddy"
+chmod +x "$tmp/caddy"
+echo old > "$tmp/Caddyfile"; echo new > "$tmp/new"
+FAKE_VALIDATE_RC=1 install_caddyfile "$tmp/new" "$tmp/Caddyfile" "$tmp/caddy" us-east-3.example.com "$tmp/stage" 2>/dev/null; rc=$?
+check "a file validate refuses is not installed" "$rc $(cat "$tmp/Caddyfile") $([ -e "$tmp/Caddyfile.prev" ] && echo prev)" "1 old "
+FAKE_VALIDATE_RC=0 install_caddyfile "$tmp/new" "$tmp/Caddyfile" "$tmp/caddy" us-east-3.example.com "$tmp/stage"; rc=$?
+check "a file validate accepts is installed" "$rc $(cat "$tmp/Caddyfile") $(stat -f %Lp "$tmp/Caddyfile")" "0 new 644"
+check "the old file is kept as .prev" "$(cat "$tmp/Caddyfile.prev" 2>/dev/null)" "old"
+restore_caddyfile "$tmp/Caddyfile"; rc=$?
+check "restore puts the old file back" "$rc $(cat "$tmp/Caddyfile")" "0 old"
+restore_caddyfile "$tmp/Caddyfile"; rc=$?
+check "restore with nothing kept fails" "$rc" "1"
+
+real=$(command -v caddy || echo /opt/homebrew/bin/caddy)
+if [ -x "$real" ]; then
+    mkdir -p "$tmp/sites" "$tmp/hosts"
+    sed -e "s|import /etc/cbase-mac/sites/\*\.caddy|import $tmp/sites/*.caddy|" -e "s|import /etc/cbase-mac/hosts/\*\.caddy|import $tmp/hosts/*.caddy|" \
+        "$here/mac_Caddyfile" > "$tmp/good"
+    echo old > "$tmp/Caddyfile"
+    install_caddyfile "$tmp/good" "$tmp/Caddyfile" "$real" us-east-3.example.com "$tmp/stage2"; rc=$?
+    check "the real caddy accepts mac_Caddyfile" "$rc $(cmp -s "$tmp/good" "$tmp/Caddyfile" && echo installed)" "0 installed"
+    echo "this is { not a site" > "$tmp/sites/broken.caddy"
+    install_caddyfile "$tmp/good" "$tmp/Caddyfile.b" "$real" us-east-3.example.com "$tmp/stage3" 2>/dev/null; rc=$?
+    check "the real caddy refuses it with a broken site file, and it is not installed" "$rc $([ -e "$tmp/Caddyfile.b" ] && echo installed)" "1 "
+else
+    echo "skip: caddy is not installed, so the real validate checks did not run"
+fi
+
+[ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
+echo "all passed"
