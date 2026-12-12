@@ -33,3 +33,16 @@ restore_caddyfile() {
     [ -f "$1.prev" ] || return 1
     mv -f "$1.prev" "$1"
 }
+
+# public_route <public name> <conf dir>: how visitors reach the public name, which mac_setup.sh's Verify then checks:
+# "tunnel" when the tunnel serves it (a name line of the tunnel file, after the tunnel's own name), "none" when the
+# router cannot forward (no-router: Tailscale alone reaches it), else "router".
+public_route() {
+    if [ -s "$2/tunnel" ] && tail -n +2 "$2/tunnel" | grep -qxF "$1"; then
+        echo tunnel
+    elif [ -e "$2/no-router" ]; then
+        echo none
+    else
+        echo router
+    fi
+}
