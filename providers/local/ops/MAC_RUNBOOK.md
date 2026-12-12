@@ -282,7 +282,7 @@ Checks from outside (a phone on cellular, Tailscale off; or cbase-vm through SSM
 | `curl -s https://openloops.alexsave.com/.well-known/oauth-protected-resource/mcp` | its `resource` is the old one | `"resource":"https://openloops.alexsave.com/mcp"` |
 | `curl -si -X POST https://openloops.alexsave.com/mcp` | 401 | 401, `resource_metadata="https://openloops.alexsave.com/.well-known/oauth-protected-resource/mcp"` |
 | the connector at the new name: signs in, lists the tools | not yet | works |
-| `curl -si -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H 'Origin: https://openloops.alexsave.com' https://openloops.alexsave.com/ws/public` | 101 | 101; with `Origin: https://evil.example`, refused |
+| `curl -si -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H 'Origin: https://openloops.alexsave.com' https://openloops.alexsave.com/ws` | 101 | 101; with `Origin: https://evil.example`, refused |
 | the visitor's address reaches serve: `~/Library/Logs/cbase-mac-caddy-access.log` shows the phone's address as `client_ip`; repeated bad sign-ins from it are limited while another address is not | yes | yes |
 | `https://openloops.alexsave.com/nothing`: the app's 404; a name the tunnel does not route: Cloudflare's 404 | yes | yes |
 | over Tailscale (the hosts line), `https://us-east-3.alexsave.com/openloops/`: loads, signs in, opens its socket | yes | yes |
