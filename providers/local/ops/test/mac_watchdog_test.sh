@@ -39,7 +39,10 @@
 # disconnected checks in to /fail"; the front door's "!" dropped -> "tunnel mode: a name that does not answer
 # through Cloudflare checks in to /fail"; the tunnel guard dropped from the Wi-Fi check -> "tunnel mode: healthy
 # checks in to the plain URL"; the "[ -n "$tunnel_name" ]" around cloudflared made always true -> "router mode:
-# cloudflared is not asked"; the tunnel= line deleted -> "tunnel mode: the status line names the tunnel".
+# cloudflared is not asked"; the tunnel= line deleted -> "tunnel mode: the status line names the tunnel"; the names
+# read from the file's first line instead of the rest -> "tunnel mode: each listed name is asked"; the fallback to
+# the public name dropped -> "tunnel mode: the front door is asked by the name alone"; the per-name issue's "!"
+# dropped -> "tunnel mode: the /fail line names the app's name".
 # The stub bodies are written to files and expand when the stub runs, so they are single-quoted.
 # shellcheck disable=SC2016
 set -u
@@ -68,6 +71,7 @@ case "$*" in
     *--resolve*) [ "$FAKE_FRONT" = 1 ]; exit $? ;;
     *127.0.0.1:20241/ready*) [ "$FAKE_TUNNEL" = 1 ] || { [ -f "$FAKE_DIR/tunnel_kicked" ] && [ "$FAKE_TUNNEL_RECOVERS" = 1 ]; }; exit $? ;;
     *"-o /dev/null https://home.example.com/"*) [ "$FAKE_CF_FRONT" = 1 ]; exit $? ;;
+    *"-o /dev/null https://app.example.com/"*) [ "${FAKE_CF_APP:-1}" = 1 ]; exit $? ;;
 esac
 url=""; data=""; prev=""
 for a in "$@"; do
@@ -216,6 +220,15 @@ check "tunnel mode: cloudflared that reconnects checks in to the plain URL" "$(c
 fresh; tunnel_mode; FAKE_CF_FRONT=0; run
 check "tunnel mode: a name that does not answer through Cloudflare checks in to /fail" "$(checkin_url)" "https://hc.example/abc/fail"
 check "tunnel mode: the /fail line names the name and the tunnel" "$(checkin_data | grep -c 'https://home.example.com does not answer through Cloudflare (tunnel us-east-3)')" "1"
+
+fresh; tunnel_mode; printf 'us-east-3\nhome.example.com\napp.example.com\n' > "$tmp/conf/tunnel"; run
+check "tunnel mode: each listed name is asked" "$(calls 'https://home.example.com/') $(calls 'https://app.example.com/')" "1 1"
+check "tunnel mode: every name answering checks in to the plain URL" "$(checkin_url)" "https://hc.example/abc"
+
+fresh; tunnel_mode; printf 'us-east-3\nhome.example.com\napp.example.com\n' > "$tmp/conf/tunnel"; export FAKE_CF_APP=0; run
+check "tunnel mode: an app's name that does not answer checks in to /fail" "$(checkin_url)" "https://hc.example/abc/fail"
+check "tunnel mode: the /fail line names the app's name" "$(checkin_data | grep -c 'https://app.example.com does not answer through Cloudflare')" "1"
+unset FAKE_CF_APP
 
 fresh; echo "home.example.com" > "$tmp/conf/domain"; FAKE_TUNNEL=0; run
 check "router mode: cloudflared is not asked" "$(calls '20241')" "0"

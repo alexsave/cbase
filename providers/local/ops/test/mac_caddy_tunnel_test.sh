@@ -7,13 +7,18 @@
 # Covered: on the tunnel's door the app is told the visitor's address that Cloudflare names in Cf-Connecting-IP,
 # and a client's own X-Forwarded-For and Forwarded are dropped; without that header the door names its peer; on the
 # HTTPS listener Cf-Connecting-IP is not believed; the OAuth well-known paths reach the app through the door; the
-# door answers / for the public name and 404 for other paths and for any other name.
+# door answers / for the public name and 404 for other paths and for any other name; an app at the root of its own
+# name (mac_app_host.caddy) gets every path as it came, the OAuth metadata at the root included, with the visitor's
+# address, and only on the door: HTTPS has no site, so no certificate is ever asked for that name.
 #
 # Mutation checks (each made in turn, the test red on the assertion named, then restored): client_ip_headers
 # deleted from mac_Caddyfile -> "the door names the visitor Cloudflare names"; mac_app.caddy's {client_ip} put back
 # to {remote_host} -> the same; the servers block's listener address dropped (trust on every listener) ->
 # "HTTPS does not believe Cf-Connecting-IP"; the door's catch-all for other names deleted -> "the door turns other
-# names away"; the door's site block deleted -> "the scratch Caddyfile has no door" (its precheck).
+# names away"; the door's site block deleted -> "the scratch Caddyfile has no door" (its precheck); mac_app_host.caddy's
+# {client_ip} put back to {remote_host} -> "an app's own name gets the whole path, the visitor's address, ..."; the
+# Caddyfile's hosts import deleted -> the same; mac_app_host.caddy's site address made https://__APP_HOST__ (a 443
+# site) -> "an app's own name is not served on HTTPS".
 # shellcheck disable=SC2016
 set -u
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -34,14 +39,17 @@ base=$((20000 + ($$ % 4000) * 4))
 DOOR=$base P80=$((base + 1)) P443=$((base + 2)) APP=$((base + 3))
 NAME=tunnel.test
 
-mkdir -p "$tmp/sites" "$tmp/home"
+APPNAME=app.test
+mkdir -p "$tmp/sites" "$tmp/hosts" "$tmp/home"
 sed -e 's|__NAME__|t|g' -e 's|__PREFIX__|/t|g' -e "s|__PORT__|$APP|g" "$here/mac_app.caddy" > "$tmp/sites/t.caddy"
+sed -e "s|__APP_HOST__|$APPNAME|g" -e "s|__PORT__|$APP|g" -e "s|8780|$DOOR|g" "$here/mac_app_host.caddy" > "$tmp/hosts/t.caddy"
 # The global block's first line is "{" alone: the scratch options go right after it.
 awk -v d="$tmp" -v h="$P80" -v s="$P443" '
     !done && $0 == "{" { print; print "    admin off"; print "    http_port " h; print "    https_port " s;
         print "    local_certs"; print "    skip_install_trust"; print "    storage file_system " d "/storage"; done = 1; next }
     { print }' "$here/mac_Caddyfile" \
-    | sed -e "s|import /etc/cbase-mac/sites/\*\.caddy|import $tmp/sites/*.caddy|" -e "s|8780|$DOOR|g" > "$tmp/Caddyfile"
+    | sed -e "s|import /etc/cbase-mac/sites/\*\.caddy|import $tmp/sites/*.caddy|" \
+        -e "s|import /etc/cbase-mac/hosts/\*\.caddy|import $tmp/hosts/*.caddy|" -e "s|8780|$DOOR|g" > "$tmp/Caddyfile"
 cat >> "$tmp/Caddyfile" <<EOF
 
 http://:$APP {
@@ -82,6 +90,18 @@ check "the door answers / for the public name" "$(door /)" "$NAME is up"
 check "the door answers 404 for a path no app serves" "$(door /nothing -o /dev/null -w '%{http_code}')" "404"
 check "the door turns other names away" \
     "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DOOR/" -H 'Host: other.example')" "404"
+
+# An app at the root of its own name (mac_app_host.caddy), on the door alone.
+app() { curl -s -m 5 "http://127.0.0.1:$DOOR$1" -H "Host: $APPNAME" "${@:2}"; }
+check "an app's own name gets the whole path, the visitor's address, and none of the client's forwarding headers" \
+    "$(app /v1/x -H 'Cf-Connecting-IP: 203.0.113.9' -H 'X-Forwarded-For: 6.6.6.6' -H 'Forwarded: for=6.6.6.6')" \
+    "xff=203.0.113.9 fwd= path=/v1/x"
+check "an app's own name gets the OAuth metadata at the root (an issuer with no path)" \
+    "$(app /.well-known/oauth-protected-resource/mcp -H 'Cf-Connecting-IP: 203.0.113.9')" \
+    "xff=203.0.113.9 fwd= path=/.well-known/oauth-protected-resource/mcp"
+check "an app's own name gets / as the app's" "$(app / -H 'Cf-Connecting-IP: 203.0.113.9')" "xff=203.0.113.9 fwd= path=/"
+check "an app's own name is not served on HTTPS (no certificate asked for it)" \
+    "$(curl -sk -m 5 -o /dev/null -w '%{http_code}' --resolve "$APPNAME:$P443:127.0.0.1" "https://$APPNAME:$P443/")" "000"
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"

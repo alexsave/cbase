@@ -1,0 +1,17 @@
+# A cbase app at the root of its own name, on the tunnel's door (mac_app.sh install --host, MAC_RUNBOOK.md "An app at
+# its own name"). mac_app.sh fills in __APP_HOST__ and __PORT__ and installs it as /etc/cbase-mac/hosts/__NAME__.caddy,
+# which /etc/cbase-mac/Caddyfile imports at its top level.
+#
+# The whole name is the app's: no prefix to strip, and the two OAuth metadata documents sit at the root where RFC 9728
+# and RFC 8414 put them for an issuer with no path (/.well-known/oauth-authorization-server and
+# /.well-known/oauth-protected-resource/mcp), so everything goes to the app as it came. Only the tunnel's door serves
+# it (127.0.0.1:8780, where Cloudflare's Cf-Connecting-IP is believed), so {client_ip} is the visitor; any forwarding
+# header the client sent is replaced.
+http://__APP_HOST__:8780 {
+    bind 127.0.0.1
+    import access_log
+    reverse_proxy 127.0.0.1:__PORT__ {
+        header_up -Forwarded
+        header_up X-Forwarded-For {client_ip}
+    }
+}

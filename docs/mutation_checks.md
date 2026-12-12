@@ -2851,7 +2851,7 @@ Each mutant was built, `build/test/smoke_offsite_s3 build/test/fake_aws build/cb
 
 ## The Mac tunnel
 
-All in providers/local/ops: mac_tunnel.sh with its tests test/mac_tunnel_test.sh (37 assertions), mac_watchdog.sh's tunnel mode with test/mac_watchdog_test.sh, and mac_Caddyfile's tunnel door with mac_app.caddy and test/mac_caddy_tunnel_test.sh (the real caddy in a scratch directory).
+All in providers/local/ops: mac_tunnel.sh with its tests test/mac_tunnel_test.sh, mac_watchdog.sh's tunnel mode with test/mac_watchdog_test.sh, and mac_Caddyfile's tunnel door with mac_app.caddy and test/mac_caddy_tunnel_test.sh (the real caddy in a scratch directory).
 Each mutant was made in the tree, the test run, and the file restored from a copy and compared byte for byte.
 
 - mac_tunnel.sh: the door grep's `|| die` made a no-op -> `a Caddyfile without the tunnel's door is refused`.
@@ -2876,3 +2876,25 @@ Each mutant was made in the tree, the test run, and the file restored from a cop
 - mac_Caddyfile: the servers block's listener address dropped (trust on every listener) -> `HTTPS does not believe Cf-Connecting-IP`.
 - mac_Caddyfile: the door's catch-all for other names deleted -> `the door turns other names away`.
 - mac_Caddyfile: the door's site block deleted -> the test's precheck, `the scratch Caddyfile has no door`.
+
+Then an app at its own name (mac_app.sh --host, mac_app_host.caddy; mac_app_test.sh, now 122 assertions) and a tunnel serving several names:
+
+- mac_app.sh: the CBASE_ALLOWED_ORIGINS line not appended -> `a new env file allows the public name's origin`.
+- mac_app.sh: --host's public URL made the public name's prefix -> `a new env file's issuer is the app's name`.
+- mac_app.sh: install's door_health dropped -> `a door that does not answer with the app fails install`.
+- mac_app.sh: door_health returning at once -> the same.
+- mac_app.sh: the hosts import check made always false -> `a Caddyfile that does not import the hosts refuses --host`.
+- mac_app.sh: the name-taken die made a no-op -> `another app at the same name is refused`.
+- mac_app.sh: remove leaving the host site -> `remove deletes the host site`.
+- mac_app.sh: the env lines to set not printed -> `and says which lines to change`.
+- mac_app.sh: --host equal to the public name allowed -> `a --host that is the public name is refused`.
+- mac_app.sh: an env file at the app's name read as holding the prefix -> `an install without --host keeps the host site`.
+- mac_app_host.caddy: `{client_ip}` put back to `{remote_host}` -> `an app's own name gets the whole path, the visitor's address, ...`.
+- mac_Caddyfile: the hosts import deleted -> the same.
+- mac_app_host.caddy: the site made `https://__APP_HOST__` -> `an app's own name is not served on HTTPS`.
+- mac_watchdog.sh: the names read from the tunnel file's first line -> `tunnel mode: each listed name is asked`.
+- mac_watchdog.sh: the fallback to the public name dropped -> `tunnel mode: the front door is asked by the name alone`.
+- mac_watchdog.sh: the per-name check's `!` dropped -> `tunnel mode: the /fail line names the app's name`.
+- mac_tunnel.sh: the ingress rules written for the first name alone -> `the config has a rule for each name, to the door`.
+- mac_tunnel.sh: the twice-given check made always true -> `a name given twice is refused`.
+- mac_tunnel.sh: the tunnel file without the names -> `tunnel mode lists the tunnel, then the names`.

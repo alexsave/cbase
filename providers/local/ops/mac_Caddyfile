@@ -66,7 +66,12 @@ http://{$CBASE_MAC_DOMAIN}:8780 {
     import public_site
 }
 
-# Any other name at the tunnel's door (cloudflared routes only the public name here): turned away.
+# An app at the root of its own name (openloops.alexsave.com): one file in /etc/cbase-mac/hosts, made from
+# mac_app_host.caddy by mac_app.sh --host, each a site on the tunnel's door alone. Such a name has no block on 443, so
+# Caddy never asks Let's Encrypt for it: Cloudflare holds its HTTPS. A glob that matches no file imports nothing.
+import /etc/cbase-mac/hosts/*.caddy
+
+# Any other name at the tunnel's door (cloudflared routes only the names it serves here): turned away.
 http://:8780 {
     bind 127.0.0.1
     respond 404

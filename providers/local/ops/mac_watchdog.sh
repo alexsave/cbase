@@ -36,7 +36,8 @@ DOMAIN_FILE="$CONF_DIR/domain"
 # The Wi-Fi address the router knows, when it is not the hardware one (see "the Wi-Fi address" below).
 WIFI_MAC_FILE="$CONF_DIR/wifi-mac"
 # Tunnel mode (mac_tunnel.sh): the public name reaches the Mac through a Cloudflare Tunnel, not the router. The
-# file holds the tunnel's name; while it is there, the router's checks (the A record, the front door through the
+# file holds the tunnel's name, then one name it serves per line (the public name, and any app's own); while it is
+# there, the router's checks (the A record, the front door through the
 # house's address, the Wi-Fi address its port forwards follow) give way to the tunnel's.
 TUNNEL_FILE="$CONF_DIR/tunnel"
 TUNNEL_JOB=system/com.cbase.mac-tunnel
@@ -237,12 +238,16 @@ fi
 # ---- the front door, through the router -----------------------------------------
 # The whole path a visitor takes: the house's address, the router's port forward, the Mac's firewall, Caddy.
 
-if [ -n "$tunnel_name" ] && [ -s "$DOMAIN_FILE" ]; then
-    # In tunnel mode the visitor's path is Cloudflare, the tunnel, Caddy's door on loopback: asked by the name alone.
-    domain=$(cat "$DOMAIN_FILE")
-    if ! curl -fsS -m 10 -o /dev/null "https://$domain/" 2>/dev/null; then
-        add_issue "https://$domain does not answer through Cloudflare (tunnel $tunnel_name)"
-    fi
+if [ -n "$tunnel_name" ]; then
+    # In tunnel mode the visitor's path is Cloudflare, the tunnel, Caddy's door on loopback: each name the tunnel
+    # serves is asked by the name alone (a file from before the names were listed: the public name).
+    tunnel_names=$(tail -n +2 "$TUNNEL_FILE")
+    [ -n "$tunnel_names" ] || tunnel_names=$(cat "$DOMAIN_FILE" 2>/dev/null)
+    for name in $tunnel_names; do
+        if ! curl -fsS -m 10 -o /dev/null "https://$name/" 2>/dev/null; then
+            add_issue "https://$name does not answer through Cloudflare (tunnel $tunnel_name)"
+        fi
+    done
 elif [ -s "$DOMAIN_FILE" ] && [ -n "$ipv4" ]; then
     domain=$(cat "$DOMAIN_FILE")
     if ! curl -fsS -m 10 -o /dev/null --resolve "$domain:443:$ipv4" "https://$domain/" 2>/dev/null; then

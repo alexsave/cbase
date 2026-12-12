@@ -1,9 +1,10 @@
 # cloudflared's configuration on the Mac server (mac_tunnel.sh, MAC_RUNBOOK.md "The Cloudflare Tunnel"), installed as
-# /etc/cbase-mac/cloudflared/config.yml. mac_tunnel.sh fills in __TUNNEL_ID__ and __DOMAIN__.
+# /etc/cbase-mac/cloudflared/config.yml. mac_tunnel.sh fills in the tunnel's id and one ingress rule per name.
 #
 # cloudflared keeps outbound connections open to Cloudflare's nearest data centers; a visitor's request to
-# https://__DOMAIN__ reaches Cloudflare, comes down one of them, and goes to Caddy's tunnel door on loopback
-# (mac_Caddyfile, 127.0.0.1:8780), which serves the same site as 443. Nothing connects in to the house.
+# one of its names reaches Cloudflare, comes down one of them, and goes to Caddy's tunnel door on loopback
+# (mac_Caddyfile, 127.0.0.1:8780): the public name's site, the same as on 443, and each app's own name (mac_app.sh
+# --host). Nothing connects in to the house.
 # The credentials file is the tunnel's secret: the serving user's, mode 0600, in a 0700 directory.
 tunnel: __TUNNEL_ID__
 credentials-file: /etc/cbase-mac/cloudflared/__TUNNEL_ID__.json
@@ -11,9 +12,8 @@ credentials-file: /etc/cbase-mac/cloudflared/__TUNNEL_ID__.json
 no-autoupdate: true
 # /ready on this address answers 200 while at least one connection to Cloudflare is up: the watchdog asks it.
 metrics: 127.0.0.1:20241
+# One rule per name the tunnel serves (mac_tunnel.sh writes them in place of the line below), all to the same door:
+# Caddy tells the names apart by Host, which cloudflared passes on unchanged.
 ingress:
-    - hostname: __DOMAIN__
-      service: http://127.0.0.1:8780
-      originRequest:
-          connectTimeout: 10s
+__INGRESS__
     - service: http_status:404
