@@ -2916,7 +2916,7 @@ Then the review of 558f1816 (H1-H4, M1-M6, L1-L4) and the dispatcher's changes; 
 - mac_tunnel.sh: the copied credentials 0440 -> `the credentials are the serving user's alone to read`; owned by root:group -> the same.
 - mac_tunnel.sh: the re-run's mode fix 0440 -> `a re-run puts the installed credentials back to the user's alone`.
 - mac_tunnel.sh: the directory owned by the user -> `the directory is root's, so the user cannot replace the credentials or link in their place`.
-- mac_tunnel.sh: dns-before 0600 -> `the config and the records before hold no secret: root's, readable`.
+- mac_tunnel.sh: dns-before 0600 -> `the config and the records before are root's, the group may read`.
 - mac_tunnel.sh: -f dropped from the page through Cloudflare -> `a Cloudflare error page fails Verify`.
 - mac_tunnel.sh: remove's DNS lines dropped -> `remove prints each name's DNS now and before`.
 - mac_tunnel.sh: the user's staged credentials left -> `the user's copy of the credentials is removed`.
@@ -2938,3 +2938,33 @@ Then the review of 558f1816 (H1-H4, M1-M6, L1-L4) and the dispatcher's changes; 
 - mac_watchdog.sh: a fallback to the public name for a file with no names put back -> `a tunnel file with no names left keeps the public name's router checks`.
 - mac_setup_lib.sh: the five mutations listed in test/mac_setup_lib_test.sh's header.
 - mac_app_host.caddy: {client_ip} put back to {remote_host} -> `the app gets the visitor's address with the upgrade`; `request_header -Upgrade` added -> `a WebSocket upgrade through the door comes back 101`.
+
+Then the second review of 67457b9b (N1-N10) and the credential layout it settled (the directory root:<group> 0750, only <id>.json the user's 0400):
+
+- mac_tunnel.sh: STOP_WAIT_S 30 -> `the reload waits for an old job that drains for 45 s (ExitTimeOut 40)`.
+- mac_tunnel.sh: BOOTSTRAP_TRIES 1 -> `a bootstrap that fails twice is tried again`.
+- mac_tunnel.sh: the DOWN line made a no-op -> `a bootstrap that keeps failing says the tunnel is DOWN and how to start it`.
+- mac_tunnel.sh: same_page without the two 200 checks -> `two error pages that match do not pass Verify`.
+- mac_tunnel.sh: same_page without the non-empty checks -> `two empty pages do not pass Verify`.
+- mac_tunnel.sh: the staged credentials' id check dropped -> `staged credentials that are not this tunnel's (a link elsewhere) are refused, nothing copied`.
+- mac_tunnel.sh: dns_now asking 1.1.1.1 -> `the records before and Verify ask the zone's own name server`.
+- mac_tunnel.sh: VERIFY_TRIES 1 -> `Verify waits for a slow zone instead of failing`.
+- mac_tunnel.sh: config.yml's names not read -> `a re-run with one name keeps the other one of the stopped install`.
+- mac_tunnel.sh: a login that existed before deleted too -> `a login that existed before the run is kept, with the step to delete it`.
+- mac_tunnel.sh: the directory made the user's -> `the directory is root's, so the user cannot replace the credentials or link in their place`.
+- mac_watchdog.sh: no-router left out of router_checks -> `no-router: the public name's A record is not asked`, `no-router: a router door that cannot answer and a private Wi-Fi address are not alarms`.
+- mac_watchdog.sh: the certificate check under router_checks -> `no-router: the certificate is still asked`.
+- mac_app.sh: the last name's message always the install -> `remove of the tunnel's last name says to remove the tunnel, not an install with no names`.
+- mac_tunnel.sh: the staged credentials read as root -> `a hard link to a file the user cannot read gets nothing, even one naming the tunnel`; the deletes made as root -> `the staged credentials are read, and they and the login deleted, with the user's rights`; cloudflared run as root -> `every cloudflared the script runs, it runs as the user`.
+- mac_tunnel.sh: same_page without the cf-ray header -> `a page that did not come through Cloudflare (no cf-ray) does not pass Verify`.
+- mac_tunnel.sh: remove leaving config.yml -> `an install after a remove does not bring the removed names back`.
+- mac_setup_lib.sh: public_route reading the tunnel file's first line too -> `the tunnel's own name line is not a name it serves`; its grep without -x -> `a name that only contains the public name is not it`; no no-router branch -> `no-router: neither the router nor Cloudflare is expected`.
+
+Then a change of internet provider. These were made on scratch copies of providers/local/ops, never in the tree:
+
+- mac_tunnel.yml: edge-ip-version left out -> `the config takes IPv4 or IPv6 as the network offers them, and names no address but loopback`.
+- mac_tunnel.plist: KeepAlive false -> `launchd keeps cloudflared running: at boot, and again whenever it exits (no network at its start)`.
+- mac_tunnel.sh: remove without the house's address now -> `remove says the house's address now, beside the record from before`.
+- mac_watchdog.sh: cloudflared not restarted -> `new provider: a tunnel still down after the gap is restarted, and the check-in is healthy`.
+- mac_watchdog.sh: the house's address written in -> `new provider: the status line carries the new address`, `new provider with a router that forwards: the old A record is an alarm that names the new address`.
+- A LAN address in mac_tunnel.yml, a public one in MAC_RUNBOOK.md, the Tailscale one in mac_watchdog.sh -> `no file holds a house's address`; a 2601: address in mac_pf.conf -> `no file holds a global IPv6 address` (mac_network_test.sh).
