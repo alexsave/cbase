@@ -18,7 +18,7 @@
 # Cloudflare error page and on a rewritten page, the login kept for the re-run; --keep-login; remove (the job, the
 # plist and the tunnel file gone, the credentials kept, each name's DNS now and before printed).
 #
-# Mutation checks: docs/mutation_checks.md, "The Mac tunnel".
+# Mutation checks: docs/mutation_checks/2026-12-12-mac-tunnel.md.
 # The stub bodies are written to files and expand when the stub runs, so they are single-quoted.
 # shellcheck disable=SC2016
 set -u
