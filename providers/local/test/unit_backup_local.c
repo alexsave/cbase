@@ -1050,6 +1050,34 @@ static void a_restart_tells_the_last_daily_and_the_off_site_step(void) {
     rig_close(&r);
 }
 
+// The last good backup survives a restart: it is in the marker, so a restart reads it before its first backup.
+// A marker from before (no ok_ms) loads with 0. The counts stay the process's own.
+static void a_restart_keeps_the_last_ok(void) {
+    fresh();
+    rig r;
+    cb_backup_opts o = { .keep_days = 14 };
+    rig_open(&r, o, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);   // the daily
+    T_EQ_INT(step(&r, at(2026, 12, 1, 15, 0, 0, 0)), 1);   // a backup that is not a daily
+    rig_close(&r);
+    rig_open(&r, o, true);
+    cb_backup_status s;
+    cb_backup_get_status(r.b, &s);   // configured, no backup yet
+    T_EQ_INT(s.last_ok_ms, at(2026, 12, 1, 15, 0, 0, 0));
+    T_EQ_INT(s.last_daily_ms, at(2026, 12, 1, 10, 0, 0, 0));
+    T_EQ_INT(s.ok, 0);
+    rig_close(&r);
+    // a marker of before: the day and the daily only
+    char marker[400];
+    marker_path(marker, sizeof marker);
+    write_file(marker, "2026-12-01\ndaily_ms=1\n", 0600);
+    rig_open(&r, o, true);
+    cb_backup_get_status(r.b, &s);
+    T_EQ_INT(s.last_ok_ms, 0);
+    T_EQ_INT(s.last_daily_ms, 1);
+    rig_close(&r);
+}
+
 // A crash after the marker says the day's daily and before the hook finished: the restart owes the hook, and its
 // first tick runs it, changed database or not. A marker lost with the day's file in a directory place owes it too.
 static void a_crash_before_the_hook_finished_runs_it_after_the_restart(void) {
@@ -1643,6 +1671,7 @@ int main(void) {
     T_RUN(a_restart_in_the_middle_of_a_day_keeps_one_daily);
     T_RUN(a_restart_finds_the_day_in_the_marker_or_in_the_directory);
     T_RUN(a_restart_tells_the_last_daily_and_the_off_site_step);
+    T_RUN(a_restart_keeps_the_last_ok);
     T_RUN(a_crash_before_the_hook_finished_runs_it_after_the_restart);
     T_RUN(a_failed_hook_is_retried_until_it_succeeds_or_gives_up);
     T_RUN(a_crash_loop_during_the_hook_meets_the_cap);

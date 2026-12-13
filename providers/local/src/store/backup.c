@@ -330,6 +330,7 @@ static void marker_write(cb_backup *b) {
     const cb_backup_status s = b->st;
     pthread_mutex_unlock(&b->mu);
     int n = snprintf(text, sizeof text, "%s\ndaily_ms=%lld\n", day, (long long)s.last_daily_ms);
+    if (s.last_ok_ms > 0) n += snprintf(text + n, sizeof text - (size_t)n, "ok_ms=%lld\n", (long long)s.last_ok_ms);
     if (s.last_hook_ms > 0)
         n += snprintf(text + n, sizeof text - (size_t)n, "hook_ms=%lld\nhook_ok=%d\nhook_exit=%d\n", (long long)s.last_hook_ms,
                       s.last_hook_ok ? 1 : 0, s.last_hook_exit);
@@ -342,7 +343,7 @@ static void marker_write(cb_backup *b) {
     if (ok && rename(tmp, b->marker) != 0) ok = false;
     if (!ok) {
         (void)unlink(tmp);
-        CB_WARN(MOD, "the last daily and the hook's run could not be written to %s: a restart today may keep a second daily", b->marker);
+        CB_WARN(MOD, "the last backup, the last daily and the hook's run could not be written to %s: a restart today may keep a second daily", b->marker);
     }
 }
 
@@ -371,6 +372,7 @@ static void marker_read(cb_backup *b) {
         if (end) *end = 0;
         const char *val;
         if ((val = marker_value(line, "daily_ms")) && num_parse_i64_cstr(val, 1, INT64_MAX, &v)) s.last_daily_ms = v;
+        else if ((val = marker_value(line, "ok_ms")) && num_parse_i64_cstr(val, 1, INT64_MAX, &v)) s.last_ok_ms = v;   // an old marker has none: 0
         else if ((val = marker_value(line, "hook_ms")) && num_parse_i64_cstr(val, 1, INT64_MAX, &v)) s.last_hook_ms = v;
         else if ((val = marker_value(line, "hook_ok")) && num_parse_i64_cstr(val, 0, 1, &v)) s.last_hook_ok = v == 1;
         else if ((val = marker_value(line, "hook_exit")) && num_parse_i64_cstr(val, -1, INT_MAX, &v)) s.last_hook_exit = (int)v;
@@ -381,6 +383,7 @@ static void marker_read(cb_backup *b) {
     }
     pthread_mutex_lock(&b->mu);
     b->st.last_daily_ms = s.last_daily_ms;
+    b->st.last_ok_ms = s.last_ok_ms;
     b->st.last_hook_ms = s.last_hook_ms;
     b->st.last_hook_ok = s.last_hook_ms > 0 && s.last_hook_ok;
     b->st.last_hook_exit = s.last_hook_ms > 0 ? s.last_hook_exit : 0;
@@ -729,6 +732,8 @@ int cb_backup_once(cb_backup *b) {
     b->st.last_ok_ms = now;
     pthread_mutex_unlock(&b->mu);
     CB_INFO(MOD, "backed up to %s in %lld ms (%d file(s) beside it)", b->key, (long long)((cb_mono_us() - t0) / 1000), n);
+    // A backup that is not a daily writes the marker here, so its time survives a restart. A daily writes it below.
+    if (!daily_put && b->keep_days > 0 && b->daily_day != INT64_MIN) marker_write(b);
     if (daily_put) {
         const int64_t prev = b->daily_day;
         b->daily_day = day;
