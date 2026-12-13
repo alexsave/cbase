@@ -727,13 +727,15 @@ static void check_password_alone(void) {
         T_EQ_INT(cb_auth_check_password(ctx.auth, "c@foolish.cards", "wrong-pass-1", &row), CB_AUTH_E_BAD_LOGIN);
     T_EQ_INT(cb_auth_check_password(ctx.auth, "c@foolish.cards", "right-pass-1", &row), CB_OK);
 
-    // An unknown name costs a bcrypt (the dummy hash), is not counted and writes nothing.
+    // An unknown name costs a bcrypt (the dummy hash), is counted in memory (not in the store) and
+    // writes nothing; past the free failures it is locked, as a name with an account is.
     writes = auth_fakestore_fail_writes(ctx.store);
     m0 = cb_mono_ms();
     T_EQ_INT(cb_auth_check_password(ctx.auth, "nobody@foolish.cards", "right-pass-1", &row), CB_AUTH_E_BAD_LOGIN);
     T_CHECK(cb_mono_ms() - m0 >= 10);
-    for (int i = 0; i < 3 * CB_AUTH_FAIL_FREE; i++)
+    for (int i = 0; i < CB_AUTH_FAIL_FREE; i++)   // the right password above was the first failure
         T_EQ_INT(cb_auth_check_password(ctx.auth, "nobody@foolish.cards", "x", &row), CB_AUTH_E_BAD_LOGIN);
+    T_EQ_INT(cb_auth_check_password(ctx.auth, "nobody@foolish.cards", "x", &row), CB_AUTH_E_TOO_MANY);
     T_EQ_INT(auth_fakestore_fail_writes(ctx.store), writes);
     cb_auth_now = cb_now_ms;
     teardown();

@@ -352,7 +352,7 @@ static void a_held_provider_does_not_hold_the_request_pool(void) {
     // The provider has the request, and has not answered it: the handler is on the wire.
     for (time_t end = time(NULL) + 20; atomic_load(&idp.keys_held) == 0 && time(NULL) < end;) usleep(10000);
     T_EQ_INT(atomic_load(&idp.keys_held), 1);
-    // A password sign-in, a request-pool route, is refused at once (400: no such account).
+    // A password sign-in, a request-pool route, is refused at once (401: no such account).
     static const uint8_t signin[] = { CBW_V, CBW_SIGNIN, 3, 'a', 'd', 'a', 12, 'w', 'r', 'o', 'n', 'g', '-', 'p', 'a', 's', 's', '-', '1' };
     tc_response r;
     int fd = tc_connect(port);
@@ -360,7 +360,7 @@ static void a_held_provider_does_not_hold_the_request_pool(void) {
     int rc = fd >= 0 ? tc_request(fd, "POST", "/v1/auth/signin", NULL, signin, sizeof signin, 3000, &r) : -1;
     T_EQ_INT(rc, 0);   // a deadline far under the provider's timeout, met only by a request queued behind the held one
     if (rc == 0) {
-        T_EQ_INT(r.status, 400);
+        T_EQ_INT(r.status, 401);
         tc_response_free(&r);
     }
     if (fd >= 0) close(fd);
