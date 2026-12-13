@@ -515,7 +515,8 @@ static void step_login(cb_ctx *ctx, azq *a, cb_http_res *res, const char *ip, bo
             return;
         }
         // A name that is none costs nothing to answer: the same page as a wrong password.
-        rc = named == 0 ? cb_auth_check_password(ctx->auth, email, p->password, &row) : CB_AUTH_E_BAD_LOGIN;
+        int retry_s = 0;
+        rc = named == 0 ? cb_auth_check_password_r(ctx->auth, email, p->password, &row, &retry_s) : CB_AUTH_E_BAD_LOGIN;
         if (rc == CB_AUTH_E_BAD_LOGIN) {
             CB_INFO("oauth", "oauth login: client %s: refused", a->client.client_id);
             render_login(ctx, a, res, 401, ERR_LOGIN, 0, p->username);
@@ -523,7 +524,7 @@ static void step_login(cb_ctx *ctx, azq *a, cb_http_res *res, const char *ip, bo
         }
         if (rc == CB_AUTH_E_TOO_MANY) {
             CB_INFO("oauth", "oauth login: client %s: account locked", a->client.client_id);
-            render_login(ctx, a, res, 429, ERR_MANY, 0, p->username);
+            render_login(ctx, a, res, 429, ERR_MANY, retry_s, p->username);
             return;
         }
         if (rc != CB_OK) { send_server_page(ctx, res, rc); return; }

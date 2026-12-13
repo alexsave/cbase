@@ -202,9 +202,9 @@ static void sign_up_in_refresh_out(void) {
     T_CHECK(read_session(&b));
     T_EQ_STR(b.user_id, a.user_id);
     T_EQ_STR(b.name, "ANNA");
-    T_EQ_INT(post(SI, NULL, creds(CBW_SIGNIN, "ANNA", "wrong-horse-1")), 400);
+    T_EQ_INT(post(SI, NULL, creds(CBW_SIGNIN, "ANNA", "wrong-horse-1")), 401);
     T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_BAD_LOGIN));
-    T_EQ_INT(post(SI, NULL, creds(CBW_SIGNIN, "\xff", "wrong-horse-1")), 400);   // not UTF-8: no account
+    T_EQ_INT(post(SI, NULL, creds(CBW_SIGNIN, "\xff", "wrong-horse-1")), 401);   // not UTF-8: no account
     T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_BAD_LOGIN));
     // Refresh: a new pair in the same session; an unknown token is the session's end.
     T_EQ_INT(post(RF, NULL, one_str(CBW_REFRESH, b.refresh, strlen(b.refresh))), 200);
@@ -330,8 +330,13 @@ static void rate_limits(void) {
     T_EQ_INT(i, 5);   // signup per address: 5
     T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_TOO_MANY));
     T_CHECK(strstr(g_a.headers, "Retry-After: ") != NULL);
-    for (i = 0; i < 30 && (st = post(SI, NULL, creds(CBW_SIGNIN, "DORA", "wrong-wrong-1"))) != 429; i++) {}
-    T_EQ_INT(i, 10);   // signin per account: 10 before the address's 20
+    // A name with no account is locked as one with an account: five free failures, the sixth locks, the
+    // seventh try is 429 with the lock's seconds, before the per-account bucket (10) and the address's (20).
+    for (i = 0; i < 30 && (st = post(SI, NULL, creds(CBW_SIGNIN, "DORA", "wrong-wrong-1"))) != 429; i++)
+        T_EQ_INT(st, 401);
+    T_EQ_INT(i, 6);
+    T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_TOO_MANY));
+    T_CHECK(strstr(g_a.headers, "Retry-After: 30") != NULL || strstr(g_a.headers, "Retry-After: 29") != NULL);   // the lock, less the bcrypts
     for (i = 0; i < 70 && (st = post(RF, NULL, one_str(CBW_REFRESH, "x", 1))) != 429; i++) {}
     T_EQ_INT(i, 60);
     T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_TOO_MANY));
@@ -340,9 +345,10 @@ static void rate_limits(void) {
     // the limits say.
     cb_limits_reset();
     T_EQ_INT(post(SU, NULL, creds(CBW_SIGNUP, "EVA", "correct-horse-1")), 200);
-    for (i = 0; i < 6; i++) T_EQ_INT(post(SI, NULL, creds(CBW_SIGNIN, "EVA", "wrong-wrong-1")), 400);
+    for (i = 0; i < 6; i++) T_EQ_INT(post(SI, NULL, creds(CBW_SIGNIN, "EVA", "wrong-wrong-1")), 401);
     T_EQ_INT(post(SI, NULL, creds(CBW_SIGNIN, "EVA", "correct-horse-1")), 429);
     T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_TOO_MANY));
+    T_CHECK(strstr(g_a.headers, "Retry-After: 30") != NULL || strstr(g_a.headers, "Retry-After: 29") != NULL);   // the lock, less the bcrypts   // the same answer as the name with no account: DORA
     teardown();
 }
 

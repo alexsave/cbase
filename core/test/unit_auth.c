@@ -1,6 +1,7 @@
 // unit_auth.c - accounts and sessions (auth/auth.h) against an in-RAM store
 // (lib_auth_fakestore.c). The routes over them are unit_v1.c's.
 #include "t.h"
+#include <stdio.h>
 #include "cbase/provider.h"
 
 #include "auth/auth.h"
@@ -368,7 +369,7 @@ static void verify_bearer_and_expiry(void) {
 // Guessing one account's password (auth.h CB_AUTH_FAIL_*): five free
 // failures in the window, then a lock that doubles; a locked account refuses
 // even the right password, with no bcrypt and no write; a name with no
-// account is never counted; a success clears the count.
+// account is counted in memory by the same rule; a success clears the count.
 static void signin_lockout(void) {
     setup();
     cb_session s, x;
@@ -416,11 +417,141 @@ static void signin_lockout(void) {
     g_fake_now += CB_AUTH_FAIL_WINDOW_MS + 1;
     T_EQ_INT(cb_auth_signin(ctx.auth, "g@foolish.cards", "wrong", &x), CB_AUTH_E_BAD_LOGIN);
     T_EQ_INT(cb_auth_signin(ctx.auth, "g@foolish.cards", "right-pass-1", &x), CB_OK);
-    // A name with no account: never counted, never written, never locked.
+    // A name with no account is counted in memory, not in the store: nothing is written for it.
     writes = auth_fakestore_fail_writes(ctx.store);
-    for (int i = 0; i < 3 * CB_AUTH_FAIL_FREE; i++)
+    for (int i = 0; i < CB_AUTH_FAIL_FREE; i++)
         T_EQ_INT(cb_auth_signin(ctx.auth, "ghost@foolish.cards", "wrong", &x), CB_AUTH_E_BAD_LOGIN);
     T_EQ_INT(auth_fakestore_fail_writes(ctx.store), writes);
+    cb_auth_now = cb_now_ms;
+    teardown();
+}
+
+// One script of wrong passwords against a name, at the fake clock. It records every answer and every
+// Retry-After, so the same script can run against a name with an account and one without.
+#define LADDER_MAX 64
+typedef struct { int n; int rc[LADDER_MAX]; int retry[LADDER_MAX]; } ladder;
+
+static void ladder_try(cb_auth *a, const char *email, const char *pw, ladder *l) {
+    cb_session x;
+    int retry = -1;
+    l->rc[l->n] = cb_auth_signin_r(a, email, pw, &x, &retry);
+    l->retry[l->n] = retry;
+    l->n++;
+}
+
+// Five free failures, then locks of 30 s, 60 s, ... up to CB_AUTH_LOCK_MAX_MS. Each step: the right
+// password is refused at once while the lock holds; the lock ends 1 s later than a try that is
+// still refused; the try at its end is allowed, fails and locks for twice as long. The ladder ends
+// on a quiet window, and a try with the right password. Answers 6 + 3 * j .. are step j's.
+#define LADDER_STEPS 8
+static void ladder_run(cb_auth *a, const char *email, const char *right_pw, ladder *l) {
+    memset(l, 0, sizeof *l);
+    g_fake_now = 1700000000000LL;
+    for (int i = 0; i < CB_AUTH_FAIL_FREE + 1; i++) { g_fake_now += 1000; ladder_try(a, email, "wrong-pass-1", l); }
+    int64_t lock = CB_AUTH_LOCK_BASE_MS;
+    int64_t end = g_fake_now + lock;                        // the sixth failure locked
+    for (int j = 0; j < LADDER_STEPS; j++) {
+        g_fake_now = end - lock + 1000;
+        ladder_try(a, email, right_pw, l);                  // locked: even the right password is refused
+        g_fake_now = end - 1000;                            // 1 s of the lock is left
+        ladder_try(a, email, "wrong-pass-1", l);
+        g_fake_now = end;                                   // the lock ends: one try is allowed
+        ladder_try(a, email, "wrong-pass-1", l);            // it fails and locks for twice as long, to the cap
+        lock = lock * 2 > CB_AUTH_LOCK_MAX_MS ? CB_AUTH_LOCK_MAX_MS : lock * 2;
+        end = g_fake_now + lock;
+    }
+    g_fake_now += CB_AUTH_FAIL_WINDOW_MS + CB_AUTH_LOCK_MAX_MS;   // quiet: the count starts again
+    ladder_try(a, email, "wrong-pass-1", l);
+    ladder_try(a, email, right_pw, l);                      // real name: OK and the count clears; ghost: bad login
+}
+
+// A name with no account is locked by the same rule as one with an account, and the refusal is the
+// same: the same codes, the same Retry-After, in the same order (nothing tells which names exist).
+static void signin_lockout_same_for_unknown_names(void) {
+    setup();
+    cb_session s;
+    cb_auth_now = fake_now;
+    g_fake_now = 1700000000000LL;
+    T_EQ_INT(cb_auth_signup(ctx.auth, "real@foolish.cards", "right-pass-1", "REAL", &s), CB_OK);
+    ladder real, ghost;
+    ladder_run(ctx.auth, "real@foolish.cards", "right-pass-1", &real);
+    ladder_run(ctx.auth, "ghost@foolish.cards", "right-pass-1", &ghost);
+    T_EQ_INT(real.n, ghost.n);
+    for (int i = 0; i < real.n - 1; i++) {   // all but the last: there the real name signs in
+        T_EQ_INT(real.rc[i], ghost.rc[i]);
+        T_EQ_INT(real.retry[i], ghost.retry[i]);
+    }
+    T_EQ_INT(real.rc[real.n - 1], CB_OK);
+    T_EQ_INT(ghost.rc[ghost.n - 1], CB_AUTH_E_BAD_LOGIN);
+    // The shape: six wrong passwords are answered as wrong, then the lock.
+    for (int i = 0; i < CB_AUTH_FAIL_FREE + 1; i++) T_EQ_INT(ghost.rc[i], CB_AUTH_E_BAD_LOGIN);
+    int base = CB_AUTH_FAIL_FREE + 1;
+    for (int j = 0; j < LADDER_STEPS; j++) {
+        int64_t lock = CB_AUTH_LOCK_BASE_MS << j;
+        if (lock > CB_AUTH_LOCK_MAX_MS) lock = CB_AUTH_LOCK_MAX_MS;                 // the cap
+        T_EQ_INT(ghost.rc[base + 3 * j], CB_AUTH_E_TOO_MANY);
+        T_EQ_INT(ghost.retry[base + 3 * j], (int)(lock / 1000) - 1);                // doubled, then capped
+        T_EQ_INT(ghost.rc[base + 3 * j + 1], CB_AUTH_E_TOO_MANY);
+        T_EQ_INT(ghost.retry[base + 3 * j + 1], 1);
+        T_EQ_INT(ghost.rc[base + 3 * j + 2], CB_AUTH_E_BAD_LOGIN);
+        T_EQ_INT(ghost.retry[base + 3 * j + 2], -1);   // a plain wrong password writes no Retry-After
+    }
+    T_EQ_INT(ghost.retry[base + 3 * 7], (int)(CB_AUTH_LOCK_MAX_MS / 1000) - 1);   // still the cap at the last step
+    // A refusal by lock costs no bcrypt, for a name with no account too.
+    g_fake_now = 1800000000000LL;
+    ladder scratch;
+    memset(&scratch, 0, sizeof scratch);
+    for (int i = 0; i < CB_AUTH_FAIL_FREE + 1; i++) { g_fake_now += 1000; ladder_try(ctx.auth, "ghost2@foolish.cards", "x", &scratch); }
+    int64_t m0 = cb_mono_ms();
+    cb_session x;
+    T_EQ_INT(cb_auth_signin(ctx.auth, "ghost2@foolish.cards", "x", &x), CB_AUTH_E_TOO_MANY);
+    T_CHECK(cb_mono_ms() - m0 < 10);
+    cb_auth_now = cb_now_ms;
+    teardown();
+}
+
+// A success clears the count of a name with an account (the ladder's last step above); a name with no
+// account has no success. The count of a quiet name starts again after the window.
+static void signin_unknown_name_window(void) {
+    setup();
+    cb_session x;
+    cb_auth_now = fake_now;
+    g_fake_now = 1700000000000LL;
+    for (int i = 0; i < CB_AUTH_FAIL_FREE; i++) { g_fake_now += 1000; T_EQ_INT(cb_auth_signin(ctx.auth, "q@foolish.cards", "x", &x), CB_AUTH_E_BAD_LOGIN); }
+    g_fake_now += CB_AUTH_FAIL_WINDOW_MS + 1;
+    for (int i = 0; i < CB_AUTH_FAIL_FREE; i++) { g_fake_now += 1000; T_EQ_INT(cb_auth_signin(ctx.auth, "q@foolish.cards", "x", &x), CB_AUTH_E_BAD_LOGIN); }
+    cb_auth_now = cb_now_ms;
+    teardown();
+}
+
+// The table of names with no account is bounded: any number of names uses CB_AUTH_UNKNOWN_SLOTS slots,
+// and the name heard from longest ago goes out first.
+static void signin_unknown_table_is_bounded(void) {
+    setup();
+    cb_session x;
+    cb_auth_now = fake_now;
+    g_fake_now = 1700000000000LL;
+    char em[64];
+    T_EQ_INT(cb_auth_test_unknown_used(ctx.auth), 0);
+    for (int i = 0; i < 4 * CB_AUTH_UNKNOWN_SLOTS; i++) {
+        snprintf(em, sizeof em, "n%d@foolish.cards", i);
+        cb_auth_test_unknown_fail(ctx.auth, em, g_fake_now + i);
+    }
+    T_EQ_INT(cb_auth_test_unknown_used(ctx.auth), CB_AUTH_UNKNOWN_SLOTS);
+    // Newer names take the slots of the oldest. A name locked by six failures is newer than the "m" names
+    // below, so it stays locked while one more name comes in.
+    g_fake_now += 10 * CB_AUTH_UNKNOWN_SLOTS;
+    for (int i = 0; i < CB_AUTH_UNKNOWN_SLOTS - 1; i++) {
+        snprintf(em, sizeof em, "m%d@foolish.cards", i);
+        cb_auth_test_unknown_fail(ctx.auth, em, g_fake_now);
+    }
+    for (int i = 0; i < CB_AUTH_FAIL_FREE + 1; i++) cb_auth_test_unknown_fail(ctx.auth, "keep@foolish.cards", g_fake_now + 1);
+    T_EQ_INT(cb_auth_test_unknown_used(ctx.auth), CB_AUTH_UNKNOWN_SLOTS);
+    g_fake_now += 1000;
+    T_EQ_INT(cb_auth_signin(ctx.auth, "keep@foolish.cards", "x", &x), CB_AUTH_E_TOO_MANY);
+    cb_auth_test_unknown_fail(ctx.auth, "one-more@foolish.cards", g_fake_now + 2);
+    T_EQ_INT(cb_auth_test_unknown_used(ctx.auth), CB_AUTH_UNKNOWN_SLOTS);
+    T_EQ_INT(cb_auth_signin(ctx.auth, "keep@foolish.cards", "x", &x), CB_AUTH_E_TOO_MANY);
     cb_auth_now = cb_now_ms;
     teardown();
 }
@@ -1118,6 +1249,9 @@ int main(void) {
     T_RUN(signup_then_signin);
     T_RUN(signup_refusals);
     T_RUN(signin_lockout);
+    T_RUN(signin_lockout_same_for_unknown_names);
+    T_RUN(signin_unknown_name_window);
+    T_RUN(signin_unknown_table_is_bounded);
     T_RUN(check_password_alone);
     T_RUN(refresh_rotates_and_reuse_revokes);
     T_RUN(logout_password_delete);

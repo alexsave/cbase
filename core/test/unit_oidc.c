@@ -769,12 +769,12 @@ static void new_identity_asks_a_name_then_signs_in(void) {
     // counts nothing (no guess can be right), so it never locks.
     for (int i = 0; i < 8; i++) {
         cb_limits_reset();
-        T_EQ_INT(password_route("/v1/auth/signin", CBW_SIGNIN, "ADA", "guess-guess-1"), 400);
+        T_EQ_INT(password_route("/v1/auth/signin", CBW_SIGNIN, "ADA", "guess-guess-1"), 401);
     }
     T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_BAD_LOGIN));
-    T_EQ_INT(password_route("/v1/auth/signin", CBW_SIGNIN, "ADA", ""), 400);
+    T_EQ_INT(password_route("/v1/auth/signin", CBW_SIGNIN, "ADA", ""), 401);
     T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_BAD_LOGIN));
-    T_EQ_INT(password_route("/v1/auth/signin", CBW_SIGNIN, "ADA", "anything"), 400);
+    T_EQ_INT(password_route("/v1/auth/signin", CBW_SIGNIN, "ADA", "anything"), 401);
     T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_BAD_LOGIN));
     // The session is an ordinary one: it signs out.
     T_EQ_INT(send_req("/v1/auth/signout", s2.access, (const uint8_t *)"\x01\x04\x00", 3), 204);

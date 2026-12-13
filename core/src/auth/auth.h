@@ -72,14 +72,16 @@ bool cb_auth_password_common(const char *pw);
 // locks the account for CB_AUTH_LOCK_BASE_MS, doubling, at most
 // CB_AUTH_LOCK_MAX_MS. While locked, a sign-in is refused CB_AUTH_E_TOO_MANY
 // at once, with no bcrypt and no write, whatever the password: a guess
-// learns nothing, and costs one read. A name with no account is never
-// counted (nothing to guess, and nothing written for it); that it is never
-// locked tells no more than sign-up's "name taken" already does. A sign-in
-// that succeeds clears the count.
+// learns nothing, and costs one read. A name with no account is counted by
+// the same rule, in memory (CB_AUTH_UNKNOWN_SLOTS names, the one heard from
+// longest ago out first), so the refusal, its time and its Retry-After are
+// the same for a name that exists and one that does not. A sign-in that
+// succeeds clears the count.
 #define CB_AUTH_FAIL_FREE       5
 #define CB_AUTH_FAIL_WINDOW_MS  (15LL * 60 * 1000)
 #define CB_AUTH_LOCK_BASE_MS    (30LL * 1000)
 #define CB_AUTH_LOCK_MAX_MS     (15LL * 60 * 1000)
+#define CB_AUTH_UNKNOWN_SLOTS   1024   // names with no account that the count holds at once
 
 // Uses ctx->store and ctx->cfg (secret, TTL, public URL). CB_OK and *out.
 int  cb_auth_new(cb_ctx *ctx, cb_auth **out);
@@ -116,6 +118,11 @@ int cb_auth_session_live(cb_auth *a, const cb_user *u);
 void cb_auth_hold_sessions(cb_auth *a);
 void cb_auth_forget_sessions(cb_auth *a);
 
+// Tests only: one more failure at a name with no account at `now`, with no bcrypt; and how many
+// of the CB_AUTH_UNKNOWN_SLOTS slots hold a name.
+void cb_auth_test_unknown_fail(cb_auth *a, const char *email, int64_t now);
+int  cb_auth_test_unknown_used(cb_auth *a);
+
 // A new account, signed in. CB_AUTH_E_CLOSED when the product serves one person and the store holds their
 // account (cb_app one_account; the store decides it, store.h user_create).
 int cb_auth_signup(cb_auth *a, const char *email, const char *password, const char *username, cb_session *out);
@@ -124,6 +131,9 @@ int cb_auth_signup(cb_auth *a, const char *email, const char *password, const ch
 // (cb_auth_signup's CB_AUTH_E_CLOSED) whatever this said a moment before.
 bool cb_auth_signup_offered(cb_auth *a);
 int cb_auth_signin(cb_auth *a, const char *email, const char *password, cb_session *out);
+// As cb_auth_signin. On CB_AUTH_E_TOO_MANY (the name is locked), *retry_s (if given) is the whole
+// seconds until the lock ends, at least 1: the answer's Retry-After. It is not written otherwise.
+int cb_auth_signin_r(cb_auth *a, const char *email, const char *password, cb_session *out, int *retry_s);
 // The sign-in's password check alone, for a login page that begins no session (the OAuth
 // authorization page): the same code cb_auth_signin runs first, so the lockout (CB_AUTH_E_TOO_MANY
 // while locked, with no bcrypt and no write), the bcrypt spent on an unknown email, the counting of
@@ -132,6 +142,8 @@ int cb_auth_signin(cb_auth *a, const char *email, const char *password, cb_sessi
 // store, a store's failure; *out is not written on a refusal). It does NOT write last_sign_in_at:
 // nothing has been consented to yet, and cb_auth_signin writes it only after this succeeds.
 int cb_auth_check_password(cb_auth *a, const char *email, const char *password, cb_user_row *out);
+// As cb_auth_check_password. On CB_AUTH_E_TOO_MANY, *retry_s (if given) is cb_auth_signin_r's.
+int cb_auth_check_password_r(cb_auth *a, const char *email, const char *password, cb_user_row *out, int *retry_s);
 // A session ends by itself this long after it began, refreshed or not
 // (store.h cb_session_row): an absolute lifetime, then a sign-in again.
 #define CB_AUTH_SESSION_MS (180LL * 24 * 3600 * 1000)
@@ -188,6 +200,9 @@ int cb_auth_logout(cb_auth *a, const cb_user *u, cb_logout_scope scope);
 // sign-in is, so it can lock the account), the new one must pass the rules,
 // and every OTHER session ends in the same write (security finding M1).
 int cb_auth_change_password(cb_auth *a, const cb_user *u, const char *current, const char *new_password);
+// As cb_auth_change_password. On CB_AUTH_E_TOO_MANY, *retry_s (if given) is cb_auth_signin_r's.
+int cb_auth_change_password_r(cb_auth *a, const cb_user *u, const char *current, const char *new_password,
+                              int *retry_s);
 // Deletes the account (store user_delete). delete-account calls this AFTER the
 // app layer has redacted the user from every product row (cbase/app.h delete_account).
 // First every grant the account's identities hold at their providers is revoked

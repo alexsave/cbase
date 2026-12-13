@@ -247,7 +247,7 @@ static void a_password_change_needs_the_password_and_ends_the_others(void) {
     // Without the current password: refused, nothing changed, both sessions live.
     T_EQ_INT(post(PW, a.access, creds(CBW_PASSWORD, "wrong-horse-1", "correct-horse-9")), 400);
     T_CHECK(refused(CBW_ACCOUNT_E_BAD_LOGIN));
-    T_EQ_INT(post(SI, NULL, creds(CBW_SIGNIN, "CORA", "correct-horse-9")), 400);
+    T_EQ_INT(post(SI, NULL, creds(CBW_SIGNIN, "CORA", "correct-horse-9")), 401);
     g_now += 1000;
     T_CHECK(refresh(b.refresh, &c));
     strcpy(b.refresh, c.refresh);
@@ -261,7 +261,7 @@ static void a_password_change_needs_the_password_and_ends_the_others(void) {
     T_EQ_INT(post(SO, b.access, scope(CBW_SCOPE_LOCAL)), 401);
     T_CHECK(refresh(a.refresh, &c));
     // The old password no longer signs in; the new one does.
-    T_EQ_INT(post(SI, NULL, creds(CBW_SIGNIN, "CORA", "correct-horse-1")), 400);
+    T_EQ_INT(post(SI, NULL, creds(CBW_SIGNIN, "CORA", "correct-horse-1")), 401);
     T_CHECK(refused(CBW_ACCOUNT_E_BAD_LOGIN));
     T_EQ_INT(post(SI, NULL, creds(CBW_SIGNIN, "CORA", "correct-horse-9")), 200);
     teardown();
@@ -313,7 +313,7 @@ static void a_deleted_account_is_gone(void) {
     T_EQ_INT(post(RF, NULL, one_str(CBW_REFRESH, a.refresh)), 400);
     T_CHECK(refused(CBW_ACCOUNT_E_BAD_REFRESH));
     T_EQ_INT(post(SO, b.access, scope(CBW_SCOPE_LOCAL)), 401);
-    T_EQ_INT(post(SI, NULL, creds(CBW_SIGNIN, "FAYE", "correct-horse-1")), 400);
+    T_EQ_INT(post(SI, NULL, creds(CBW_SIGNIN, "FAYE", "correct-horse-1")), 401);
     T_CHECK(refused(CBW_ACCOUNT_E_BAD_LOGIN));
     cb_user_row row;
     T_EQ_INT(CB_STORE_CALL(g_ctx.store, user_get, a.user_id, &row), CB_E_NOT_FOUND);

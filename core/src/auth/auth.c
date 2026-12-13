@@ -71,6 +71,13 @@ typedef struct live_sess {
     cb_uuid           id, user_id;
 } live_sess;
 
+// One name with no account, as the table counts it. The key is the email the name derives, so two
+// names never share a slot. email[0] == 0: the slot is free.
+typedef struct {
+    char             email[CB_EMAIL_MAX + 1];
+    cb_signin_fails  f;
+} unk_slot;
+
 struct cb_auth {
     cb_ctx *ctx;        // for ctx->rt: ending a session closes its sockets
     cb_store *store;    // NULL while the store is not built: only verification works
@@ -82,6 +89,8 @@ struct cb_auth {
     int             n_live;
     uint64_t        epoch;      // under live_mu: bumped by every write that ends a session
     cb_oidc        *oidc;       // the identity providers (oidc.h); never NULL once made
+    pthread_mutex_t unk_mu;     // guards unk
+    unk_slot        unk[CB_AUTH_UNKNOWN_SLOTS];   // failed sign-ins at names with no account (auth.h)
 };
 
 int cb_auth_new(cb_ctx *ctx, cb_auth **out) {
@@ -95,11 +104,13 @@ int cb_auth_new(cb_ctx *ctx, cb_auth **out) {
     cb_strlcpy(a->secret, cfg->jwt_secret, sizeof a->secret);
     a->ttl_s = cfg->jwt_ttl_s > 0 ? cfg->jwt_ttl_s : 3600;
     pthread_mutex_init(&a->live_mu, NULL);
+    pthread_mutex_init(&a->unk_mu, NULL);
     char err[256];
     int rc = cb_oidc_new(cfg, &a->oidc, err, sizeof err);
     if (rc != CB_OK) {
         CB_ERROR("auth", "identity providers: %s", rc == CB_E_INVALID ? err : cb_strerror(rc));
         pthread_mutex_destroy(&a->live_mu);
+        pthread_mutex_destroy(&a->unk_mu);
         OPENSSL_cleanse(a->secret, sizeof a->secret);
         free(a);
         return rc;
@@ -125,6 +136,7 @@ void cb_auth_free(cb_auth *a) {
     if (!a) return;
     live_clear_locked(a);
     pthread_mutex_destroy(&a->live_mu);
+    pthread_mutex_destroy(&a->unk_mu);
     cb_oidc_free(a->oidc);
     OPENSSL_cleanse(a->secret, sizeof a->secret);
     free(a);
@@ -517,18 +529,81 @@ static void count_failure(cb_signin_fails *f, int64_t now) {
     }
 }
 
+// The whole seconds a lock has left, at least 1: the Retry-After of a refused sign-in.
+static int lock_retry_s(int64_t left_ms) {
+    int64_t s = (left_ms + 999) / 1000;
+    return s < 1 ? 1 : s > 86400 ? 86400 : (int)s;
+}
+
+// ---- names with no account ------------------------------------------------------------
+// A name with no account is counted by the same rule as one with an account (count_failure and
+// CB_AUTH_FAIL_*), so a refused sign-in is the same answer for every name, in the same time: the
+// answer never says which names exist. The count has nothing to protect, so it is kept in memory,
+// in a table of CB_AUTH_UNKNOWN_SLOTS names. A name that is new when the table is full takes the
+// slot of the name heard from longest ago, so any number of random names uses the same memory.
+
+// If `email` is locked at `now`: true, and *retry_s is the seconds left.
+static bool unknown_locked(cb_auth *a, const char *email, int64_t now, int *retry_s) {
+    bool locked = false;
+    pthread_mutex_lock(&a->unk_mu);
+    for (int i = 0; i < CB_AUTH_UNKNOWN_SLOTS; i++) {
+        unk_slot *s = &a->unk[i];
+        if (s->email[0] && strcmp(s->email, email) == 0) {
+            if (s->f.n > 0 && s->f.locked_until > now) {
+                locked = true;
+                if (retry_s) *retry_s = lock_retry_s(s->f.locked_until - now);
+            }
+            break;
+        }
+    }
+    pthread_mutex_unlock(&a->unk_mu);
+    return locked;
+}
+
+// One more failure at `email`, at `now`.
+static void unknown_count(cb_auth *a, const char *email, int64_t now) {
+    pthread_mutex_lock(&a->unk_mu);
+    unk_slot *at = NULL, *free_slot = NULL, *oldest = NULL;
+    for (int i = 0; i < CB_AUTH_UNKNOWN_SLOTS; i++) {
+        unk_slot *s = &a->unk[i];
+        if (!s->email[0]) { if (!free_slot) free_slot = s; continue; }
+        if (strcmp(s->email, email) == 0) { at = s; break; }
+        if (!oldest || s->f.last_at < oldest->f.last_at) oldest = s;
+    }
+    if (!at) {
+        at = free_slot ? free_slot : oldest;   // the table is never empty of both
+        memset(at, 0, sizeof *at);
+        cb_strlcpy(at->email, email, sizeof at->email);
+    }
+    count_failure(&at->f, now);
+    pthread_mutex_unlock(&a->unk_mu);
+}
+
+// Tests only (auth.h): the count of a name with no account, with no bcrypt, and the slots in use.
+void cb_auth_test_unknown_fail(cb_auth *a, const char *email, int64_t now) { unknown_count(a, email, now); }
+int cb_auth_test_unknown_used(cb_auth *a) {
+    int n = 0;
+    pthread_mutex_lock(&a->unk_mu);
+    for (int i = 0; i < CB_AUTH_UNKNOWN_SLOTS; i++) n += a->unk[i].email[0] != 0;
+    pthread_mutex_unlock(&a->unk_mu);
+    return n;
+}
+
 // The password checked against u's hash, counted (auth.h CB_AUTH_FAIL_*):
 // CB_OK, CB_AUTH_E_BAD_LOGIN, CB_AUTH_E_TOO_MANY (locked: not even checked),
 // or a store error. A sign-in and a password change's current password both
 // come through here, so a stolen access token cannot guess the password
 // faster than a sign-in can.
-static int verify_counted(cb_auth *a, const cb_user_row *u, const char *password, int64_t now) {
+static int verify_counted(cb_auth *a, const cb_user_row *u, const char *password, int64_t now, int *retry_s) {
     cb_signin_fails f;
     memset(&f, 0, sizeof f);
     int rc = CB_STORE_CALL(a->store, signin_fails_get, u->email, now, &f);
     if (rc != CB_OK && rc != CB_E_NOT_FOUND) return rc;
     bool counted = rc == CB_OK && f.n > 0;
-    if (counted && f.locked_until > now) return CB_AUTH_E_TOO_MANY;   // no bcrypt, no write
+    if (counted && f.locked_until > now) {   // no bcrypt, no write
+        if (retry_s) *retry_s = lock_retry_s(f.locked_until - now);
+        return CB_AUTH_E_TOO_MANY;
+    }
     if (!u->password_hash[0]) {
         // An account made by an identity provider has no password: no guess can be right, so none
         // is counted, and the bcrypt is spent anyway so the answer takes a wrong password's time.
@@ -550,30 +625,42 @@ static int verify_counted(cb_auth *a, const cb_user_row *u, const char *password
     return CB_OK;
 }
 
-static int check_password_at(cb_auth *a, const char *email, const char *password, int64_t now, cb_user_row *out) {
+static int check_password_at(cb_auth *a, const char *email, const char *password, int64_t now, cb_user_row *out,
+                             int *retry_s) {
     if (!a->store) return CB_E_STATE;
     char em[CB_EMAIL_MAX + 1];
     if (!password || normalize_email(email, em) != CB_OK) return CB_AUTH_E_BAD_LOGIN;
     cb_user_row u;
     int rc = CB_STORE_CALL(a->store, user_by_email, em, &u);
     if (rc == CB_E_NOT_FOUND) {
+        // As an account's: locked at once with no bcrypt, else a bcrypt and one more failure.
+        if (unknown_locked(a, em, now, retry_s)) return CB_AUTH_E_TOO_MANY;
         (void)cb_bcrypt_verify(password, DUMMY_HASH);
+        unknown_count(a, em, now);
         return CB_AUTH_E_BAD_LOGIN;
     }
     if (rc != CB_OK) return rc;
-    if ((rc = verify_counted(a, &u, password, now)) != CB_OK) return rc;
+    if ((rc = verify_counted(a, &u, password, now, retry_s)) != CB_OK) return rc;
     *out = u;
     return CB_OK;
 }
 
 int cb_auth_check_password(cb_auth *a, const char *email, const char *password, cb_user_row *out) {
-    return check_password_at(a, email, password, cb_auth_now(), out);
+    return cb_auth_check_password_r(a, email, password, out, NULL);
+}
+
+int cb_auth_check_password_r(cb_auth *a, const char *email, const char *password, cb_user_row *out, int *retry_s) {
+    return check_password_at(a, email, password, cb_auth_now(), out, retry_s);
 }
 
 int cb_auth_signin(cb_auth *a, const char *email, const char *password, cb_session *out) {
+    return cb_auth_signin_r(a, email, password, out, NULL);
+}
+
+int cb_auth_signin_r(cb_auth *a, const char *email, const char *password, cb_session *out, int *retry_s) {
     cb_user_row u;
     int64_t now = cb_auth_now();   // one reading for the count and the sign-in's time
-    int rc = check_password_at(a, email, password, now, &u);
+    int rc = check_password_at(a, email, password, now, &u, retry_s);
     if (rc != CB_OK) return rc;
     if ((rc = CB_STORE_CALL(a->store, user_touch_sign_in, u.id, now)) != CB_OK) return rc;
     u.last_sign_in_at = now;
@@ -764,6 +851,10 @@ int cb_auth_logout(cb_auth *a, const cb_user *u, cb_logout_scope scope) {
 }
 
 int cb_auth_change_password(cb_auth *a, const cb_user *u, const char *current, const char *new_password) {
+    return cb_auth_change_password_r(a, u, current, new_password, NULL);
+}
+
+int cb_auth_change_password_r(cb_auth *a, const cb_user *u, const char *current, const char *new_password, int *retry_s) {
     if (!a->store) return CB_E_STATE;
     if (!current) return CB_AUTH_E_BAD_LOGIN;
     cb_user_row row;
@@ -772,7 +863,7 @@ int cb_auth_change_password(cb_auth *a, const cb_user *u, const char *current, c
     int64_t now = cb_auth_now();
     // The current password first (finding M1): an access token alone does
     // not prove the caller owns the account.
-    if ((rc = verify_counted(a, &row, current, now)) != CB_OK) return rc;
+    if ((rc = verify_counted(a, &row, current, now, retry_s)) != CB_OK) return rc;
     if ((rc = check_password(new_password, row.username)) != CB_OK) return rc;
     if (strcmp(current, new_password) == 0) return CB_AUTH_E_SAME_PASSWORD;
     char hash[CB_BCRYPT_HASH_LEN + 1];
