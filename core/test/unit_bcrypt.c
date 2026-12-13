@@ -9,6 +9,7 @@
 #include <time.h>
 #ifdef __APPLE__
 #include <pthread/qos.h>
+#include <sys/resource.h>
 #endif
 #include "clock.h"
 
@@ -108,12 +109,19 @@ static int64_t cpu_ms(void) {
 // so a sign-in on the Lambda is not slow. Only the shipped flags can say that:
 // a build with -DCB_INSTRUMENTED (coverage, ASan; cbase/Makefile) is several
 // times slower for reasons that are not bcrypt's, and skips the bound. The best
-// of three, on a performance core where the OS offers one: a thread moved to an
-// efficiency core mid-hash costs more CPU for the same work.
+// of three, on a performance core where the OS offers one.
+//
+// On macOS the same work costs 75 ms of CPU in a normal process and 86 to 115 ms
+// in a background process (a parent started under `taskpolicy -b` makes every
+// child one): the OS runs it on an efficiency core or at a low clock. The QoS
+// call below does not change that. Only setpriority(PRIO_DARWIN_PROCESS, 0, 0)
+// ends the background state, so the test calls it and checks that it took effect.
 _Static_assert(CB_BCRYPT_COST == 10, "the hash cost is GoTrue's: never cheaper, and every stored hash verifies at it");
 
 static void cost_ten_budget(void) {
 #ifdef __APPLE__
+    T_EQ_INT(setpriority(PRIO_DARWIN_PROCESS, 0, 0), 0);
+    T_EQ_INT(getpriority(PRIO_DARWIN_PROCESS, 0), 0);
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 #endif
     char h[CB_BCRYPT_HASH_LEN + 1];
