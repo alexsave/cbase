@@ -399,11 +399,6 @@ do_install() {
     if [ -n "$APP_HOST" ] && ! grep -qF "$HOSTS_IMPORT" "$ROOT$CADDYFILE" 2>/dev/null; then
         die "$CADDYFILE does not $HOSTS_IMPORT: re-run mac_setup.sh to install the current mac_Caddyfile"
     fi
-    if [ "$PUBLIC_SITES" = 0 ]; then
-        :
-    elif ! grep -qF "$SITES_IMPORT" "$ROOT$CADDYFILE" 2>/dev/null; then
-        die "$CADDYFILE does not $SITES_IMPORT: re-run mac_setup.sh to install the current mac_Caddyfile"
-    fi
     local me="$APP_USER:$APP_GROUP" bin_changed plist_changed
 
     if [ "$PUBLIC_SITES" = 1 ]; then
