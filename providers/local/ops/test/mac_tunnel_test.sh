@@ -173,6 +173,10 @@ fresh; grep -v ':8780' "$root/etc/cbase-mac/Caddyfile" > "$tmp/cf"; cp "$tmp/cf"
 run install openloops.example.com; rc=$?
 check "a Caddyfile without the tunnel's door is refused" "$rc $(grep -c 'has no tunnel door' "$tmp/out")" "1 1"
 check "a refused install writes nothing" "$(written)" ""
+# The tunnel-only Caddyfile (mac_setup.sh's default, no public name) has the door site the install looks for.
+fresh; rm -f "$root/etc/cbase-mac/domain"; cp "$here/mac_Caddyfile" "$root/etc/cbase-mac/Caddyfile"
+run install openloops.example.com
+check "the tunnel-only Caddyfile has the tunnel's door" "$(grep -c 'has no tunnel door' "$tmp/out")" "0"
 
 fresh; FAKE_DOOR_404=openloops.example.com; run install openloops.example.com; rc=$?
 check "a name the door does not serve is refused" "$rc $(grep -c 'Caddy answers 404 for openloops.example.com' "$tmp/out") $(written)" "1 1 "
