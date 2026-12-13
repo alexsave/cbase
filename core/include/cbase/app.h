@@ -104,6 +104,12 @@ typedef struct {
 
 #define CB_APP_LIMITS_MAX 16
 
+// A RESPONSE HEADER the app adds to its answers (cb_app.headers): a fixed name and value, both static text.
+typedef struct {
+    const char *name;    // "X-Content-Type-Options"
+    const char *value;   // "nosniff"
+} cb_app_header;
+
 // THE LOOK of the platform's own pages for this product: the OAuth server's sign-in, allow and error pages and
 // cb_page_notice (core/src/oauth/oauth_pages.h, docs/OAUTH.md "A product's own look"). The layout, the forms and every
 // security property are the platform's; the product gives its name, its mark, its colors and what its tools do, as data.
@@ -257,6 +263,16 @@ struct cb_app {
     // Access-Control-Allow-Credentials: true. Boot refuses it beside "*" anywhere, since a browser
     // never sends credentials to "*" and an echo of every origin with credentials is no CORS at all.
     bool                 cors_credentials;
+    // Headers the platform adds to every answer of the app (cb_handle, and the refusal of a full slow
+    // queue), after the handler and CORS: the security headers of the app. A header the handler already
+    // wrote (the OAuth pages' own policy, a page's own) is left as it is, and is not written twice. A
+    // socket upgrade (101) gets none. The table must outlive the process (a static one). NULL / 0: none.
+    const cb_app_header *headers;
+    int                  n_headers;
+    // Strict-Transport-Security max-age, in seconds, for every answer when CBASE_PUBLIC_URL (its origin,
+    // config.h public_origin) is https; none when it is http, so a server on a developer's machine never
+    // teaches a browser to refuse http. 0: no such header. No includeSubDomains, no preload.
+    int                  hsts_max_age;
 
     // ---- serve's defaults, the app's to set (config.h cb_config_load) ----
     // Each is the default the app ships with: its CBASE_* variable, when set, still wins, and 0 or

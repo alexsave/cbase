@@ -47,7 +47,22 @@ static int gate(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
     return G_PASS;
 }
 
-void cb_handle(cb_ctx *ctx, cb_http_req *req, cb_http_res *res) {
+// The app's headers (cbase/app.h headers, hsts_max_age) on an answer, each unless the answer already has it.
+// A socket upgrade is not an answer a page reads, so it gets none.
+static void app_headers(const cb_ctx *ctx, cb_http_res *res) {
+    const cb_app *app = ctx->app;
+    if (!app || res->upgrade) return;
+    for (int i = 0; i < app->n_headers; i++)
+        if (!cb_res_has_header(res, app->headers[i].name)) cb_res_header(res, app->headers[i].name, app->headers[i].value);
+    if (app->hsts_max_age > 0 && ctx->cfg && strncmp(ctx->cfg->public_origin, "https://", 8) == 0 &&
+        !cb_res_has_header(res, "Strict-Transport-Security")) {
+        char v[32];
+        snprintf(v, sizeof v, "max-age=%d", app->hsts_max_age);
+        cb_res_header(res, "Strict-Transport-Security", v);
+    }
+}
+
+static void handle(cb_ctx *ctx, cb_http_req *req, cb_http_res *res) {
     const int m = meth_of(req);
     const int g = gate(ctx, req, res);
     if (g == G_BARE) return;
@@ -84,6 +99,11 @@ void cb_handle(cb_ctx *ctx, cb_http_req *req, cb_http_res *res) {
     cb_router_cors(ctx, req, res);
 }
 
+void cb_handle(cb_ctx *ctx, cb_http_req *req, cb_http_res *res) {
+    handle(ctx, req, res);
+    app_headers(ctx, res);
+}
+
 bool cb_handle_on_loop(const cb_ctx *ctx, const cb_http_req *req) {
     const int m = meth_of(req);
     if (m == CB_M_OPTIONS) return true;
@@ -97,7 +117,10 @@ const cb_route *cb_handle_route(const cb_ctx *ctx, const cb_http_req *req) {
 
 void cb_handle_slow_full(cb_ctx *ctx, const cb_route *route, cb_http_req *req, cb_http_res *res) {
     const int g = gate(ctx, req, res);
-    if (g == G_BARE) return;
+    if (g == G_BARE) {
+        app_headers(ctx, res);
+        return;
+    }
     if (g == G_PASS) {
         if (ctx->app && ctx->app->slow_full) {
             cb_router_bind(route, req);
@@ -105,6 +128,7 @@ void cb_handle_slow_full(cb_ctx *ctx, const cb_route *route, cb_http_req *req, c
         } else cb_res_slow_full(res);
     }
     cb_router_cors(ctx, req, res);
+    app_headers(ctx, res);
 }
 
 void cb_res_slow_full(cb_http_res *res) {
