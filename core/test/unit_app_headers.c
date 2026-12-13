@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 static void h_plain(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
     (void)ctx;
