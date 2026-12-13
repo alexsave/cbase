@@ -120,7 +120,7 @@ DOMAIN_FILE=$CONF/domain
 CADDYFILE=$CONF/Caddyfile
 CAPPED=$CONF/capped-logs
 PLIST=/Library/LaunchDaemons/$LABEL.plist
-DOOR_SITE="http://{\$CBASE_MAC_DOMAIN}:${DOOR#*:}"
+DOOR_SITE="http://:${DOOR#*:}"
 
 # ---- helpers -------------------------------------------------------------------------
 

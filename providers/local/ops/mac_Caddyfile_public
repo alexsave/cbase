@@ -1,0 +1,93 @@
+# The Mac server's front door with a public name (MAC_RUNBOOK.md "The public-name form"): Caddy on 80 and 443, which
+# gets and renews the HTTPS certificate for the public name by itself and hands each request to the local service it
+# names. It also holds the tunnel's door. mac_setup.sh installs it as /etc/cbase-mac/Caddyfile only when run with
+# --public-name NAME, and the router must forward 80 and 443 to this Mac. The default form is mac_Caddyfile (tunnel only).
+# CBASE_MAC_DOMAIN and HOME come from mac_caddy.plist.
+#
+# The services join by name as they are built, each as one more block that imports the access log:
+#     tv.{$CBASE_MAC_DOMAIN}  { import access_log; reverse_proxy 127.0.0.1:8096 }   (Jellyfin)
+#     api.{$CBASE_MAC_DOMAIN} { import access_log; reverse_proxy 127.0.0.1:8080 }   (cbase serve)
+#
+# A cbase serve that runs the OAuth server (RUNBOOK.md section 6) takes this block, which also sets the client's
+# address for serve (CBASE_TRUSTED_PROXIES=127.0.0.1) and replaces any forwarding header the client sent:
+#     mcp.{$CBASE_MAC_DOMAIN} {
+#         import access_log
+#         reverse_proxy 127.0.0.1:8642 {
+#             header_up -Forwarded
+#             header_up X-Forwarded-For {client_ip}
+#         }
+#     }
+#
+# An app under a path prefix of the public name (https://<name>/openloops; RUNBOOK.md "Under a path prefix") is one
+# file in /etc/cbase-mac/sites, made from mac_app.caddy by mac_app.sh, which the public name's block imports below.
+# A glob that matches no file imports nothing, so the block serves the same with no app installed.
+
+# The tunnel's door (mac_tunnel.sh, MAC_RUNBOOK.md "The Cloudflare Tunnel"): cloudflared on this Mac hands it
+# every request a visitor made to https://{$CBASE_MAC_DOMAIN} at Cloudflare, over plain HTTP on loopback. Only this
+# listener believes the visitor's address that Cloudflare names in Cf-Connecting-IP, and only from cloudflared on
+# 127.0.0.1; {client_ip} is then the visitor (the app snippets pass it on as X-Forwarded-For), and on every other
+# listener it is the peer itself, as {remote_host} was. Cloudflare sets Cf-Connecting-IP on every request and
+# replaces any the client sent. With no tunnel installed nothing connects here, and the listener costs nothing.
+{
+    servers 127.0.0.1:8780 {
+        trusted_proxies static 127.0.0.1/32
+        client_ip_headers Cf-Connecting-IP
+    }
+}
+
+# One line per request, in its own file. Caddy caps it itself: past 5 MiB it starts a new file and keeps the
+# last 2 old ones, gzipped. (The watchdog caps cbase-mac-caddy.log, Caddy's own messages, which launchd writes.)
+(access_log) {
+    log {
+        output file {$HOME}/Library/Logs/cbase-mac-caddy-access.log {
+            roll_size 5MiB
+            roll_keep 2
+        }
+        format console
+    }
+}
+
+# The public name's site, served the same by both doors: HTTPS on 443 straight from the router, and the tunnel's.
+(public_site) {
+    import access_log
+    import /etc/cbase-mac/sites/*.caddy
+    # Only / says the server is up; any other path no app serves is a 404, so a health check that
+    # reaches here instead of an app is told so.
+    respond / "{$CBASE_MAC_DOMAIN} is up" 200
+    respond 404
+}
+
+{$CBASE_MAC_DOMAIN} {
+    import public_site
+}
+
+# The tunnel's door: loopback only, plain HTTP (Cloudflare holds the visitor's HTTPS; cloudflared to Cloudflare is
+# its own TLS). The public name only, as cloudflared passes the visitor's Host on.
+http://{$CBASE_MAC_DOMAIN}:8780 {
+    bind 127.0.0.1
+    import public_site
+}
+
+# An app at the root of its own name (openloops.alexsave.com): one file in /etc/cbase-mac/hosts, made from
+# mac_app_host.caddy by mac_app.sh --host, each a site on the tunnel's door alone. Such a name has no block on 443, so
+# Caddy never asks Let's Encrypt for it: Cloudflare holds its HTTPS. A glob that matches no file imports nothing.
+import /etc/cbase-mac/hosts/*.caddy
+
+# Any other name at the tunnel's door (cloudflared routes only the names it serves here): turned away.
+http://:8780 {
+    bind 127.0.0.1
+    respond 404
+}
+
+# Plain HTTP. The public name moves to HTTPS (Caddy's own redirect would do it, but the catch-all below takes
+# its place, so the name says it here); Caddy still answers Let's Encrypt's challenges ahead of these routes.
+http://{$CBASE_MAC_DOMAIN} {
+    import access_log
+    redir https://{host}{uri} 308
+}
+
+# Any other name, or none: scanners that knock on the bare address. Logged, then turned away.
+http:// {
+    import access_log
+    respond 404
+}

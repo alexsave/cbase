@@ -56,10 +56,15 @@ real=$(command -v caddy || echo /opt/homebrew/bin/caddy)
 if [ -x "$real" ]; then
     mkdir -p "$tmp/sites" "$tmp/hosts"
     sed -e "s|import /etc/cbase-mac/sites/\*\.caddy|import $tmp/sites/*.caddy|" -e "s|import /etc/cbase-mac/hosts/\*\.caddy|import $tmp/hosts/*.caddy|" \
-        "$here/mac_Caddyfile" > "$tmp/good"
+        "$here/mac_Caddyfile_public" > "$tmp/good"
     echo old > "$tmp/Caddyfile"
     install_caddyfile "$tmp/good" "$tmp/Caddyfile" "$real" us-east-3.example.com "$tmp/stage2"; rc=$?
-    check "the real caddy accepts mac_Caddyfile" "$rc $(cmp -s "$tmp/good" "$tmp/Caddyfile" && echo installed)" "0 installed"
+    check "the real caddy accepts mac_Caddyfile_public" "$rc $(cmp -s "$tmp/good" "$tmp/Caddyfile" && echo installed)" "0 installed"
+    # The default form names no public name: mac_setup.sh passes it an empty one.
+    sed -e "s|import /etc/cbase-mac/hosts/\*\.caddy|import $tmp/hosts/*.caddy|" "$here/mac_Caddyfile" > "$tmp/door"
+    echo old > "$tmp/Caddyfile.d"
+    install_caddyfile "$tmp/door" "$tmp/Caddyfile.d" "$real" "" "$tmp/stage4"; rc=$?
+    check "the real caddy accepts mac_Caddyfile (tunnel only) with no public name" "$rc $(cmp -s "$tmp/door" "$tmp/Caddyfile.d" && echo installed)" "0 installed"
     echo "this is { not a site" > "$tmp/sites/broken.caddy"
     install_caddyfile "$tmp/good" "$tmp/Caddyfile.b" "$real" us-east-3.example.com "$tmp/stage3" 2>/dev/null; rc=$?
     check "the real caddy refuses it with a broken site file, and it is not installed" "$rc $([ -e "$tmp/Caddyfile.b" ] && echo installed)" "1 "

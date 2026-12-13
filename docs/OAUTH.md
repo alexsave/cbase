@@ -282,8 +282,8 @@ The settings:
 
 ### 4.1 Behind a path prefix
 
-An app can be served under a path of a shared host, for example `https://us-east-3.alexsave.com/openloops`, by a reverse proxy that strips the prefix.
-`CBASE_PUBLIC_URL` is then written with the prefix, `https://us-east-3.alexsave.com/openloops`, and it is the issuer.
+An app can be served under a path of a shared host, for example `https://shared.example.com/openloops`, by a reverse proxy that strips the prefix.
+`CBASE_PUBLIC_URL` is then written with the prefix, `https://shared.example.com/openloops`, and it is the issuer.
 Every URL the server writes is built from it:
 
 | What | URL |
@@ -312,7 +312,7 @@ The proxy sets the client's address for serve as in RUNBOOK.md section 6 (`CBASE
 A Caddyfile for it, validated with `caddy validate` (Caddy 2.11.9):
 
 ```
-us-east-3.alexsave.com {
+shared.example.com {
     handle_path /openloops/* {
         reverse_proxy 127.0.0.1:8642 {
             header_up -Forwarded

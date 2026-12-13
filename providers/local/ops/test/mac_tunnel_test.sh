@@ -152,7 +152,7 @@ fresh() {
     mkdir -p "$root/etc/cbase-mac/sites" "$root/home" "$tmp/dns"
     echo us-east-3.example.com > "$root/etc/cbase-mac/domain"
     echo 203.0.113.7 > "$tmp/dns/us-east-3.example.com"
-    sed 's|import /etc/cbase-mac/sites/\*\.caddy|import '"$tmp"'/sites/*.caddy|' "$here/mac_Caddyfile" > "$root/etc/cbase-mac/Caddyfile"
+    sed 's|import /etc/cbase-mac/sites/\*\.caddy|import '"$tmp"'/sites/*.caddy|' "$here/mac_Caddyfile_public" > "$root/etc/cbase-mac/Caddyfile"
     sed -e 's|__NAME__|openloops|g' -e 's|__PREFIX__|/openloops|g' -e 's|__PORT__|8642|g' "$here/mac_app.caddy" \
         > "$root/etc/cbase-mac/sites/openloops.caddy"
     touch "$FAKE_LOG"

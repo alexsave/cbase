@@ -288,7 +288,7 @@ Every shell command below was run against that example on a laptop, with `127.0.
 The machine needs a public hostname that resolves to it, and ports 80 and 443 open to the internet (the proxy gets its certificate over them).
 `CBASE_PUBLIC_URL` is that name written the way a person types it into Claude, minus the resource path: `https://mcp.example.com`.
 It is the OAuth issuer, every URL in the metadata is built from it, and a client compares it with the URL it was given, so it must be `https` and spell the host exactly as the connector's URL does.
-An app served under a path prefix of a shared host writes the prefix too (`https://us-east-3.alexsave.com/openloops`; see "Under a path prefix").
+An app served under a path prefix of a shared host writes the prefix too (`https://shared.example.com/openloops`; see "Under a path prefix").
 Outside dev mode boot enforces this: it refuses to serve, with a sentence, unless the value is `https://` in lowercase, a host with an optional port and an optional path of letters, digits and `-` `.` `_` `~`, with no userinfo, trailing slash, query or fragment.
 `CBASE_LISTEN=127.0.0.1:8642` keeps serve on loopback, where only the proxy reaches it.
 
@@ -350,14 +350,14 @@ List only what you run: every address in the list is trusted to name any client.
 
 ### Under a path prefix
 
-One host can serve several apps, each under its own prefix: `https://us-east-3.alexsave.com/openloops` for this app.
-The proxy strips the prefix before the app, and `CBASE_PUBLIC_URL=https://us-east-3.alexsave.com/openloops` makes every URL the app writes carry it (the forms, the endpoints, the issuer and the resource).
+One host can serve several apps, each under its own prefix: `https://shared.example.com/openloops` for this app.
+The proxy strips the prefix before the app, and `CBASE_PUBLIC_URL=https://shared.example.com/openloops` makes every URL the app writes carry it (the forms, the endpoints, the issuer and the resource).
 The two metadata documents are the exception, because RFC 9728 section 3.1 and RFC 8414 section 3.1 put the well-known segment between the host and the path: a client asks the host for `/.well-known/oauth-protected-resource/openloops/mcp` and `/.well-known/oauth-authorization-server/openloops`, and the proxy hands those two to the app unchanged.
-`curl -si -X POST https://us-east-3.alexsave.com/openloops/mcp` then answers `401` with a `WWW-Authenticate` that names `https://us-east-3.alexsave.com/.well-known/oauth-protected-resource/openloops/mcp`.
+`curl -si -X POST https://shared.example.com/openloops/mcp` then answers `401` with a `WWW-Authenticate` that names `https://shared.example.com/.well-known/oauth-protected-resource/openloops/mcp`.
 The Caddyfile (`caddy validate` answered "Valid configuration" for it, Caddy 2.11.9), with the same two `header_up` lines as above:
 
 ```
-us-east-3.alexsave.com {
+shared.example.com {
     handle_path /openloops/* {
         reverse_proxy 127.0.0.1:8642 {
             header_up -Forwarded

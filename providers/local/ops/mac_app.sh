@@ -1,7 +1,7 @@
 #!/bin/bash
 # mac_app.sh - a cbase app on the Mac server (MAC_RUNBOOK.md "Running a cbase app"): its binary, its env file, its
 # data directory, a LaunchDaemon that keeps it running at boot with nobody logged in, its log capped by the
-# watchdog, and its Caddy site under a path prefix of the public name.
+# watchdog, and its Caddy site at the root of its own name on the tunnel's door (--host NAME).
 #
 #   sudo providers/local/ops/mac_app.sh install <name> --binary PATH --port N [--prefix /<name>] [--host NAME] [--user $SUDO_USER]
 #   sudo providers/local/ops/mac_app.sh upgrade <name> --binary PATH
@@ -11,17 +11,20 @@
 # install puts each piece in place and leaves alone every piece that is already right, so it is re-run after any
 # change; upgrade swaps the binary by rename and restarts the job; remove takes out everything but the data
 # directory, the env file and the log; status prints the job's state, the log's last lines and the health check.
-# Every one of them ends with the health check through Caddy: https://<public name><prefix>/health.
+# Every one of them ends with the health check. An app with a host site asks its own name at the tunnel's door
+# (Host NAME, http://127.0.0.1:8780/health). An app with no host site asks the public name and its prefix.
 #
-# --host NAME also serves the app at the root of its own name (openloops.alexsave.com) on Caddy's tunnel door
-# (127.0.0.1:8780, mac_tunnel.sh), from mac_app_host.caddy into /etc/cbase-mac/hosts/<name>.caddy, and a new env file
-# then names https://NAME as CBASE_PUBLIC_URL (the issuer) and allows both origins, NAME's and the public name's,
-# whose prefix keeps working. An env file that exists is never rewritten: install says which lines to change by
-# hand, in two phases (the allowed origins first, the issuer once NAME answers from outside). An install without
-# --host leaves a host site that exists as it is; remove takes it out.
+# --host NAME serves the app at the root of its own name (openloops.alexsave.com) on Caddy's tunnel door
+# (127.0.0.1:8780, mac_tunnel.sh), from mac_app_host.caddy into /etc/cbase-mac/hosts/<name>.caddy. A new env file
+# then names https://NAME as CBASE_PUBLIC_URL (the issuer) and allows NAME's origin; with the public-name Caddyfile
+# it allows the public name's origin too, whose prefix keeps working. An env file that exists is never rewritten:
+# install says which lines to change by hand, in two phases (the allowed origins first, the issuer once NAME
+# answers from outside). An install without --host leaves a host site that exists as it is; remove takes it out.
 #
-# Needs mac_setup.sh run with the public name first: it installs Caddy (com.cbase.mac-caddy, whose plist names the
-# public name and HOME) and the main Caddyfile, which imports /etc/cbase-mac/sites/*.caddy.
+# Needs mac_setup.sh run first: it installs Caddy (com.cbase.mac-caddy) and the main Caddyfile. The default Caddyfile
+# (mac_Caddyfile) holds the tunnel's door and imports /etc/cbase-mac/hosts/*.caddy; install then needs --host. Only the
+# public-name Caddyfile (mac_Caddyfile_public, mac_setup.sh --public-name) imports /etc/cbase-mac/sites/*.caddy, where
+# an app under a path prefix of the public name has its site.
 #
 # --root DIR prefixes every path the script reads or writes, for the test (test/mac_app_test.sh): ownership is then
 # recorded in DIR/.mac_app_owners instead of set, and Caddy is not reloaded. MAC_APP_PATH and MAC_APP_CADDY point
@@ -191,10 +194,13 @@ env_url_host() { env_get CBASE_PUBLIC_URL "$1" | sed -n 's|^https://\([^/]*\).*|
 
 # The public name and Caddy's HOME, from the plist mac_setup.sh installed for Caddy.
 read_caddy_plist() {
-    [ -f "$ROOT$CADDY_PLIST" ] || die "$CADDY_PLIST is missing: run mac_setup.sh with the public name first"
+    [ -f "$ROOT$CADDY_PLIST" ] || die "$CADDY_PLIST is missing: run mac_setup.sh first"
+    # The tunnel-only Caddy names no public name: HOST is then empty.
     HOST="$(plutil -extract EnvironmentVariables.CBASE_MAC_DOMAIN raw -o - "$ROOT$CADDY_PLIST" 2>/dev/null)"
     CADDY_HOME="$(plutil -extract EnvironmentVariables.HOME raw -o - "$ROOT$CADDY_PLIST" 2>/dev/null)"
-    [[ $HOST =~ ^[A-Za-z0-9.-]+$ ]] || die "$CADDY_PLIST names no public name (CBASE_MAC_DOMAIN)"
+    [ -z "$HOST" ] || [[ $HOST =~ ^[A-Za-z0-9.-]+$ ]] || die "$CADDY_PLIST names a bad public name (CBASE_MAC_DOMAIN)"
+    PUBLIC_SITES=0
+    ! grep -qF "$SITES_IMPORT" "$ROOT$CADDYFILE" 2>/dev/null || PUBLIC_SITES=1
 }
 
 # The port and prefix: the env file's once it exists (it is what serve reads), the options' before.
@@ -316,6 +322,16 @@ door_health() {
     return 1
 }
 
+# The end of install, upgrade and status: an app with a host site asks its own name at the tunnel's door, and no other
+# name. An app with no host site asks the public name and its prefix. Asked once a second up to $1 times.
+app_health() {
+    if [ -f "$ROOT$HSNIP" ]; then
+        door_health "$1"
+    else
+        health "$1"
+    fi
+}
+
 reload_caddy() {
     if [ -n "$ROOT" ]; then
         echo "skipped under --root: caddy reload --config $CADDYFILE --adapter caddyfile"
@@ -326,8 +342,8 @@ reload_caddy() {
         || die "caddy reload failed; Caddy keeps the config it had"
 }
 
-# The main Caddyfile with the sites as they would be: the others as they are, this app's from $1 (and its host site
-# from $2, when given). A copy in the stage directory, so nothing live is touched; HOME is the stage too, so the access
+# The main Caddyfile with the sites as they would be: the others as they are, this app's from $1 (empty: it has no
+# site under the public name) and its host site from $2, when given. A copy in the stage directory, so nothing live is touched; HOME is the stage too, so the access
 # log validate opens is a scratch one.
 validate_sites() {
     local f
@@ -338,7 +354,7 @@ validate_sites() {
     for f in "$ROOT$CONF"/hosts/*.caddy; do
         [ -f "$f" ] && [ "$f" != "$ROOT$HSNIP" ] && cp "$f" "$STAGE/hosts/"
     done
-    cp "$1" "$STAGE/sites/$NAME.caddy"
+    [ -z "$1" ] || cp "$1" "$STAGE/sites/$NAME.caddy"
     if [ -n "${2:-}" ]; then
         cp "$2" "$STAGE/hosts/$NAME.caddy"
     elif [ -f "$ROOT$HSNIP" ]; then
@@ -346,11 +362,12 @@ validate_sites() {
     fi
     sed -e 's|import /etc/cbase-mac/sites/\*\.caddy|import '"$STAGE"'/sites/*.caddy|' \
         -e 's|import /etc/cbase-mac/hosts/\*\.caddy|import '"$STAGE"'/hosts/*.caddy|' "$ROOT$CADDYFILE" > "$STAGE/Caddyfile"
-    grep -qF "import $STAGE/sites/*.caddy" "$STAGE/Caddyfile" || die "could not point a copy of $CADDYFILE at the staged sites"
+    grep -qF "import $STAGE/hosts/*.caddy" "$STAGE/Caddyfile" || die "could not point a copy of $CADDYFILE at the staged hosts"
+    [ "$PUBLIC_SITES" = 0 ] || grep -qF "import $STAGE/sites/*.caddy" "$STAGE/Caddyfile" || die "could not point a copy of $CADDYFILE at the staged sites"
     if ! HOME="$STAGE/home" CBASE_MAC_DOMAIN="$HOST" "$CADDY" validate --config "$STAGE/Caddyfile" --adapter caddyfile \
         > "$STAGE/validate.out" 2>&1; then
         tail -5 "$STAGE/validate.out" >&2
-        die "caddy validate refused the Caddyfile with $SNIP; nothing was changed in Caddy"
+        die "caddy validate refused the Caddyfile with ${1:-$HSNIP}; nothing was changed in Caddy"
     fi
 }
 
@@ -373,20 +390,27 @@ do_install() {
         [[ $APP_HOST =~ ^[a-z0-9]([a-z0-9-]{0,62}\.)+[a-z]{2,63}$ ]] || die "--host '$APP_HOST' is not a lowercase hostname"
         [ "$APP_HOST" != "$HOST" ] || die "--host $APP_HOST is the public name itself: the app is under its prefix there"
         PUBLIC_URL="https://$APP_HOST"
-        ORIGINS="https://$APP_HOST,https://$HOST"
+        ORIGINS="https://$APP_HOST${HOST:+,https://$HOST}"
     else
+        [ "$PUBLIC_SITES" = 1 ] || die "$CADDYFILE serves apps at their own names only: pass --host NAME"
         PUBLIC_URL="https://$HOST$PREFIX"
     fi
     [ -x "$CADDY" ] || die "$CADDY is missing: brew install caddy"
     if [ -n "$APP_HOST" ] && ! grep -qF "$HOSTS_IMPORT" "$ROOT$CADDYFILE" 2>/dev/null; then
         die "$CADDYFILE does not $HOSTS_IMPORT: re-run mac_setup.sh to install the current mac_Caddyfile"
     fi
-    if ! grep -qF "$SITES_IMPORT" "$ROOT$CADDYFILE" 2>/dev/null; then
+    if [ "$PUBLIC_SITES" = 0 ]; then
+        :
+    elif ! grep -qF "$SITES_IMPORT" "$ROOT$CADDYFILE" 2>/dev/null; then
         die "$CADDYFILE does not $SITES_IMPORT: re-run mac_setup.sh to install the current mac_Caddyfile"
     fi
     local me="$APP_USER:$APP_GROUP" bin_changed plist_changed
 
-    step "$NAME: $BIN, its data in $DATA (user $APP_USER), port $PORT, https://$HOST$PREFIX${APP_HOST:+ and https://$APP_HOST}"
+    if [ "$PUBLIC_SITES" = 1 ]; then
+        step "$NAME: $BIN, its data in $DATA (user $APP_USER), port $PORT, https://$HOST$PREFIX${APP_HOST:+ and https://$APP_HOST}"
+    else
+        step "$NAME: $BIN, its data in $DATA (user $APP_USER), port $PORT, https://$APP_HOST"
+    fi
     ensure_dir 755 root:wheel /usr/local/cbase
     ensure_dir 755 root:wheel "$APP_DIR"
     ensure_dir 755 root:wheel "$APP_DIR/bin"
@@ -438,16 +462,21 @@ do_install() {
     put_file "$STAGE/plist" 644 root:wheel "$PLIST"
     plist_changed=$CHANGED
 
-    step "Caddy: $SNIP"
-    ensure_dir 755 root:wheel "$CONF/sites"
-    fill mac_app.caddy > "$STAGE/snippet"
-    if [ -n "$APP_HOST" ]; then
-        fill mac_app_host.caddy > "$STAGE/host"
-        validate_sites "$STAGE/snippet" "$STAGE/host"
+    if [ "$PUBLIC_SITES" = 1 ]; then
+        step "Caddy: $SNIP"
+        ensure_dir 755 root:wheel "$CONF/sites"
+        fill mac_app.caddy > "$STAGE/snippet"
+        if [ -n "$APP_HOST" ]; then
+            fill mac_app_host.caddy > "$STAGE/host"
+            validate_sites "$STAGE/snippet" "$STAGE/host"
+        else
+            validate_sites "$STAGE/snippet"
+        fi
+        put_file "$STAGE/snippet" 644 root:wheel "$SNIP"
     else
-        validate_sites "$STAGE/snippet"
+        fill mac_app_host.caddy > "$STAGE/host"
+        validate_sites "" "$STAGE/host"
     fi
-    put_file "$STAGE/snippet" 644 root:wheel "$SNIP"
     if [ -n "$APP_HOST" ]; then
         step "Caddy: $HSNIP (https://$APP_HOST through the tunnel's door)"
         ensure_dir 755 root:wheel "$CONF/hosts"
@@ -471,8 +500,7 @@ do_install() {
     reload_caddy
 
     step "Health"
-    health "$HEALTH_TRIES" || exit 1
-    door_health "$HEALTH_TRIES"
+    app_health "$HEALTH_TRIES" || exit 1
 }
 
 do_upgrade() {
@@ -496,8 +524,7 @@ do_upgrade() {
     launchctl kickstart -k "system/$LABEL" || die "launchctl could not restart $LABEL: is it loaded? run install"
 
     step "Health"
-    health "$HEALTH_TRIES" || exit 1
-    door_health "$HEALTH_TRIES"
+    app_health "$HEALTH_TRIES" || exit 1
 }
 
 do_remove() {
@@ -552,10 +579,7 @@ do_status() {
     step "$LOG (the last 20 lines)"
     tail -n 20 "$ROOT$LOG" 2>/dev/null
     step "Health"
-    local rc=0
-    health 1 || rc=1
-    door_health 1 || rc=1
-    return $rc
+    app_health 1
 }
 
 "do_$VERB"
