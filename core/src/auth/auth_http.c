@@ -67,18 +67,25 @@ static int account_code(int rc) {
     }
 }
 
-static void auth_failed(cb_http_res *res, int rc) {
+// The refusal of a failed account call. `retry_s` is the seconds a locked name has left (0: not
+// known, so 1): it is the Retry-After of the 429. `signin`: a wrong name or password is 401, as
+// for every name alike; on the routes that carry a token it stays 400, because a client reads
+// 401 there as "the token is bad" and signs in again.
+static void auth_failed_at(cb_http_res *res, int rc, int retry_s, bool signin) {
     int code = account_code(rc);
-    if (code)
+    if (code == CBW_ACCOUNT_E_TOO_MANY) cb_refuse_limited(res, retry_s, true);
+    else if (code)
         cb_refuse(res,
                   code == CBW_ACCOUNT_E_EXISTS || code == CBW_ACCOUNT_E_LINKED ? 409
-                  : code == CBW_ACCOUNT_E_TOO_MANY                             ? 429
                   : code == CBW_ACCOUNT_E_CLOSED                               ? 403
+                  : code == CBW_ACCOUNT_E_BAD_LOGIN && signin                  ? 401
                                                                                : 400,
                   CBW_WHY_ACCOUNT, code);
     else if (rc == CB_E_NOT_FOUND) cb_refuse(res, 401, CBW_WHY_AUTH, 0);   // the account behind the token is gone
     else cb_auth_http_failed(res, rc);
 }
+
+static void auth_failed(cb_http_res *res, int rc) { auth_failed_at(res, rc, 0, false); }
 
 static void send_session(cb_http_res *res, const cb_session *s) {
     uint8_t body[CB_AW_SESSION_MAX];
@@ -153,7 +160,7 @@ static void h_credentials(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res,
     int cn = cb_name_case(q.name, q.name_len, canon, sizeof canon);
     if (cn < 0 || cn > CBW_NAME_MAX) {
         OPENSSL_cleanse(pw, sizeof pw);
-        auth_failed(res, kind == CBW_SIGNUP ? CB_AUTH_E_BAD_USERNAME : CB_AUTH_E_BAD_LOGIN);
+        auth_failed_at(res, kind == CBW_SIGNUP ? CB_AUTH_E_BAD_USERNAME : CB_AUTH_E_BAD_LOGIN, 0, kind == CBW_SIGNIN);
         return;
     }
     if (cb_auth_name_email(account_domain(ctx), canon, (size_t)cn, email) < 0) {
@@ -171,9 +178,11 @@ static void h_credentials(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res,
         return;
     }
     cb_session s;
-    int rc = kind == CBW_SIGNUP ? cb_auth_signup(ctx->auth, email, pw, canon, &s) : cb_auth_signin(ctx->auth, email, pw, &s);
+    int retry_s = 0;
+    int rc = kind == CBW_SIGNUP ? cb_auth_signup(ctx->auth, email, pw, canon, &s)
+                                : cb_auth_signin_r(ctx->auth, email, pw, &s, &retry_s);
     OPENSSL_cleanse(pw, sizeof pw);
-    if (rc != CB_OK) auth_failed(res, rc);
+    if (rc != CB_OK) auth_failed_at(res, rc, retry_s, kind == CBW_SIGNIN);
     else send_session(res, &s);
     OPENSSL_cleanse(&s, sizeof s);
 }
@@ -230,10 +239,11 @@ static void h_password(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
         cb_refuse(res, 400, CBW_WHY_MALFORMED, 0);
         return;
     }
-    int rc = cb_auth_change_password(ctx->auth, &u, cur, pw);
+    int retry_s = 0;
+    int rc = cb_auth_change_password_r(ctx->auth, &u, cur, pw, &retry_s);
     OPENSSL_cleanse(cur, sizeof cur);
     OPENSSL_cleanse(pw, sizeof pw);
-    if (rc != CB_OK) auth_failed(res, rc);
+    if (rc != CB_OK) auth_failed_at(res, rc, retry_s, false);
     else cb_res_status(res, 204);
 }
 
