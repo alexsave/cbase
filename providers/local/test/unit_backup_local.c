@@ -1078,6 +1078,24 @@ static void a_restart_keeps_the_last_ok(void) {
     rig_close(&r);
 }
 
+// The same with daily copies off: the marker is still written after each backup, and a restart reads last_ok_ms.
+static void a_restart_keeps_the_last_ok_with_daily_copies_off(void) {
+    fresh();
+    rig r;
+    cb_backup_opts o = { .keep_days = 0 };
+    rig_open(&r, o, true);
+    T_EQ_INT(step(&r, at(2026, 12, 1, 10, 0, 0, 0)), 1);
+    rig_close(&r);
+    rig_open(&r, o, true);
+    cb_backup_status s;
+    cb_backup_get_status(r.b, &s);
+    T_EQ_INT(s.last_ok_ms, at(2026, 12, 1, 10, 0, 0, 0));
+    T_EQ_INT(s.last_daily_ms, 0);
+    T_EQ_INT(s.ok, 0);
+    T_EQ_INT(step(&r, at(2026, 12, 2, 10, 0, 0, 0)), 1);   // the restart backs up again
+    rig_close(&r);
+}
+
 // A crash after the marker says the day's daily and before the hook finished: the restart owes the hook, and its
 // first tick runs it, changed database or not. A marker lost with the day's file in a directory place owes it too.
 static void a_crash_before_the_hook_finished_runs_it_after_the_restart(void) {
@@ -1672,6 +1690,7 @@ int main(void) {
     T_RUN(a_restart_finds_the_day_in_the_marker_or_in_the_directory);
     T_RUN(a_restart_tells_the_last_daily_and_the_off_site_step);
     T_RUN(a_restart_keeps_the_last_ok);
+    T_RUN(a_restart_keeps_the_last_ok_with_daily_copies_off);
     T_RUN(a_crash_before_the_hook_finished_runs_it_after_the_restart);
     T_RUN(a_failed_hook_is_retried_until_it_succeeds_or_gives_up);
     T_RUN(a_crash_loop_during_the_hook_meets_the_cap);
