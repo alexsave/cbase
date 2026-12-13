@@ -324,7 +324,7 @@ static bool parse_day(const char *text, int64_t *day) {
 // never was. The hook's day is owed in it before the hook runs, so a crash during the run leaves the debt behind.
 static void marker_write(cb_backup *b) {
     char text[MARKER_MAX], day[40], owed[40] = "", tmp[sizeof b->marker + 8];
-    day_text(b->daily_day, day, sizeof day);
+    day_text(b->daily_day == INT64_MIN ? 0 : b->daily_day, day, sizeof day);   // no daily kept (copies off): day 0, before any real day
     if (b->hook_owed != INT64_MIN) day_text(b->hook_owed, owed, sizeof owed);
     pthread_mutex_lock(&b->mu);
     const cb_backup_status s = b->st;
@@ -395,9 +395,14 @@ static void marker_read(cb_backup *b) {
 // At cb_backup_configure: the last daily, the hook's last run and what it owes, so the status is the history's from
 // the start and the first tick pays the debt.
 static void seed_history(cb_backup *b) {
-    if (b->keep_days <= 0) return;
+    marker_read(b);   // with daily copies off too: the last good backup is in it
+    if (b->keep_days <= 0) {   // no dailies and no hook: the marker's day and debt mean nothing
+        b->daily_day = INT64_MIN;
+        b->hook_owed = INT64_MIN;
+        b->hook_tries = 0;
+        return;
+    }
     const int64_t today = day_of(b_now(b));
-    marker_read(b);
     if (b->dir[0]) {
         char key[300], path[1200];
         struct stat st;
@@ -733,7 +738,7 @@ int cb_backup_once(cb_backup *b) {
     pthread_mutex_unlock(&b->mu);
     CB_INFO(MOD, "backed up to %s in %lld ms (%d file(s) beside it)", b->key, (long long)((cb_mono_us() - t0) / 1000), n);
     // A backup that is not a daily writes the marker here, so its time survives a restart. A daily writes it below.
-    if (!daily_put && b->keep_days > 0 && b->daily_day != INT64_MIN) marker_write(b);
+    if (!daily_put) marker_write(b);
     if (daily_put) {
         const int64_t prev = b->daily_day;
         b->daily_day = day;
