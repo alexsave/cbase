@@ -1,22 +1,22 @@
 # Mutation checks: sign-in backoff for every name (SEC2)
 
-Status: PLANNED. The checks are not run yet. Fill in the results when they run.
-
 Change: a name with no account is counted by the same lock rule as one with an account.
 A refused sign-in is 429 with Retry-After for every name.
 A wrong name or password on /v1/auth/signin is 401.
 
-For each row: break the code, run the test, confirm it fails on the stated assertion, restore the code.
+Each row: the code was broken, the tests ran, the named assertion failed, and the code was restored.
+Mutation 10 first survived (no test caught it).
+The test signin_unknown_names_do_not_share_a_slot was added, and mutation 10 then failed it.
 
-| # | Break | Test that must fail | Assertion | Result |
-|---|-------|---------------------|-----------|--------|
-| 1 | In cb_auth_signin_r, a success does not clear the count (remove the signin_fails_clear call in verify_counted) | unit_auth signin_lockout | five free failures again after a success | not run |
-| 2 | check_password_at: skip unknown_count for an unknown name | unit_auth signin_lockout_same_for_unknown_names | ghost.rc[5 + 3j] is TOO_MANY | not run |
-| 3 | count_failure: remove the cap (no CB_AUTH_LOCK_MAX_MS) | unit_auth signin_lockout_same_for_unknown_names | retry of step 5 is 899 | not run |
-| 4 | unknown_locked: always return false | unit_auth signin_lockout_same_for_unknown_names and unit_auth_http rate_limits (DORA) | TOO_MANY / 429 at the seventh try | not run |
-| 5 | unknown_count: no eviction (stop adding when the table is full) | unit_auth signin_unknown_table_is_bounded | keep@ is not locked, or used is not CB_AUTH_UNKNOWN_SLOTS | not run |
-| 6 | unknown_count: evict the newest instead of the oldest | unit_auth signin_unknown_table_is_bounded | keep@ is TOO_MANY after one-more@ | not run |
-| 7 | auth_failed_at: BAD_LOGIN on sign-in answers 400 | unit_auth_http, unit_oidc, unit_auth_sqlite | 401 expected | not run |
-| 8 | auth_failed_at: BAD_LOGIN on the password route answers 401 | unit_auth_http password_change | 400 expected | not run |
-| 9 | auth_failed_at: TOO_MANY without Retry-After | unit_auth_http rate_limits | Retry-After 30 or 29 | not run |
-| 10 | unknown_count: key the slot by the first 8 bytes only (names share a slot) | unit_auth signin_lockout_same_for_unknown_names | ghost2 or real lock differs | not run |
+| # | Break | Test that failed | Assertion | Result |
+|---|-------|------------------|-----------|--------|
+| 1 | verify_counted: a success does not clear the count | unit_auth signin_lockout | unit_auth.c:389 BAD_LOGIN expected after a success | failed, as needed |
+| 2 | check_password_at: skip unknown_count | unit_auth signin_lockout_same_for_unknown_names; unit_auth_http rate_limits | unit_auth.c:481 real.rc == ghost.rc; unit_auth_http.c:337 i == 6 | failed, as needed |
+| 3 | count_failure: no cap on the lock | unit_auth signin_lockout and the same-for-unknown test | unit_auth.c:406 and :408 | failed, as needed |
+| 4 | unknown_locked: always false | unit_auth signin_lockout_same_for_unknown_names; unit_auth_http rate_limits | unit_auth.c:481; unit_auth_http.c:337 | failed, as needed |
+| 5 | unknown_count: no eviction when the table is full | unit_auth signin_unknown_table_is_bounded | unit_auth.c:551 keep@ is TOO_MANY | failed, as needed |
+| 6 | unknown_count: evict the newest slot | unit_auth signin_unknown_table_is_bounded | unit_auth.c:554 keep@ is TOO_MANY | failed, as needed |
+| 7 | auth_failed_at: BAD_LOGIN on sign-in answers 400 | unit_auth_http, unit_oidc | unit_auth_http.c:205, :207; unit_oidc.c:772 | failed, as needed |
+| 8 | auth_failed_at: BAD_LOGIN on the password route answers 401 | unit_auth_http password_change | unit_auth_http.c:239 400 expected | failed, as needed |
+| 9 | auth_failed_at: 429 without Retry-After | unit_auth_http rate_limits | unit_auth_http.c:339 and :351 Retry-After | failed, as needed |
+| 10 | unknown_count and unknown_locked: compare the first 8 bytes only | unit_auth signin_unknown_names_do_not_share_a_slot (new) | unit_auth.c:535 BAD_LOGIN expected for the second name | failed, as needed (after the test was added) |

@@ -524,6 +524,19 @@ static void signin_unknown_name_window(void) {
     teardown();
 }
 
+// Two names that share a long prefix are two slots: the lock of one is not the other's.
+static void signin_unknown_names_do_not_share_a_slot(void) {
+    setup();
+    cb_session x;
+    cb_auth_now = fake_now;
+    g_fake_now = 1700000000000LL;
+    for (int i = 0; i < CB_AUTH_FAIL_FREE + 1; i++) cb_auth_test_unknown_fail(ctx.auth, "shared-prefix-aaaa@foolish.cards", g_fake_now);
+    T_EQ_INT(cb_auth_signin(ctx.auth, "shared-prefix-aaaa@foolish.cards", "x", &x), CB_AUTH_E_TOO_MANY);
+    T_EQ_INT(cb_auth_signin(ctx.auth, "shared-prefix-bbbb@foolish.cards", "x", &x), CB_AUTH_E_BAD_LOGIN);
+    cb_auth_now = cb_now_ms;
+    teardown();
+}
+
 // The table of names with no account is bounded: any number of names uses CB_AUTH_UNKNOWN_SLOTS slots,
 // and the name heard from longest ago goes out first.
 static void signin_unknown_table_is_bounded(void) {
@@ -1254,6 +1267,7 @@ int main(void) {
     T_RUN(signin_lockout_same_for_unknown_names);
     T_RUN(signin_unknown_name_window);
     T_RUN(signin_unknown_table_is_bounded);
+    T_RUN(signin_unknown_names_do_not_share_a_slot);
     T_RUN(check_password_alone);
     T_RUN(refresh_rotates_and_reuse_revokes);
     T_RUN(logout_password_delete);
