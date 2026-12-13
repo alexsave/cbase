@@ -28,6 +28,8 @@ check "mac_Caddyfile_public is installed only in the branch that tests the publi
     "$(grep -B2 'CADDYFILE_SRC="\$HERE/mac_Caddyfile_public"' "$setup" | grep -c 'if \[ -n "\$DOMAIN" \]')" "1"
 check "the default branch installs mac_Caddyfile" "$(grep -c 'CADDYFILE_SRC="\$HERE/mac_Caddyfile"$' "$setup")" "1"
 check "a run with no public name removes the domain file" "$(grep -c 'rm -f "\$CONF_DIR/domain"' "$setup")" "1"
+check "the plist gets CBASE_MAC_DOMAIN only when a public name is given" \
+    "$(grep -B1 'plutil -insert EnvironmentVariables.CBASE_MAC_DOMAIN' "$setup" | grep -c 'if \[ -n "\$DOMAIN" \]')" "1"
 check "the plist template names no public name" "$(grep -c 'CBASE_MAC_DOMAIN</key>' "$here/mac_caddy.plist")" "0"
 
 check "no script, template, Caddyfile or test of providers/local/ops names the old public name (the runbook's record of the move aside)" \

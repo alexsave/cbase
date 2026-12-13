@@ -10,7 +10,7 @@
 # upgrade swaps the binary by rename (a new inode, no temp file left) and calls kickstart -k, and fails when the
 # health check does; remove takes out the plist, the snippet, the binary and the capped-logs line and keeps the
 # data and the env file; a bad prefix, a bad name and a port another app's env file holds are refused before
-# anything is written; a Caddyfile that does not import the sites, and a snippet that fails validation, are
+# anything is written; a Caddyfile that does not import the sites (read as tunnel-only), and a snippet that fails validation, are
 # refused; status prints the job's state, the log's last lines and the health check. With Caddy installed, the
 # real caddy validates the main Caddyfile with the installed snippet (copies in the scratch directory, never the
 # live config), and refuses a broken site file.
@@ -286,8 +286,9 @@ unset FAKE_CADDY_RC
 run remove third > /dev/null
 cp "$root/etc/cbase-mac/Caddyfile" "$tmp/Caddyfile.kept"
 grep -v 'import /etc/cbase-mac/sites/' "$tmp/Caddyfile.kept" > "$root/etc/cbase-mac/Caddyfile"
-check "a Caddyfile that does not import the sites is refused, saying to re-run mac_setup.sh" \
-    "$(run install fourth --binary "$tmp/cbase-v1" --port 8703 --user "$me") $(out_has 're-run mac_setup.sh')" "1 yes"
+# A Caddyfile with no sites import is read as the tunnel-only form: an install with no --host is refused.
+check "a Caddyfile that does not import the sites is refused, saying to pass --host" \
+    "$(run install fourth --binary "$tmp/cbase-v1" --port 8703 --user "$me") $(out_has 'pass --host NAME')" "1 yes"
 cp "$tmp/Caddyfile.kept" "$root/etc/cbase-mac/Caddyfile"
 run remove fourth > /dev/null
 
