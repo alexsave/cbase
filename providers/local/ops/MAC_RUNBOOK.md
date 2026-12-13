@@ -11,7 +11,7 @@ The first one is `us-east-3`.
 4. In the Tailscale admin console, open the machine and choose Disable key expiry.
 5. System Settings > Users & Groups > Automatically log in as: your account (offered once FileVault has finished decrypting).
 6. Once the setup's Verify block shows SSH password login off: in the Xfinity app (WiFi > View WiFi equipment > Advanced settings > Port forwarding), forward TCP 22 to this Mac.
-   The gateway holds 3 rules, so the plan is 22, 80 and 443; staging reaches cbase through Caddy on 443, not its own 8080.
+   Forward TCP 80 and 443 only for the public-name form (`mac_setup.sh --public-name NAME`, "The front door").
 7. Plug in power (and Ethernet, when there is a port for it), leave the lid open, and reboot once to prove it comes back: `sudo reboot`, then `ssh us-east-3` from another tailnet machine.
 
 ## State (2026-12-12)
@@ -19,6 +19,8 @@ The first one is `us-east-3`.
 `us-east-3` is a MacBook Pro 13" M1 (2020, `MacBookPro17,1`) on macOS 27.2.1, on Wi-Fi.
 Every root command asks for the user's password.
 
+The old public name `us-east-3.alexsave.com` was retired on 2026-12-13: its DNS record is deleted, Caddy has no site for it, and no script names it.
+openloops is served through the Cloudflare Tunnel at `openloops.alexsave.com`, and Caddy listens on `127.0.0.1` only.
 The DNS of `alexsave.com` is at Cloudflare since 2026-12-12 11:55 ET (name servers `lennox.ns.cloudflare.com` and `meadow.ns.cloudflare.com`, DS empty); Squarespace keeps the registration and the website.
 The `us-east-3` A record holds the house's public address of that day, 64.35.206.153, which changes with the provider.
 No `openloops` record exists yet: `mac_tunnel.sh install` creates it.
@@ -69,11 +71,22 @@ A session opened from the phone cannot do any of it.
 
 ## The front door
 
-Caddy (`com.cbase.mac-caddy`, from `mac_caddy.plist` and `mac_Caddyfile`) listens on 80 and 443 for the public name passed to `mac_setup.sh`, gets and renews its HTTPS certificate from Let's Encrypt by itself, and hands each name to its local service.
-It runs as the user, not root: it faces the internet, and its binary is under `/opt/homebrew`, which the user can change; macOS lets any user listen on 80 and 443.
-It needs the public name's A record to point at the house's IPv4 address and the router to forward TCP 80 and 443 to the Mac.
-Its log is `~/Library/Logs/cbase-mac-caddy.log`; its certificates are in `~/Library/Application Support/Caddy`.
-Every request, to the public name or to the bare address (scanners), goes on one line of `~/Library/Logs/cbase-mac-caddy-access.log`, which Caddy starts afresh past 5 MiB, keeping the last 2 gzipped.
+Caddy (`com.cbase.mac-caddy`, from `mac_caddy.plist` and `mac_Caddyfile`) has two forms.
+`mac_setup.sh` installs the tunnel-only form every time, unless it gets `--public-name`.
+A second argument without that option is refused, so a run of the old command line cannot open a public port.
+
+- The tunnel-only form (`mac_Caddyfile`, the default): Caddy listens on `127.0.0.1:8780` (the tunnel's door) and `127.0.0.1:2019` (the admin API), and on no other port.
+  It has no site on 80 or 443, no redirect, no `:80` catch-all and no certificate request (`auto_https off`).
+  Each app's own name is one file in `/etc/cbase-mac/hosts`, made by `mac_app.sh install --host`.
+  Any other name at the door gets 404.
+- The public-name form (`mac_Caddyfile_public`, only with `mac_setup.sh --public-name NAME`): Caddy listens on 80 and 443 for NAME, gets and renews its HTTPS certificate from Let's Encrypt, and also keeps the tunnel's door and the path-prefix sites of `/etc/cbase-mac/sites`.
+  It needs NAME's A record to point at the house's IPv4 address and the router to forward TCP 80 and 443 to the Mac.
+  It writes `/etc/cbase-mac/domain` and adds `CBASE_MAC_DOMAIN` to Caddy's plist; the tunnel-only run removes that file.
+
+Caddy runs as the user, not root: its binary is under `/opt/homebrew`, which the user can change.
+Its log is `~/Library/Logs/cbase-mac-caddy.log`.
+Every request goes on one line of `~/Library/Logs/cbase-mac-caddy-access.log`, which Caddy starts afresh past 5 MiB, keeping the last 2 gzipped.
+`mac_setup.sh` Verify checks, in the tunnel-only form, that nothing listens on 80 or 443 and that every Caddy socket is on `127.0.0.1`.
 
 ## The Cloudflare Tunnel
 
@@ -82,9 +95,9 @@ Where the router cannot forward 80 and 443 to the Mac, names are served through 
 Nothing connects in to the house.
 SSH and Screen Sharing stay on Tailscale.
 
-At a house whose router cannot forward ports, the public name's route through the router can only fail, and its check would keep every check-in on `/fail`, hiding a real alarm such as the tunnel down: `sudo touch /etc/cbase-mac/no-router` turns off the watchdog's A-record, router and Wi-Fi-address checks (the certificate check stays), and `mac_setup.sh`'s Verify skips the router line; delete the file where the router forwards again.
+At a house whose router cannot forward ports, the public name's route through the router can only fail, and its check would keep every check-in on `/fail`, hiding a real alarm such as the tunnel down: `sudo touch /etc/cbase-mac/no-router` turns off the watchdog's A-record, router and Wi-Fi-address checks, and `mac_setup.sh`'s Verify skips the router line; delete the file where the router forwards again.
 
-The server's own public name, `us-east-3.alexsave.com`, stays out of the tunnel unless `--public-name` says otherwise: it keeps its A record to the house, DNS only, so it is a way back that does not depend on Cloudflare, and the watchdog keeps every check of its own route (the A record, the router's door, the Wi-Fi address, its certificate).
+A public name that `mac_setup.sh --public-name` installed stays out of the tunnel unless `mac_tunnel.sh --public-name` says otherwise: it keeps its A record to the house, DNS only, and the watchdog keeps every check of its own route (the A record, the router's door, the Wi-Fi address).
 
 Cloudflare's side is done (2026-12-12 11:55 ET, the dispatcher with Alex): the zone `alexsave.com`, Free plan, its name servers set at Squarespace (the registrar) to Cloudflare's two.
 Every record is now changed at Cloudflare, never at Squarespace.
@@ -94,9 +107,9 @@ Every record is now changed at Cloudflare, never at Squarespace.
 | `alexsave.com` (the apex) | A | 198.185.159.144 | Squarespace's website |
 | `www` | CNAME | `ext-sq.squarespace.com` | Squarespace's website |
 | `_domainconnect` | CNAME | `_domainconnect.domains.squarespace.com` | Squarespace's |
-| `us-east-3` | A | the house's public address ("State"; "When the internet provider changes") | the Mac |
+| `us-east-3` | A | deleted on 2026-12-13 (the old name is retired) | none |
 
-All four are DNS only (grey cloud), so the website and the old name are served exactly as before.
+The first three are DNS only (grey cloud), so the website is served exactly as before.
 There was no MX, TXT or CAA record to keep.
 An app's own name gets its record, the only proxied one, from `mac_tunnel.sh install`; no script touches any other.
 
@@ -132,7 +145,7 @@ Check the zone from any machine: `dig +short NS alexsave.com @1.1.1.1` names the
 
 The tunnel's door:
 
-- Caddy serves the public name's site there as on 443 (the `public_site` snippet in `mac_Caddyfile`), and each app's own name (`/etc/cbase-mac/hosts`), over plain HTTP on loopback: Cloudflare holds the visitor's HTTPS, and cloudflared to Cloudflare is its own TLS.
+- Caddy serves each app's own name there (`/etc/cbase-mac/hosts`; the public-name form also serves the public name's site, the `public_site` snippet in `mac_Caddyfile_public`), over plain HTTP on loopback: Cloudflare holds the visitor's HTTPS, and cloudflared to Cloudflare is its own TLS.
 - Only that listener believes the visitor's address that Cloudflare names in `Cf-Connecting-IP`, and only from `127.0.0.1` (the `servers 127.0.0.1:8780` block): `{client_ip}` is the visitor there and the peer everywhere else, and the app sites pass it on as `X-Forwarded-For`, replacing any the client sent.
   So `cbase serve` (`CBASE_TRUSTED_PROXIES=127.0.0.1`) sees the real client, and its per-address limits work as before.
 - `test/mac_caddy_tunnel_test.sh` runs the real Caddyfile and site templates in a scratch Caddy and checks all of it, a WebSocket upgrade included.
@@ -162,7 +175,7 @@ What comes back by itself:
 | what | why |
 |---|---|
 | the tunnel (`openloops.alexsave.com`) | cloudflared only dials out, from whatever address the Mac has, so CGNAT and a changed address do not matter, and its DNS record names the tunnel, not the house. `edge-ip-version: auto` takes IPv4 or IPv6. |
-| Tailscale (SSH, Screen Sharing, the hosts line for the old name) | it dials out too, and the Mac keeps its Tailscale address |
+| Tailscale (SSH, Screen Sharing) | it dials out too, and the Mac keeps its Tailscale address |
 | the watchdog's status line | it asks for the house's address on every run (`ipv4=`) |
 
 Three things bring the tunnel back, each covering what the one before cannot:
@@ -192,29 +205,25 @@ After the switch:
      macOS uses another private Wi-Fi address on each network, so `/etc/cbase-mac/wifi-mac` must name the new one (`ifconfig en0 ether`), or go with the private address turned off.
      The watchdog then checks the A record, the forwards and the Wi-Fi address again, naming the new address in any alarm, and Caddy renews the old name's certificate by itself.
 
-## The old name over Tailscale, and its certificate
+## The old name is retired
 
-How `us-east-3.alexsave.com` reaches the Mac over Tailscale today (checked on the Mac on 2026-12-12 with `tailscale dns status`): not through MagicDNS.
-MagicDNS is on for the tailnet (suffix `tail1267a5.ts.net`), so `us-east-3` and `us-east-3.tail1267a5.ts.net` resolve to the Mac's Tailscale address, 100.79.167.97, on a device that uses Tailscale's DNS; but the tailnet has no split-DNS route for `alexsave.com` (its only route is `ts.net`), so the name itself resolves through public DNS, to the house's address, where the router forwards nothing.
-It works only on a client with a hosts line, `100.79.167.97 us-east-3.alexsave.com` (Alex's laptop, since 2026-12-03); Caddy then answers on 443 with the Let's Encrypt certificate for the name.
-
-That certificate expires on 2027-02-24, and Caddy renews it only through the router's ports 80 and 443, which are closed today (a router that forwards them again renews it by itself, and none of the below is needed).
-The watchdog checks in to `/fail` from 21 days before (2027-02-03), naming the date, while the public name is not in the tunnel.
-By 2027-02-01, Alex decides one of:
-
-1. Recommended: retire `us-east-3.alexsave.com` as a way to the apps. Over Tailscale use `https://us-east-3.tail1267a5.ts.net/openloops/` with Tailscale's own certificate: switch on HTTPS Certificates in the Tailscale admin console (DNS page; today the tailnet has none: `CertDomains` is empty), let Caddy's user fetch it from tailscaled (tailscaled's `TS_PERMIT_CERT_UID` set to vlad's uid in its launchd environment; check this against Tailscale's and Caddy's current documentation when doing it), and add a site for that name on 443 (Caddy gets and renews Tailscale certificates for `*.ts.net` names from tailscaled by itself, with no ports opened). The prefix site and the rollback then use that name.
-2. A certificate by DNS-01 for `us-east-3.alexsave.com` (no ports needed): a Caddy built with the Cloudflare DNS module (`xcaddy build --with github.com/caddy-dns/cloudflare`) and an API token scoped to the zone's DNS, kept like the other secrets. It keeps the name but adds a custom Caddy build and a token to keep.
-3. Caddy's internal CA for the name, Tailscale-only: free and portless, but every client must trust Caddy's root certificate.
-
-Until then the old name keeps working over Tailscale as it does today; after 2027-02-24, without one of the three, it does not (and neither does a rollback to it).
+`us-east-3.alexsave.com` was a public name with a Let's Encrypt certificate on 443.
+It was retired on 2026-12-13.
+Its DNS record is deleted, Caddy has no site for it, and no script, default or check names it.
+The watchdog has no check of its certificate.
+Over Tailscale, use `ssh us-east-3` and the Tailscale name `us-east-3.tail1267a5.ts.net`.
+The apps are at their own names through the tunnel.
+A rollback to the old name does not exist.
 
 ## An app at its own name
 
 An app can also be served at the root of a name of its own, `https://openloops.alexsave.com`, through the tunnel: no path prefix, so its issuer has no path, its OAuth metadata sits at the root where RFC 9728 and RFC 8414 put it for such an issuer, and Caddy hands it every request as it came.
 `mac_app.sh install <name> ... --host <its name>` writes the site from `mac_app_host.caddy` into `/etc/cbase-mac/hosts/<name>.caddy`, on Caddy's tunnel door alone (`127.0.0.1:8780`): the name has no block on 443, so Caddy never asks Let's Encrypt for it, and Cloudflare holds its HTTPS.
-The prefix site under the public name stays (`https://us-east-3.alexsave.com/openloops/`), for Tailscale and for a rollback; every verb takes the prefix from that installed site, since after the move `CBASE_PUBLIC_URL` holds none.
-A new env file names `CBASE_PUBLIC_URL=https://<its name>` and `CBASE_ALLOWED_ORIGINS=https://<its name>,https://<public name>`; an env file that exists is never rewritten, and install prints the lines to set by hand, in two phases (below).
-Install, upgrade and status check the health through Caddy on this Mac: on 443 with the public name, or, in tunnel mode, at the door (the 443 certificate may have run out); and at the door with the app's name as Host.
+With the tunnel-only Caddyfile (the default), `install` needs `--host` and writes no site under a prefix.
+With the public-name Caddyfile, a prefix site under the public name can stay beside the host site; every verb then takes the prefix from that installed site, since after the move `CBASE_PUBLIC_URL` holds none.
+A new env file names `CBASE_PUBLIC_URL=https://<its name>` and `CBASE_ALLOWED_ORIGINS=https://<its name>` (and the public name's origin, with the public-name Caddyfile); an env file that exists is never rewritten, and install prints the lines to set by hand, in two phases (below).
+Install, upgrade and status check the health of an app with a host site at the door with the app's name as Host (`http://127.0.0.1:8780/health`), and ask no other name.
+An app with no host site is asked through Caddy on this Mac with the public name and its prefix: on 443, or, in tunnel mode, at the door.
 Caddy is reloaded on every install.
 `remove` takes out both sites and the app's name from the watchdog's tunnel names, and says what is left at the tunnel and at Cloudflare.
 
@@ -231,7 +240,9 @@ What a name of its own changes for a cbase app (openloops, on cbase `1aa94082`):
 | OAuth tokens | a token's audience is `<issuer>/mcp` (docs/OAUTH.md), so when the issuer moves, tokens issued before are refused (`401 invalid_token`), and so are their refreshes: the connector is removed and added again at the new name | the same |
 | openloops' Google sign-in (`OL_GOOGLE_CLIENT_ID`) | its redirect URI is `CBASE_PUBLIC_URL` + `/v1/google/callback` (openloops `src/server/gconnect.c`), so `https://<its name>/v1/google/callback` must be an authorized redirect URI of the Google OAuth client before the issuer moves | the old URI stops being sent once it moves |
 
-The move of openloops to `openloops.alexsave.com` is this one table, in order; every step is Alex's, on us-east-3 unless it says otherwise.
+This table is the record of the move of openloops to `openloops.alexsave.com`, done on 2026-12-12 and 2026-12-13.
+The old name is retired since 2026-12-13, so the rollback, the old-name rows of "Checks from outside" and the old setup command of step 4 no longer apply.
+The move is this one table, in order; every step is Alex's, on us-east-3 unless it says otherwise.
 Stop at a step that does not show what it must, and go on only once it does.
 Nothing public changes before step 8, and the issuer not before step 11.
 Done before it, on 2026-12-12: Cloudflare's zone and settings ("The Cloudflare Tunnel"), and both Google redirect URIs (`https://openloops.alexsave.com/v1/google/callback` and the old one) in the OAuth client of `OL_GOOGLE_CLIENT_ID`; both stay registered.
@@ -298,17 +309,19 @@ Why step 10 replaces `~/ol-deploy.sh` (Alex's, not in this repo):
 
 ## Running a cbase app
 
-An app built on cbase runs on this Mac as a LaunchDaemon behind Caddy, under a path prefix of the public name: openloops is `https://us-east-3.alexsave.com/openloops`.
+An app built on cbase runs on this Mac as a LaunchDaemon behind Caddy, at the root of its own name through the tunnel: openloops is `https://openloops.alexsave.com`.
 `mac_app.sh` puts it there with one command, the same way every time.
 
 Quick start:
 
-1. `sudo providers/local/ops/mac_setup.sh us-east-3 us-east-3.alexsave.com`
-2. `sudo providers/local/ops/mac_app.sh install openloops --binary <the app's cbase build> --port 8642 --prefix /openloops`
-3. `curl https://us-east-3.alexsave.com/openloops/health`
+1. `sudo providers/local/ops/mac_setup.sh`
+2. `sudo providers/local/ops/mac_tunnel.sh install openloops.alexsave.com`
+3. `sudo providers/local/ops/mac_app.sh install openloops --binary <the app's cbase build> --port 8642 --host openloops.alexsave.com`
+4. `curl https://openloops.alexsave.com/health`
 
-Step 1 is needed once, for the Caddyfile that imports the apps' sites; `mac_app.sh` refuses to go on while the installed Caddyfile lacks that import.
-`--prefix` defaults to `/<name>`, and `--user` (the serving user) to the account that ran `sudo`.
+Step 1 is needed once, for the Caddyfile that imports the apps' host sites; `mac_app.sh` refuses to go on while the installed Caddyfile lacks that import.
+An app under a path prefix of a public name (`--prefix /<name>`, default `/<name>`) needs the public-name Caddyfile (`mac_setup.sh --public-name NAME`).
+`--user` (the serving user) defaults to the account that ran `sudo`.
 The prefix follows the issuer path rule of `CBASE_PUBLIC_URL`: one or more `/segment`, each of letters, digits, `-`, `.`, `_` and `~`, none `.` or `..`, no trailing slash.
 A port or a prefix that another app's env file already holds is refused.
 Then make the owner account against `http://127.0.0.1:8642` (RUNBOOK.md "Creating the owner account").
@@ -376,6 +389,6 @@ The watchdog's check-in is one plain-text POST, so a cbase endpoint on the VM ca
 ## Testing
 
 `make ops-test` runs `test/mac_watchdog_test.sh`: the watchdog against stub macOS commands, on Linux as on macOS.
-It runs `test/mac_tunnel_test.sh`, `mac_tunnel.sh` with `--root` against stub `cloudflared`, `launchctl`, `curl` and `dig` and a fake public DNS (macOS, for `plutil`), `test/mac_caddy_tunnel_test.sh`, the real Caddyfile and site templates in a scratch Caddy on spare loopback ports with a one-shot WebSocket stand-in (skipped without Caddy), `test/mac_setup_lib_test.sh`, the capped-logs list, the validated Caddyfile install and the public name's route of `mac_setup.sh`, and `test/mac_network_test.sh`, that no file holds the address of one house or provider.
+It runs `test/mac_tunnel_test.sh`, `mac_tunnel.sh` with `--root` against stub `cloudflared`, `launchctl`, `curl` and `dig` and a fake public DNS (macOS, for `plutil`), `test/mac_caddy_tunnel_test.sh`, the real Caddyfile and site templates in a scratch Caddy on spare loopback ports with a one-shot WebSocket stand-in (skipped without Caddy), `test/mac_caddy_door_only_test.sh`, the tunnel-only Caddyfile in a scratch Caddy (every socket on `127.0.0.1`, no site on 80 or 443; skipped without Caddy), `test/mac_setup_lib_test.sh`, the capped-logs list, the validated Caddyfile install and the public name's route of `mac_setup.sh`, and `test/mac_network_test.sh`, that no file holds the address of one house or provider.
 It also runs `test/mac_app_test.sh`: `mac_app.sh` with `--root` in a scratch directory, against stub `launchctl`, `caddy` and `curl`, on macOS (it needs `plutil`); with Caddy installed, the real `caddy validate` checks the main Caddyfile with the snippet, on copies in the scratch directory.
 After a change to `mac_setup.sh`, re-run it on the Mac and read its Verify block, then reboot and check in from another machine.

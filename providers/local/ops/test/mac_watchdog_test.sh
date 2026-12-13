@@ -46,13 +46,12 @@
 # dropped -> "tunnel mode: the /fail line names the app's name". An app's own name only in the tunnel (the public name
 # kept out): public_tunneled made always 1 -> "app name only: the public name's A record is still asked", "...
 # router door is still asked", "... a private Wi-Fi address still checks in to /fail"; the "!=" in the public_tunneled
-# loop made "=" -> "app name only: the public name's A record is still asked". The certificate: the checkend's "!"
-# dropped -> "a certificate that runs out within 21 days checks in to /fail"; CERT_WARN_DAYS made 0 -> the same;
-# CERT_WARN_DAYS made 60 -> "a certificate with 30 days left is not an alarm yet"; the
-# [ -n "$cert_end" ] guard dropped -> "no certificate to read is not an alarm here"; the public_tunneled guard
-# dropped -> "the public name in the tunnel: its certificate is not asked". no-router: its test dropped from
-# router_checks -> "no-router: the public name's A record is not asked", "... a router door that cannot answer ...";
-# the certificate's guard made router_checks -> "no-router: the certificate is still asked".
+# loop made "=" -> "app name only: the public name's A record is still asked".
+# The watchdog asks for no certificate (the old name's check ended 2026-12-13): the check put back into mac_watchdog.sh
+# (an openssl s_client of the domain on 127.0.0.1:443) -> "a certificate that ends within 10 days is not asked for, so no
+# alarm", "in tunnel mode no certificate is asked for", "with no public name no certificate is asked for" and
+# "no-router: no certificate is asked for". no-router: its test dropped from
+# router_checks -> "no-router: the public name's A record is not asked", "... a router door that cannot answer ...".
 # The stub bodies are written to files and expand when the stub runs, so they are single-quoted.
 # shellcheck disable=SC2016
 set -u
@@ -274,7 +273,7 @@ fresh; app_only; touch "$tmp/conf/no-router"; FAKE_FRONT=0 FAKE_MAC=de:cb:ad:ac:
 check "no-router: the public name's A record is not asked" "$(calls 'dig +short')" "0"
 check "no-router: the router's door is not asked" "$(calls 'resolve home')" "0"
 check "no-router: a router door that cannot answer and a private Wi-Fi address are not alarms" "$(checkin_url)" "https://hc.example/abc"
-check "no-router: the certificate is still asked" "$(calls 'openssl s_client -connect 127.0.0.1:443 -servername home.example.com')" "1"
+check "no-router: no certificate is asked for" "$(calls 'openssl')" "0"
 check "no-router: the tunnel's names are still asked" "$(calls 'curl -fsS -m 10 -o /dev/null https://app.example.com/')" "1"
 
 fresh; app_only; touch "$tmp/conf/no-router"; export FAKE_CF_APP=0; run
@@ -297,27 +296,18 @@ fresh; echo "home.example.com" > "$tmp/conf/domain"; FAKE_IPV4=198.51.100.77; ru
 check "new provider with a router that forwards: the old A record is an alarm that names the new address" \
     "$(checkin_data | grep -c 'A record for home.example.com is 203.0.113.7 but the house is at 198.51.100.77: point it at 198.51.100.77')" "1"
 
-# ---- the public name's certificate ---------------------------------------------
-fresh; echo "home.example.com" > "$tmp/conf/domain"; run
-check "the certificate is asked of Caddy on this Mac, for the public name" "$(calls 'openssl s_client -connect 127.0.0.1:443 -servername home.example.com')" "1"
-check "a certificate with time left is not an alarm" "$(checkin_url)" "https://hc.example/abc"
-
-fresh; echo "home.example.com" > "$tmp/conf/domain"; export FAKE_CERT_LEFT_S=2592000; run
-check "a certificate with 30 days left is not an alarm yet" "$(checkin_url)" "https://hc.example/abc"
-
+# ---- no certificate check of any name ------------------------------------------
+# The old public name's certificate ran out through closed ports 80 and 443; that name is retired, and no name is asked
+# for a certificate. A domain file, a certificate that ends within 10 days and a stubbed openssl must change nothing.
 fresh; echo "home.example.com" > "$tmp/conf/domain"; export FAKE_CERT_LEFT_S=864000; run
-check "a certificate that runs out within 21 days checks in to /fail" "$(checkin_url)" "https://hc.example/abc/fail"
-check "the /fail line names the name, the date and the runbook" \
-    "$(checkin_data | grep -c 'the certificate for home.example.com expires Feb 24 19:07:02 2027 GMT (within 21 days)')" "1"
-
-fresh; echo "home.example.com" > "$tmp/conf/domain"; export FAKE_CERT_LEFT_S=864000 FAKE_CERT_END=""; run
-check "no certificate to read is not an alarm here" "$(checkin_url)" "https://hc.example/abc"
+check "a certificate that ends within 10 days is not asked for, so no alarm" "$(calls 'openssl') $(checkin_url)" "0 https://hc.example/abc"
+check "no check-in line names a certificate" "$(checkin_data | grep -c -i 'certificate')" "0"
 
 fresh; tunnel_mode; export FAKE_CERT_LEFT_S=864000; run
-check "the public name in the tunnel: its certificate is not asked" "$(calls 'openssl s_client')" "0"
+check "in tunnel mode no certificate is asked for" "$(calls 'openssl')" "0"
 
 fresh; export FAKE_CERT_LEFT_S=864000; run
-check "with no public name no certificate is asked" "$(calls 'openssl')" "0"
+check "with no public name no certificate is asked for" "$(calls 'openssl')" "0"
 
 fresh; echo "home.example.com" > "$tmp/conf/domain"; echo "us-east-3" > "$tmp/conf/tunnel"; run
 check "a tunnel file with no names left keeps the public name's router checks" "$(calls '--resolve home.example.com:443:203.0.113.7') $(calls 'dig +short')" "1 1"

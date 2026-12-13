@@ -2,9 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
     Caddy on the Mac server (mac_Caddyfile), a LaunchDaemon: up at boot, before anyone logs in, and restarted
-    when it exits. It runs as the user, not root: it faces the internet, its binary is under /opt/homebrew (which
-    the user can change), and macOS lets any user listen on 80 and 443. Its certificates live in the user's
-    ~/Library/Application Support/Caddy. mac_setup.sh fills in __USER__, __HOME__ and __DOMAIN__.
+    when it exits. It runs as the user, not root: its binary is under /opt/homebrew (which the user can change).
+    mac_setup.sh fills in __USER__ and __HOME__. With --public-name it also adds CBASE_MAC_DOMAIN to
+    EnvironmentVariables (mac_Caddyfile_public), and Caddy then faces the internet on 80 and 443, where macOS lets
+    any user listen; its certificates live in the user's ~/Library/Application Support/Caddy.
 -->
 <plist version="1.0">
 <dict>
@@ -25,8 +26,6 @@
     <dict>
         <key>HOME</key>
         <string>__HOME__</string>
-        <key>CBASE_MAC_DOMAIN</key>
-        <string>__DOMAIN__</string>
     </dict>
     <key>RunAtLoad</key>
     <true/>

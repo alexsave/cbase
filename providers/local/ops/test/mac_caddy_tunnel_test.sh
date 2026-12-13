@@ -1,5 +1,5 @@
 #!/bin/bash
-# mac_caddy_tunnel_test.sh - the real mac_Caddyfile and mac_app.caddy, run by the real caddy in a scratch directory
+# mac_caddy_tunnel_test.sh - the real mac_Caddyfile_public and mac_app.caddy, run by the real caddy in a scratch directory
 # on spare loopback ports (its HTTP and HTTPS ports moved there, an internal CA instead of Let's Encrypt, no admin
 # endpoint), with an echo site standing in for the app. Nothing live is touched: not /etc/cbase-mac, not the
 # running Caddy, not its certificates. Skipped without caddy.
@@ -13,7 +13,7 @@
 # through the door reaches the app as an upgrade, with the visitor's address, and its 101 comes back.
 #
 # Mutation checks (each made in turn, the test red on the assertion named, then restored): client_ip_headers
-# deleted from mac_Caddyfile -> "the door names the visitor Cloudflare names"; mac_app.caddy's {client_ip} put back
+# deleted from mac_Caddyfile_public -> "the door names the visitor Cloudflare names"; mac_app.caddy's {client_ip} put back
 # to {remote_host} -> the same; the servers block's listener address dropped (trust on every listener) ->
 # "HTTPS does not believe Cf-Connecting-IP"; the door's catch-all for other names deleted -> "the door turns other
 # names away"; the door's site block deleted -> "the scratch Caddyfile has no door" (its precheck); mac_app_host.caddy's
@@ -50,7 +50,7 @@ sed -e "s|__APP_HOST__|ws.test|g" -e "s|__PORT__|$WSP|g" -e "s|8780|$DOOR|g" "$h
 awk -v d="$tmp" -v h="$P80" -v s="$P443" '
     !done && $0 == "{" { print; print "    admin off"; print "    http_port " h; print "    https_port " s;
         print "    local_certs"; print "    skip_install_trust"; print "    storage file_system " d "/storage"; done = 1; next }
-    { print }' "$here/mac_Caddyfile" \
+    { print }' "$here/mac_Caddyfile_public" \
     | sed -e "s|import /etc/cbase-mac/sites/\*\.caddy|import $tmp/sites/*.caddy|" \
         -e "s|import /etc/cbase-mac/hosts/\*\.caddy|import $tmp/hosts/*.caddy|" -e "s|8780|$DOOR|g" > "$tmp/Caddyfile"
 cat >> "$tmp/Caddyfile" <<EOF

@@ -112,16 +112,23 @@ grp="$(id -gn)"
 host=us-east-3.example.test
 real_caddy="${MAC_APP_TEST_CADDY:-/opt/homebrew/bin/caddy}"
 
-# A server that mac_setup.sh has set up: the main Caddyfile and Caddy's plist, which names the host and HOME.
+# A server that mac_setup.sh --public-name has set up: the public-name Caddyfile and Caddy's plist, which names the
+# host and HOME. fresh_door is the default setup, the tunnel-only Caddyfile and a plist with no public name.
 fresh() {
     rm -rf "$root" "$tmp/loaded" "$FAKE_LOG"
     mkdir -p "$root/etc/cbase-mac" "$root/Library/LaunchDaemons" "$tmp/home"
-    cp "$here/mac_Caddyfile" "$root/etc/cbase-mac/Caddyfile"
-    sed -e "s|__USER__|$me|g" -e "s|__HOME__|$tmp/home|g" -e "s|__DOMAIN__|$host|g" "$here/mac_caddy.plist" \
+    cp "$here/mac_Caddyfile_public" "$root/etc/cbase-mac/Caddyfile"
+    sed -e "s|__USER__|$me|g" -e "s|__HOME__|$tmp/home|g" "$here/mac_caddy.plist" \
         > "$root/Library/LaunchDaemons/com.cbase.mac-caddy.plist"
+    plutil -insert EnvironmentVariables.CBASE_MAC_DOMAIN -string "$host" "$root/Library/LaunchDaemons/com.cbase.mac-caddy.plist"
     touch "$FAKE_LOG"
     unset FAKE_CURL_RC FAKE_CADDY_RC FAKE_CURL_BODY FAKE_CURL_CODE FAKE_CURL_DIRECT_BODY FAKE_CURL_DIRECT_CODE
     unset FAKE_CURL_DOOR_BODY FAKE_CURL_DOOR_CODE
+}
+fresh_door() {
+    fresh
+    cp "$here/mac_Caddyfile" "$root/etc/cbase-mac/Caddyfile"
+    plutil -remove EnvironmentVariables.CBASE_MAC_DOMAIN "$root/Library/LaunchDaemons/com.cbase.mac-caddy.plist"
 }
 run() { bash "$app" "$@" --root "$root" > "$tmp/out" 2>&1; echo $?; }
 calls() { grep -c -e "$1" "$FAKE_LOG"; }
@@ -351,8 +358,9 @@ fresh; host_install > /dev/null
 sed -i '' "s|^CBASE_PUBLIC_URL=.*|CBASE_PUBLIC_URL=https://$apphost|" "$root$ENVF"
 : > "$FAKE_LOG"
 check "upgrade after the issuer moved succeeds" "$(run upgrade openloops --binary "$tmp/cbase-v2")" "0"
-check "upgrade asks the health under the installed site's prefix" "$(calls "^curl .*https://$host/openloops/health\$")" "1"
-check "status after the issuer moved succeeds" "$(run status openloops) $(out_has "https://$host/openloops/health: ok")" "0 yes"
+check "upgrade of an app with a host site asks its own name at the door" "$(calls "^curl .*-H Host: $apphost http://127.0.0.1:8780/health\$")" "1"
+check "upgrade of an app with a host site does not ask the public name or its prefix" "$(calls "openloops/health\$") $(calls 'resolve ')" "0 0"
+check "status after the issuer moved succeeds, asking the app's own name" "$(run status openloops) $(out_has "$apphost (the tunnel's door, http://127.0.0.1:8780/health): ok")" "0 yes"
 check "install after the issuer moved keeps the site's prefix" "$(host_install) $(grep -c 'handle_path /openloops/\*' "$root$SNIP")" "0 1"
 run install olx --binary "$tmp/cbase-v1" --port 8720 --prefix /custom --host olx.example.test --user "$me" > /dev/null
 sed -i '' "s|^CBASE_PUBLIC_URL=.*|CBASE_PUBLIC_URL=https://olx.example.test|" "$root/etc/cbase-mac/apps/olx.env"
@@ -363,12 +371,14 @@ check "another app at the moved app's prefix is refused, by its site" \
     "$(run install second --binary "$tmp/cbase-v1" --port 8706 --prefix /openloops --user "$me") $(out_has "sites/openloops.caddy serves under it")" "1 yes"
 
 # ---- tunnel mode: Caddy asked through the door, not 443 -------------------------------------
+run install plain --binary "$tmp/cbase-v1" --port 8730 --user "$me" > /dev/null
 printf 'us-east-3\n%s\n' "$apphost" > "$root/etc/cbase-mac/tunnel"
 : > "$FAKE_LOG"
-check "status in tunnel mode succeeds" "$(run status openloops)" "0"
-check "in tunnel mode the health is asked at the door with the public name" "$(calls "^curl .*-H Host: $host http://127.0.0.1:8780/openloops/health\$")" "1"
+check "status in tunnel mode succeeds" "$(run status plain)" "0"
+check "in tunnel mode an app with no host site is asked at the door with the public name" "$(calls "^curl .*-H Host: $host http://127.0.0.1:8780/plain/health\$")" "1"
 check "in tunnel mode 443 is not asked" "$(calls 'resolve ')" "0"
 check "in tunnel mode the health line names the door" "$(out_has "(the tunnel's door, Host $host): ok")" "yes"
+run remove plain > /dev/null
 
 # ---- Caddy is always reloaded ---------------------------------------------------------------
 check "an install that changes nothing still reloads Caddy" "$(host_install) $(out_has 'skipped under --root: caddy reload')" "0 yes"
@@ -393,13 +403,32 @@ check "and still writes the host site" "$(exists $HSNIP)" "yes"
 fresh
 check "a --host that is not a lowercase hostname is refused" "$(run install openloops --binary "$tmp/cbase-v1" --port 8642 --host 'Bad_Name' --user "$me") $(exists $HSNIP)" "1 no"
 check "a --host that is the public name is refused" "$(run install openloops --binary "$tmp/cbase-v1" --port 8642 --host "$host" --user "$me") $(out_has 'is the public name itself')" "1 yes"
-grep -v 'import /etc/cbase-mac/hosts/' "$here/mac_Caddyfile" > "$root/etc/cbase-mac/Caddyfile"
+grep -v 'import /etc/cbase-mac/hosts/' "$here/mac_Caddyfile_public" > "$root/etc/cbase-mac/Caddyfile"
 check "a Caddyfile that does not import the hosts refuses --host" "$(host_install) $(out_has 'does not import /etc/cbase-mac/hosts/*.caddy')" "1 yes"
 
 fresh; host_install > /dev/null
 check "another app at the same name is refused" \
     "$(run install other --binary "$tmp/cbase-v1" --port 8700 --host "$apphost" --user "$me") $(out_has "the name $apphost is taken")" "1 yes"
 check "remove deletes the host site" "$(run remove openloops) $(exists $HSNIP)" "0 no"
+
+# ---- the tunnel-only Caddyfile (mac_setup.sh's default): the app is asked by its own name, and no other ----------------
+fresh_door
+check "an install with no --host is refused: this Caddyfile serves apps at their own names only" \
+    "$(install_openloops) $(out_has 'serves apps at their own names only') $(exists $SNIP) $(exists $HSNIP)" "1 yes no no"
+check "install --host succeeds with no public name" "$(host_install)" "0"
+check "no prefix site is written" "$(exists $SNIP) $(exists /etc/cbase-mac/sites)" "no no"
+check "the host site is written" "$(exists $HSNIP)" "yes"
+check "the host site is validated" "$(calls '^caddy validate')" "1"
+check "a new env file's issuer is the app's name" "$(env_val CBASE_PUBLIC_URL)" "https://$apphost"
+check "a new env file allows the app's origin alone" "$(env_val CBASE_ALLOWED_ORIGINS)" "https://$apphost"
+check "the health is the app's own name at the door" "$(out_has "$apphost (the tunnel's door, http://127.0.0.1:8780/health): ok, openloops ok")" "yes"
+check "no health is asked of a public name or on 443" "$(calls 'resolve ') $(calls 'https://')" "0 0"
+: > "$FAKE_LOG"
+check "upgrade asks its own name at the door" "$(run upgrade openloops --binary "$tmp/cbase-v2") $(calls "^curl .*-H Host: $apphost http://127.0.0.1:8780/health\$")" "0 1"
+check "upgrade asks no public name and no prefix" "$(calls 'resolve ') $(calls 'https://') $(calls 'openloops/health')" "0 0 0"
+check "status asks its own name at the door" "$(run status openloops) $(out_has "$apphost (the tunnel's door, http://127.0.0.1:8780/health): ok")" "0 yes"
+check "an upgrade fails when the app's own name does not answer as the app" "$(FAKE_CURL_DOOR_BODY='x is up' run upgrade openloops --binary "$tmp/cbase-v2") $(out_has 'is the host site loaded?')" "1 yes"
+check "remove succeeds" "$(run remove openloops) $(exists $HSNIP)" "0 no"
 
 echo "$asserts assertions, $fails failed"
 [ "$fails" -eq 0 ]

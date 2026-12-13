@@ -3,11 +3,13 @@
 # itself after any reboot, and is reached and watched from anywhere for months without anyone at the keyboard.
 # Idempotent: re-run it after any change. It asks questions, so run it in a Terminal window:
 #
-#   sudo providers/local/ops/mac_setup.sh [hostname] [public name]
+#   sudo providers/local/ops/mac_setup.sh [hostname] [--public-name NAME]
 #
-# The hostname defaults to us-east-3. The public name (for example us-east-3.example.com, an A record to the
-# house's address, with the router forwarding 80 and 443 to the Mac) turns on Caddy; without it Caddy is left off.
-# Where the router cannot forward, mac_tunnel.sh then serves the name through a Cloudflare Tunnel instead.
+# The hostname defaults to us-east-3. Caddy gets the tunnel-only Caddyfile (mac_Caddyfile): its door on 127.0.0.1:8780
+# and its admin API on 127.0.0.1:2019, and no other port. mac_tunnel.sh then serves the names through a Cloudflare
+# Tunnel, and mac_app.sh install --host puts an app at its own name. Every run keeps Caddy in this form.
+# --public-name NAME is the one way to the other form (mac_Caddyfile_public): HTTPS on 80 and 443 for NAME (an A
+# record to the house's address, with the router forwarding 80 and 443 to the Mac). Only that option opens those ports.
 #
 # Needs Homebrew's tailscale and batt installed first: brew install tailscale batt
 
@@ -16,8 +18,23 @@
 {
     set -u
 
-    NAME="${1:-us-east-3}"
-    DOMAIN="${2:-}"
+    NAME="us-east-3"
+    DOMAIN=""
+    if [ "${1:-}" ] && [ "${1:0:1}" != - ]; then
+        NAME="$1"
+        shift
+    fi
+    case "${1:-}" in
+        "") ;;
+        --public-name)
+            [ -n "${2:-}" ] || { echo "mac_setup.sh: --public-name needs a name" >&2; exit 1; }
+            DOMAIN="$2"
+            ;;
+        *)
+            echo "mac_setup.sh: unknown argument '$1'. Usage: mac_setup.sh [hostname] [--public-name NAME]" >&2
+            exit 1
+            ;;
+    esac
     HERE="$(cd "$(dirname "$0")" && pwd)"
     BREW=/opt/homebrew/bin/brew
     TAILSCALE=/opt/homebrew/bin/tailscale
@@ -222,33 +239,47 @@
         warn "$USER_HOME/.local/bin/claude is missing; install Claude Code and re-run"
     fi
 
-    step "Caddy on 80 and 443 (HTTPS for ${DOMAIN:-no public name}, its certificates by itself)"
-    if [ -n "$DOMAIN" ] && [ -x /opt/homebrew/bin/caddy ]; then
+    if [ -n "$DOMAIN" ]; then
+        step "Caddy on 80 and 443 (--public-name: HTTPS for $DOMAIN, its certificates by itself)"
+        CADDYFILE_SRC="$HERE/mac_Caddyfile_public"
+    else
+        step "Caddy on 127.0.0.1 only (the tunnel's door 8780, the admin API 2019)"
+        CADDYFILE_SRC="$HERE/mac_Caddyfile"
+    fi
+    if [ -x /opt/homebrew/bin/caddy ]; then
         # Validated with the installed site files before it goes in; the old one kept, and put back when Caddy does
         # not come up on the new one.
         CADDY_STAGE=$(mktemp -d)
-        if install_caddyfile "$HERE/mac_Caddyfile" "$CONF_DIR/Caddyfile" /opt/homebrew/bin/caddy "$DOMAIN" "$CADDY_STAGE"; then
-            echo "$DOMAIN" > "$CONF_DIR/domain"
-            sed -e "s|__USER__|$SUDO_USER|g" -e "s|__HOME__|$USER_HOME|g" -e "s|__DOMAIN__|$DOMAIN|g" \
-                "$HERE/mac_caddy.plist" > /Library/LaunchDaemons/com.cbase.mac-caddy.plist
+        if install_caddyfile "$CADDYFILE_SRC" "$CONF_DIR/Caddyfile" /opt/homebrew/bin/caddy "$DOMAIN" "$CADDY_STAGE"; then
+            if [ -n "$DOMAIN" ]; then
+                echo "$DOMAIN" > "$CONF_DIR/domain"
+            else
+                rm -f "$CONF_DIR/domain"
+            fi
+            sed -e "s|__USER__|$SUDO_USER|g" -e "s|__HOME__|$USER_HOME|g" \
+                "$HERE/mac_caddy.plist" > "$CADDY_STAGE/caddy.plist"
+            if [ -n "$DOMAIN" ]; then
+                plutil -insert EnvironmentVariables.CBASE_MAC_DOMAIN -string "$DOMAIN" "$CADDY_STAGE/caddy.plist"
+            fi
+            cp "$CADDY_STAGE/caddy.plist" /Library/LaunchDaemons/com.cbase.mac-caddy.plist
             chown root:wheel /Library/LaunchDaemons/com.cbase.mac-caddy.plist
             chmod 644 /Library/LaunchDaemons/com.cbase.mac-caddy.plist
             reload_job system com.cbase.mac-caddy /Library/LaunchDaemons/com.cbase.mac-caddy.plist
             n=0
-            until curl -s -o /dev/null -m 2 -H "Host: $DOMAIN" http://127.0.0.1:8780/ || [ $n -gt 15 ]; do
+            until curl -s -o /dev/null -m 2 http://127.0.0.1:8780/ || [ $n -gt 15 ]; do
                 sleep 1
                 n=$((n + 1))
             done
-            if ! curl -s -o /dev/null -m 2 -H "Host: $DOMAIN" http://127.0.0.1:8780/; then
+            if ! curl -s -o /dev/null -m 2 http://127.0.0.1:8780/; then
                 warn "Caddy does not answer on the new Caddyfile: putting the old one back"
                 restore_caddyfile "$CONF_DIR/Caddyfile" && reload_job system com.cbase.mac-caddy /Library/LaunchDaemons/com.cbase.mac-caddy.plist
             fi
         else
-            warn "caddy validate refused mac_Caddyfile with the installed sites; the installed Caddyfile is unchanged"
+            warn "caddy validate refused $(basename "$CADDYFILE_SRC") with the installed sites; the installed Caddyfile is unchanged"
         fi
         rm -rf "$CADDY_STAGE"
     else
-        echo "left off: pass the public name as the second argument, and brew install caddy"
+        echo "left off: brew install caddy"
     fi
 
     # The watchdog caps these (they outgrow newsyslog: their writers keep them open). The apps' logs, which
@@ -305,13 +336,16 @@
     check "Screen Sharing listens on Tailscale (pf turns the rest away; viewers also need the by-hand switch below)" "nc -z -G 2 \$($TAILSCALE ip -4) 5900"
     check "Low Power Mode on battery only" "pmset -g custom | awk '/Battery Power/ { b = 1 } /AC Power/ { b = 0 } b && /lowpowermode/ { print \$2 }' | grep -qx 1"
     check "Claude Remote Control loaded (just restarted, it can show spawn scheduled for 30 s)" "launchctl print gui/\$(id -u $SUDO_USER)/com.cbase.mac-claude | grep -qE 'state = (running|spawn scheduled)'"
-    if [ -n "$DOMAIN" ]; then
-        check "Caddy running" "launchctl print system/com.cbase.mac-caddy | grep -q 'state = running'"
+    check "Caddy running" "launchctl print system/com.cbase.mac-caddy | grep -q 'state = running'"
+    check "Caddy's tunnel door answers locally (127.0.0.1:8780, for mac_tunnel.sh)" "curl -s -m 10 -o /dev/null http://127.0.0.1:8780/"
+    if [ -z "$DOMAIN" ]; then
+        check "nothing listens on port 80 or 443" "! lsof -nP -iTCP:80 -iTCP:443 -sTCP:LISTEN | grep -q ."
+        check "Caddy listens on loopback only" "! lsof -nP -a -c caddy -iTCP -sTCP:LISTEN | awk 'NR > 1 { print \$9 }' | grep -vq '^127.0.0.1:'"
+    else
         # Two lines, so a failure says where: Caddy itself (its certificate, its site), asked on this Mac with
         # the public name pinned to 127.0.0.1; then the way in from the internet, which only the public
         # address tests (never pinned: a pinned check would pass with the router's forwards missing).
         check "Caddy serves https://$DOMAIN locally (its certificate and site, asked on 127.0.0.1)" "curl -fsS -m 20 --resolve $DOMAIN:443:127.0.0.1 https://$DOMAIN/"
-        check "Caddy's tunnel door answers locally (127.0.0.1:8780, for mac_tunnel.sh)" "curl -fsS -m 10 -H 'Host: $DOMAIN' http://127.0.0.1:8780/"
         case "$(public_route "$DOMAIN" "$CONF_DIR")" in
             tunnel)
                 check "https://$DOMAIN answers through Cloudflare (the tunnel serves it; mac_tunnel.sh status)" "curl -fsS -m 20 -D - -o /dev/null https://$DOMAIN/ | grep -qi '^cf-ray:'"

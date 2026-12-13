@@ -21,8 +21,7 @@
 #     Tailscale down, pf rules that do not load, the public name's A record not pointing at the house, the public
 #     name not answering through the router, Wi-Fi on an address other than its hardware one; in tunnel mode instead:
 #     cloudflared not connected after a restart, a name the tunnel serves not answering through Cloudflare; the router's
-#     checks stay for the public name unless the tunnel serves it too; the public name's certificate on 443 expiring
-#     within CERT_WARN_DAYS). The switch alerts when check-ins stop or fail. The line
+#     checks stay for the public name unless the tunnel serves it too). The switch alerts when check-ins stop or fail. The line
 #     carries the house's public IPv4 address (the router forwards 22 to the Mac) and the Mac's stable IPv6
 #     address, so the switch's dashboard shows where to SSH when Tailscale is down.
 #
@@ -43,7 +42,7 @@ WIFI_MAC_FILE="$CONF_DIR/wifi-mac"
 TUNNEL_FILE="$CONF_DIR/tunnel"
 # A router that cannot forward ports: while this file exists, the public name's route through the router is not
 # checked (its A record, the router's door, the Wi-Fi address its forwards follow), since it would only ever fail and
-# keep the check-in on /fail, hiding a real alarm. The certificate check stays. It says what the router can do, not
+# keep the check-in on /fail, hiding a real alarm. It says what the router can do, not
 # whose it is: no provider's address is written anywhere here, the house's is asked for on every run.
 NO_ROUTER_FILE="$CONF_DIR/no-router"
 TUNNEL_JOB=system/com.cbase.mac-tunnel
@@ -60,7 +59,6 @@ REBOOT_AFTER=6
 MIN_SECONDS_BETWEEN_REBOOTS=21600
 SHUTDOWN_BATTERY_PCT=8
 DISK_ALERT_PCT=90
-CERT_WARN_DAYS=21
 LOG_CAP_BYTES=5242880
 LOG_KEEP_BYTES=1048576
 
@@ -222,7 +220,7 @@ if [ -s "$TUNNEL_FILE" ]; then
     # The names the tunnel serves, as mac_tunnel.sh wrote them (none left after mac_app.sh removed the last app's).
     tunnel_names=$(tail -n +2 "$TUNNEL_FILE")
 fi
-# The public name goes through the router (its A record, the forwards, the Wi-Fi address they follow, Caddy's own
+# The public name goes through the router (its A record, the forwards, the Wi-Fi address they follow, Caddy's
 # certificate) unless the tunnel serves it too: an app's own name in the tunnel leaves the public name as it was.
 public_tunneled=0
 for name in $tunnel_names; do
@@ -294,19 +292,6 @@ if [ "$router_checks" = 1 ] && [ -n "$wdev" ]; then
         if [ -n "$hw_mac" ] && [ -n "$cur_mac" ] && [ "$hw_mac" != "$cur_mac" ]; then
             add_issue "Wi-Fi uses $cur_mac, not its hardware address $hw_mac: the router's port forwards miss it (System Settings > Wi-Fi > Details > Private Wi-Fi address: Off, OK, then Wi-Fi off and on)"
         fi
-    fi
-fi
-
-# ---- the public name's certificate ----------------------------------------------
-# Caddy renews the public name's Let's Encrypt certificate only through the router's ports 80 and 443. Where those
-# are closed it runs out: warn CERT_WARN_DAYS ahead, with the date, while the name goes through the
-# router. Asked of Caddy on this Mac (SNI the public name); no answer is not an alarm here (the front door says it).
-
-if [ "$public_tunneled" = 0 ] && [ -n "$domain" ]; then
-    cert=$(echo | openssl s_client -connect 127.0.0.1:443 -servername "$domain" 2>/dev/null)
-    cert_end=$(printf '%s\n' "$cert" | openssl x509 -noout -enddate 2>/dev/null | sed 's/^notAfter=//')
-    if [ -n "$cert_end" ] && ! printf '%s\n' "$cert" | openssl x509 -noout -checkend $((CERT_WARN_DAYS * 86400)) > /dev/null 2>&1; then
-        add_issue "the certificate for $domain expires $cert_end (within $CERT_WARN_DAYS days) and renews only through the router's ports 80 and 443: MAC_RUNBOOK.md \"The old name's certificate\""
     fi
 fi
 
