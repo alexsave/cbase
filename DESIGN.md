@@ -190,7 +190,7 @@ Owner: `core/src/auth/`.
   A consumed token presented again within 10 s of its first use is a retry of a lost answer and gets a sibling pair in the same session; later it is reuse, and the whole session is revoked.
 - A session is one row: a sign-in writes it, a refresh reads it, ending it is one write, and it ends by itself 180 days after it began.
   A token of an ended session or a deleted account is refused at once, not at its expiry.
-- Failed sign-ins are counted per account (`AUTHFAIL#`, a TTL'd row): after 5, each further one locks the account for 30 s, doubling to 15 minutes, and while locked a sign-in costs one read and no bcrypt; a name with no account is never counted.
+- Failed sign-ins are counted per account (`AUTHFAIL#`, a TTL'd row): after 5, each further one locks the account for 30 s, doubling to 15 minutes, and while locked a sign-in costs one read and no bcrypt; a name with no account is counted by the same rule in a table in memory (1024 names, the oldest out), so the refusal is the same for every name: 429 with Retry-After. A wrong name or password on `/v1/auth/signin` is 401.
 
 ## Module: oauth
 

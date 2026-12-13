@@ -918,9 +918,10 @@ static void the_whole_trip(void) {
         A(15, login_from(&pf, "198.51.100.2", "nobody-b", "wrong-wrong-wrong") == 401);              // B is not
         A(15, login_from(&pf, "203.0.113.9, 198.51.100.2", "nobody-c", "wrong-wrong-wrong") == 401); // the right-most entry that is no proxy: B
         A(15, login_from(&pf, NULL, "nobody-d", "wrong-wrong-wrong") == 401);                         // the peer (127.0.0.1) itself is not A either
-        // The per-account bucket (10 an 5 minutes) is every address's: the 11th attempt at one name is 429 from a new address.
+        // The count per name is every address's: six wrong tries at one name (5 free, the sixth locks it) and the
+        // seventh is 429 from a new address, a name with no account as one with an account.
         char other[32];
-        for (int i = 0; i < 10; i++) {
+        for (int i = 0; i < 6; i++) {
             snprintf(other, sizeof other, "198.51.100.%d", 100 + i);
             A(15, login_from(&pf, other, "nobody-same", "wrong-wrong-wrong") == 401);
         }
