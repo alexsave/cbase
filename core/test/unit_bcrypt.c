@@ -109,7 +109,7 @@ static int64_t cpu_ms(void) {
 // so a sign-in on the Lambda is not slow. Only the shipped flags can say that:
 // a build with -DCB_INSTRUMENTED (coverage, ASan; cbase/Makefile) is several
 // times slower for reasons that are not bcrypt's, and skips the bound. The best
-// of three, on a performance core where the OS offers one.
+// of up to 10 runs: the first run with hash and verify under 100 ms ends the loop.
 //
 // On macOS the same work costs 75 ms of CPU in a normal process and 86 to 115 ms
 // in a background process (a parent started under `taskpolicy -b` makes every
@@ -126,7 +126,17 @@ static void cost_ten_budget(void) {
 #endif
     char h[CB_BCRYPT_HASH_LEN + 1];
     int64_t hash_ms = INT64_MAX, verify_ms = INT64_MAX;
-    for (int i = 0; i < 3; i++) {
+    int runs = 0;
+#ifdef CB_INSTRUMENTED
+    const int max_runs = 3;
+#else
+    const int max_runs = 10;
+#endif
+    // Up to 10 runs, and the first run with both under 100 ms ends the loop. A real
+    // slowdown makes every run slow, so it still fails. Contention (a thread moved to
+    // an efficiency core) makes only some runs slow.
+    while (runs < max_runs) {
+        runs++;
         int64_t t0 = cpu_ms();
         T_EQ_INT(cb_bcrypt_hash("budget", CB_BCRYPT_COST, h), CB_OK);
         int64_t t1 = cpu_ms();
@@ -134,14 +144,17 @@ static void cost_ten_budget(void) {
         int64_t t2 = cpu_ms();
         if (t1 - t0 < hash_ms) hash_ms = t1 - t0;
         if (t2 - t1 < verify_ms) verify_ms = t2 - t1;
+#ifndef CB_INSTRUMENTED
+        if (hash_ms < 100 && verify_ms < 100) break;
+#endif
     }
     T_CHECK(strncmp(h, "$2b$10$", 7) == 0);
 #ifdef CB_INSTRUMENTED
-    printf("     bcrypt cost %d: hash %lld ms, verify %lld ms of CPU (best of 3; instrumented build, no budget)\n",
-           CB_BCRYPT_COST, (long long)hash_ms, (long long)verify_ms);
+    printf("     bcrypt cost %d: hash %lld ms, verify %lld ms of CPU (best of %d; instrumented build, no budget)\n",
+           CB_BCRYPT_COST, (long long)hash_ms, (long long)verify_ms, runs);
 #else
-    printf("     bcrypt cost %d: hash %lld ms, verify %lld ms of CPU (best of 3)\n", CB_BCRYPT_COST, (long long)hash_ms,
-           (long long)verify_ms);
+    printf("     bcrypt cost %d: hash %lld ms, verify %lld ms of CPU (best of %d runs)\n", CB_BCRYPT_COST, (long long)hash_ms,
+           (long long)verify_ms, runs);
     T_CHECK(hash_ms < 100);
     T_CHECK(verify_ms < 100);
 #endif
