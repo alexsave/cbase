@@ -20,6 +20,11 @@
 // CB_OK, or a CB_E_* with a sentence in err.
 int  cb_boot(cb_ctx *ctx, char *err, size_t cap);
 void cb_unboot(cb_ctx *ctx);
+// The one-instance lock on a database ("<db>.serve-lock", boot.c ONE INSTANCE): CB_OK when this process holds it (or
+// the database is no file), CB_E_STATE with a sentence when a running serve does. A subcommand that writes what a
+// running serve keeps in memory (cbase reset-user: its live sessions) takes it too, and so never runs beside one.
+int  cb_boot_claim_instance(const char *db, char *err, size_t cap);
+void cb_boot_release_instance(void);
 
 
 #endif

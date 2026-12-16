@@ -94,7 +94,9 @@ static void a_schema_10_database_upgrades(void) {
 
     // A database whose version is newer than the binary's is refused, as before.
     T_EQ_INT(sqlite3_open(g_db, &raw), SQLITE_OK);
-    T_EQ_INT(sqlite3_exec(raw, "PRAGMA user_version = 14;", NULL, NULL, NULL), SQLITE_OK);
+    char newer[64];
+    snprintf(newer, sizeof newer, "PRAGMA user_version = %d;", CB_SCHEMA_VERSION + 1);
+    T_EQ_INT(sqlite3_exec(raw, newer, NULL, NULL, NULL), SQLITE_OK);
     sqlite3_close(raw);
     T_CHECK(t_open_sqlite(g_db, &s) != CB_OK);
 }

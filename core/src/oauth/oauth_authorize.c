@@ -320,7 +320,9 @@ static void view_offer(cb_page_view *v, const passkey_offer *o) {
 // on it offers one, but on a 429: an address past its bucket is shown no new ceremony (and costs no write).
 // `typed` is the username to give back, and only step_login gives one, after the form's token passed: a plain link to a GET
 // fills in nothing. It is the same for a name that has an account and one that has none, so it tells nobody which it was.
-static void render_login(const cb_ctx *ctx, const azq *a, cb_http_res *res, int status, const char *error, int retry_s, const char *typed) {
+// `recovering`: the error is the recovery form's, which is shown open with it (and the name in it).
+static void render_login_x(const cb_ctx *ctx, const azq *a, cb_http_res *res, int status, const char *error, int retry_s, const char *typed,
+                           bool recovering) {
     uint8_t bind[32];
     char csrf[CB_OAUTH_FORM_TOKEN_MAX], host[256];
     bind_of(a, bind);
@@ -341,8 +343,13 @@ static void render_login(const cb_ctx *ctx, const azq *a, cb_http_res *res, int 
     v.login_name = typed;
     // A product that serves one person offers no sign-up once their account exists (auth.h cb_auth_signup_offered);
     // the store still refuses a sign-up step sent anyway (step_login's "Sign-up is closed").
-    v.offer_signup = ctx->cfg->oauth_allow_signup && ctx->app && ctx->app->account_domain && ctx->app->account_domain[0] &&
-                     cb_auth_signup_offered(ctx->auth);
+    const bool accounts = ctx->app && ctx->app->account_domain && ctx->app->account_domain[0];
+    v.offer_signup = ctx->cfg->oauth_allow_signup && accounts && cb_auth_signup_offered(ctx->auth);
+    // Invites (CBASE_SIGNUP_INVITES=1): "Create account" takes one, in a field of the same form. Recovery codes
+    // (CBASE_RECOVERY_CODES=1): "Use a recovery code", a form of its own. Off, the page is as it was, byte for byte.
+    v.ask_invite = v.offer_signup && cb_auth_invites_on(ctx->auth);
+    v.offer_recovery = accounts && cb_auth_recovery_on(ctx->auth);
+    v.recovery_open = recovering && v.offer_recovery;
     passkey_offer o;
     bool offer = passkeys_on(ctx) && status != 429 && passkey_offer_make(ctx, a, CB_PASSKEY_AUTHENTICATE, NULL, &o);
     if (offer) view_offer(&v, &o);
@@ -358,6 +365,10 @@ static void render_login(const cb_ctx *ctx, const azq *a, cb_http_res *res, int 
         snprintf(s, sizeof s, "%d", retry_s);
         cb_res_header(res, "Retry-After", s);
     }
+}
+
+static void render_login(const cb_ctx *ctx, const azq *a, cb_http_res *res, int status, const char *error, int retry_s, const char *typed) {
+    render_login_x(ctx, a, res, status, error, retry_s, typed, false);
 }
 
 // The consent page for the account that just signed in; `error` its visible line (a passkey that could not be added),
@@ -403,6 +414,42 @@ static void render_consent(const cb_ctx *ctx, const azq *a, cb_http_res *res, co
     cb_buf_free(&b);
 }
 
+// A page bound to one account by a form token of `kind` (the codes page, the new password page), drawn by `draw`.
+static void render_bound(const cb_ctx *ctx, const azq *a, cb_http_res *res, cb_oauth_form_kind kind, int64_t life_s,
+                         const cb_user_row *u, int status, const char *error, const cb_recovery_set *codes,
+                         void (*draw)(cb_buf *, const cb_page_view *)) {
+    uint8_t bind[32];
+    char csrf[CB_OAUTH_FORM_TOKEN_MAX], host[256];
+    bind_of(a, bind);
+    if (!cb_redirect_host(a->p.redirect_uri, host, sizeof host)) {
+        cb_page_notice(ctx, res, 400, BAD_LINK_HEAD, BAD_LINK_TEXT);
+        return;
+    }
+    if (!cb_oauth_form_token(ctx, kind, bind, u->id, now_s() + life_s, csrf, sizeof csrf)) {
+        send_server_page(ctx, res, CB_E_STATE);
+        return;
+    }
+    const char *list[CB_RECOVERY_CODES];
+    cb_page_view v;
+    fill_view(ctx, a, csrf, &v);
+    v.redirect_host = host;
+    v.username = u->username;
+    v.user_id = u->id;
+    v.error = error;
+    if (codes) {
+        for (int i = 0; i < codes->n && i < CB_RECOVERY_CODES; i++) list[i] = codes->code[i];
+        v.codes = list;
+        v.n_codes = codes->n < CB_RECOVERY_CODES ? codes->n : CB_RECOVERY_CODES;
+    }
+    cb_buf b;
+    cb_buf_init(&b);
+    draw(&b, &v);
+    cb_page_send(res, status, &b, a->p.redirect_uri, cb_page_face_parts(&v.face));
+    // The codes are in the answer now and nowhere else: the page's own copy goes.
+    if (b.p) OPENSSL_cleanse(b.p, b.len);
+    cb_buf_free(&b);
+}
+
 static const char ERR_MANY[] = "Too many attempts, try again later";
 
 // One from `kind`'s bucket for `key`, or false with the retry seconds.
@@ -436,6 +483,10 @@ void cb_oauth_h_authorize_get(cb_ctx *ctx, const cb_http_req *req, cb_http_res *
 // ---- POST ---------------------------------------------------------------------------------------------
 
 static const char ERR_LOGIN[] = "Wrong username or password";
+static const char ERR_INVITE[] = "That invite code does not work";
+static const char ERR_RECOVER[] = "Wrong username or recovery code";
+static const char ERR_SAME[] = "The two new passwords are not the same";
+static const char ERR_WEAK[] = "Choose a stronger password: at least 8 characters, and not a common one";
 
 static bool is_form(const cb_http_req *req) {
     const char *ct = cb_http_header_get(req, "content-type");
@@ -482,25 +533,33 @@ static void step_login(cb_ctx *ctx, azq *a, cb_http_res *res, const char *ip, bo
             render_login(ctx, a, res, 429, ERR_MANY, retry, p->username);
             return;
         }
-        cb_session s;
-        rc = named == 0 ? cb_auth_signup(ctx->auth, email, p->password, canon, &s) : CB_AUTH_E_BAD_USERNAME;
-        if (rc == CB_OK) {
-            // The account is made; its first-party session is not wanted here (the person has consented to nothing yet).
-            rc = cb_auth_user_row(ctx->auth, s.user.id, &row);
-            cb_auth_logout(ctx->auth, &s.user, CB_LOGOUT_LOCAL);
+        // No first-party session is made: the person has consented to nothing yet. With recovery codes on the
+        // account's codes are made in its own write, and shown once, on the next page.
+        cb_recovery_set codes;
+        memset(&codes, 0, sizeof codes);
+        cb_signup_opts o = { .invite = p->invite, .codes = cb_auth_recovery_on(ctx->auth) ? &codes : NULL, .row = &row };
+        rc = named == 0 ? cb_auth_signup_with(ctx->auth, email, p->password, canon, &o, NULL) : CB_AUTH_E_BAD_USERNAME;
+        if (rc == CB_OK && codes.n > 0) {
+            CB_INFO("oauth", "oauth signup: client %s: account made, its recovery codes shown", a->client.client_id);
+            render_bound(ctx, a, res, CB_OAUTH_FORM_CODES, CB_OAUTH_FORM_CODES_S, &row, 200, NULL, &codes, cb_page_codes);
+            OPENSSL_cleanse(&codes, sizeof codes);
+            return;
         }
-        OPENSSL_cleanse(&s, sizeof s);
+        OPENSSL_cleanse(&codes, sizeof codes);
         const char *msg = NULL;
         int status = 400;
         switch (rc) {
         case CB_OK: break;
         case CB_AUTH_E_EXISTS: msg = "That username is taken"; status = 409; break;
-        case CB_AUTH_E_WEAK_PASSWORD: msg = "Choose a stronger password: at least 8 characters, and not a common one"; break;
+        case CB_AUTH_E_WEAK_PASSWORD: msg = ERR_WEAK; break;
         case CB_AUTH_E_LONG_PASSWORD: msg = "That password is too long"; break;
         case CB_AUTH_E_BAD_USERNAME:
         case CB_AUTH_E_BAD_EMAIL: msg = "That username cannot be used"; break;
         case CB_AUTH_E_TOO_MANY: msg = ERR_MANY; status = 429; break;
         case CB_AUTH_E_CLOSED: msg = "Sign-up is closed"; status = 403; break;   // one person's server, who has their account
+        // Read before the name is: the same line whether or not the name is taken.
+        case CB_AUTH_E_INVITE: msg = ERR_INVITE; status = 403; break;
+        case CB_AUTH_E_FULL: msg = "Sign-up is full"; status = 403; break;   // CBASE_MAX_ACCOUNTS
         default: send_server_page(ctx, res, rc); return;
         }
         if (msg) {
@@ -525,6 +584,13 @@ static void step_login(cb_ctx *ctx, azq *a, cb_http_res *res, const char *ip, bo
         if (rc == CB_AUTH_E_TOO_MANY) {
             CB_INFO("oauth", "oauth login: client %s: account locked", a->client.client_id);
             render_login(ctx, a, res, 429, ERR_MANY, retry_s, p->username);
+            return;
+        }
+        if (rc == CB_AUTH_E_MUST_RESET) {
+            // The operator's one-time password, right: a new password before anything else, on a page whose
+            // token names the account (step_reset).
+            CB_INFO("oauth", "oauth login: client %s: one-time password accepted, a new one is asked for", a->client.client_id);
+            render_bound(ctx, a, res, CB_OAUTH_FORM_RESET, CB_OAUTH_FORM_RESET_S, &row, 200, NULL, NULL, cb_page_new_password);
             return;
         }
         if (rc != CB_OK) { send_server_page(ctx, res, rc); return; }
@@ -580,6 +646,111 @@ static void step_consent(cb_ctx *ctx, azq *a, cb_http_res *res) {
     CB_INFO("oauth", "oauth consent: client %s: allowed, code issued", a->client.client_id);
     redirect_to(res, a, NULL, NULL, code);
     OPENSSL_cleanse(code, sizeof code);
+}
+
+// ---- recovery codes and the operator's reset (docs/OAUTH.md "Invites, the account cap, recovery codes and the operator's reset") ----
+
+// The new password's line, or NULL when the two fields agree.
+static const char *new_password_refusal(const cb_oauth_params *p) {
+    size_t n1 = strlen(p->new_password), n2 = strlen(p->new_password2);
+    // Not a secret compared with a secret, but both are the person's password: compared in constant time all the same.
+    if (n1 != n2 || CRYPTO_memcmp(p->new_password, p->new_password2, n1) != 0) return ERR_SAME;
+    return NULL;
+}
+
+// step=recover: a recovery code and a new password sign the account in, and the answer is the consent page. Every
+// refusal of the code is one line, whatever the name; the form comes back open with the name as it was typed.
+static void step_recover(cb_ctx *ctx, azq *a, cb_http_res *res, const char *ip) {
+    int retry = 0;
+    const cb_oauth_params *p = &a->p;
+    uint8_t bind[32];
+    bind_of(a, bind);
+    if (!cb_oauth_form_verify(ctx, CB_OAUTH_FORM_LOGIN, p->csrf, bind, "", now_s())) {
+        CB_INFO("oauth", "oauth recover: client %s: form token refused", a->client.client_id);
+        expired_page(ctx, res);
+        return;
+    }
+    if (!within(CB_LIMIT_RECOVER_IP, ip, &retry)) {
+        render_login_x(ctx, a, res, 429, ERR_MANY, retry, p->username, true);
+        return;
+    }
+    const char *same = new_password_refusal(p);
+    if (same) { render_login_x(ctx, a, res, 400, same, 0, p->username, true); return; }
+    char canon[CBW_NAME_MAX * 2 + 8], email[CB_EMAIL_MAX + 1] = "";
+    int named = account_of(ctx, p->username, canon, sizeof canon, email);
+    if (named == -2) { send_server_page(ctx, res, CB_E_STATE); return; }
+    cb_user_row row;
+    int retry_s = 0;
+    int rc = named == 0 ? cb_auth_recover(ctx->auth, CB_RECOVER_CODE, email, canon, p->recovery_code, p->new_password, &row, NULL, &retry_s)
+                        : CB_AUTH_E_BAD_LOGIN;
+    const char *msg = NULL;
+    int status = 400;
+    switch (rc) {
+    case CB_OK: break;
+    case CB_AUTH_E_BAD_LOGIN: msg = ERR_RECOVER; status = 401; break;
+    case CB_AUTH_E_WEAK_PASSWORD: msg = ERR_WEAK; break;
+    case CB_AUTH_E_LONG_PASSWORD: msg = "That password is too long"; break;
+    case CB_AUTH_E_TOO_MANY: msg = ERR_MANY; status = 429; break;
+    default: send_server_page(ctx, res, rc); return;
+    }
+    if (msg) {
+        CB_INFO("oauth", "oauth recover: client %s: refused", a->client.client_id);
+        render_login_x(ctx, a, res, status, msg, rc == CB_AUTH_E_TOO_MANY ? retry_s : 0, p->username, true);
+        return;
+    }
+    CB_INFO("oauth", "oauth recover: client %s: recovery code accepted, password set", a->client.client_id);
+    render_consent(ctx, a, res, &row, 200, NULL);
+}
+
+// step=codes_saved: the person has written the codes down; the consent page, for the account the token names.
+static void step_codes_saved(cb_ctx *ctx, azq *a, cb_http_res *res) {
+    const cb_oauth_params *p = &a->p;
+    uint8_t bind[32];
+    bind_of(a, bind);
+    if (!p->user[0] || !cb_oauth_form_verify(ctx, CB_OAUTH_FORM_CODES, p->csrf, bind, p->user, now_s())) {
+        CB_INFO("oauth", "oauth codes: client %s: form token refused", a->client.client_id);
+        expired_page(ctx, res);
+        return;
+    }
+    cb_user_row u;
+    int rc = cb_auth_user_row(ctx->auth, p->user, &u);
+    if (rc == CB_E_NOT_FOUND) { expired_page(ctx, res); return; }
+    if (rc != CB_OK) { send_server_page(ctx, res, rc); return; }
+    render_consent(ctx, a, res, &u, 200, NULL);
+}
+
+// step=reset: the new password after the operator's one-time password, for the account the token names (the token
+// was made only after that password was checked). The answer is the consent page.
+static void step_reset(cb_ctx *ctx, azq *a, cb_http_res *res) {
+    const cb_oauth_params *p = &a->p;
+    uint8_t bind[32];
+    bind_of(a, bind);
+    if (!p->user[0] || !cb_oauth_form_verify(ctx, CB_OAUTH_FORM_RESET, p->csrf, bind, p->user, now_s())) {
+        CB_INFO("oauth", "oauth reset: client %s: form token refused", a->client.client_id);
+        expired_page(ctx, res);
+        return;
+    }
+    cb_user_row u;
+    int rc = cb_auth_user_row(ctx->auth, p->user, &u);
+    if (rc == CB_E_NOT_FOUND) { expired_page(ctx, res); return; }
+    if (rc != CB_OK) { send_server_page(ctx, res, rc); return; }
+    const char *msg = new_password_refusal(p);
+    if (!msg) {
+        rc = cb_auth_reset_finish(ctx->auth, p->user, p->new_password, &u);
+        switch (rc) {
+        case CB_OK: break;
+        case CB_AUTH_E_WEAK_PASSWORD: msg = ERR_WEAK; break;
+        case CB_AUTH_E_LONG_PASSWORD: msg = "That password is too long"; break;
+        case CB_AUTH_E_BAD_LOGIN: expired_page(ctx, res); return;   // the mark is gone: set already, or reset again
+        default: send_server_page(ctx, res, rc); return;
+        }
+    }
+    if (msg) {
+        render_bound(ctx, a, res, CB_OAUTH_FORM_RESET, CB_OAUTH_FORM_RESET_S, &u, 400, msg, NULL, cb_page_new_password);
+        return;
+    }
+    CB_INFO("oauth", "oauth reset: client %s: new password set", a->client.client_id);
+    render_consent(ctx, a, res, &u, 200, NULL);
 }
 
 // ---- the passkey steps ----------------------------------------------------------------------------
@@ -803,6 +974,9 @@ void cb_oauth_h_authorize_post(cb_ctx *ctx, const cb_http_req *req, cb_http_res 
     if (strcmp(step, "login") == 0) step_login(ctx, a, res, ip, false);
     else if (strcmp(step, "signup") == 0 && ctx->cfg->oauth_allow_signup) step_login(ctx, a, res, ip, true);
     else if (strcmp(step, "consent") == 0) step_consent(ctx, a, res);
+    else if (strcmp(step, "recover") == 0 && cb_auth_recovery_on(ctx->auth)) step_recover(ctx, a, res, ip);
+    else if (strcmp(step, "codes_saved") == 0 && cb_auth_recovery_on(ctx->auth)) step_codes_saved(ctx, a, res);
+    else if (strcmp(step, "reset") == 0) step_reset(ctx, a, res);
     else if (strcmp(step, "passkey") == 0 && passkeys_on(ctx)) step_passkey(ctx, a, req, res);
     else if (strcmp(step, "passkey_add") == 0 && passkeys_on(ctx)) step_passkey_add(ctx, a, req, res);
     else cb_page_notice(ctx, res, 400, BAD_LINK_HEAD, BAD_LINK_TEXT);   // no step, an unknown one, or sign-up or a passkey where it is off

@@ -34,6 +34,7 @@
 #include "ingress_process.h"
 #include "net/loop.h"
 #include "net/server.h"
+#include "signup_cli.h"
 #include "spawn.h"
 #include "util/clock.h"
 #include "util/err.h"
@@ -134,7 +135,8 @@ static void log_config_summary(const cb_config *cfg, const cb_provider *prov, co
 }
 
 static int usage(void) {
-    fprintf(stderr, "usage: cbase serve      (configuration from CBASE_* environment variables; see README.md)\n");
+    fprintf(stderr, "usage: cbase serve      (configuration from CBASE_* environment variables; see README.md)\n"
+                    "       cbase invite [n], cbase reset-user <name|id>   (sign-up invites, an account's reset: docs/OAUTH.md)\n");
     return 2;
 }
 
@@ -155,6 +157,7 @@ static void say_listening(const char *host, int port) {
 }
 
 int cb_process_main(const cb_provider *prov, const cb_app *app, int argc, char **argv) {
+    if (cb_signup_cli_is(argc, argv)) return cb_signup_cli(prov, app, argc, argv);   // cbase invite, cbase reset-user
     if (argc != 2 || strcmp(argv[1], "serve") != 0) return usage();
     cb_config cfg;
     char err[512];

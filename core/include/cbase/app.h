@@ -214,6 +214,15 @@ struct cb_app {
     // with Apple CBW_ACCOUNT_E_CLOSED for an identity no account has (the linked one still signs in).
     // The product's, never the deploy's: no setting turns it off. false (the default): any number.
     bool                 one_account;
+    // SIGN-UP AND RECOVERY (docs/OAUTH.md "Invites, the account cap, recovery codes and the operator's
+    // reset"): the product's defaults for CBASE_SIGNUP_INVITES, CBASE_MAX_ACCOUNTS and CBASE_RECOVERY_CODES
+    // (config.h), each overridden by its variable when that is given. signup_invites: a new account needs an
+    // invite the operator made. max_accounts: no account past this many (0: no cap). recovery_codes: a new
+    // account is given one-time recovery codes, shown once, and the login page and POST /v1/auth/recover take
+    // them. false and 0 (the defaults): as before these fields.
+    bool                 signup_invites;
+    int                  max_accounts;
+    bool                 recovery_codes;
     // Delete-account (docs/PLATFORM.md 2.5): the one implementation, which
     // the console's users/delete runs. CB_OK; a refusal's kernel code and
     // detail in *code and *detail. NULL: accounts are not deleted.

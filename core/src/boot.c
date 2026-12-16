@@ -40,7 +40,7 @@ static int soft(const char *what, int rc, char *err, size_t cap) {
 // so cbase-import and cbase-export beside a running serve are unaffected.)
 static int g_instance_fd = -1;
 
-static int claim_instance(const char *db, char *err, size_t cap) {
+int cb_boot_claim_instance(const char *db, char *err, size_t cap) {
     if (!db || !db[0] || strcmp(db, ":memory:") == 0) return CB_OK;
     char path[1100];
     snprintf(path, sizeof path, "%s.serve-lock", db);
@@ -55,7 +55,7 @@ static int claim_instance(const char *db, char *err, size_t cap) {
     return CB_OK;
 }
 
-static void release_instance(void) {
+void cb_boot_release_instance(void) {
     if (g_instance_fd >= 0) close(g_instance_fd);   // the flock goes with the descriptor
     g_instance_fd = -1;
 }
@@ -136,7 +136,7 @@ int cb_boot(cb_ctx *ctx, char *err, size_t cap) {
         if (!cfg->jwt_secret_generated) CB_INFO("boot", "CBASE_JWT_SECRET is set, and the app keeps no accounts: it is not used");
     } else {
         const char *store = cfg->store[0] ? cfg->store : prov->store;
-        if ((prov->flags & CB_PROV_ONE_PROCESS) && (rc = claim_instance(cfg->db_path, err, cap)) != CB_OK) return rc;
+        if ((prov->flags & CB_PROV_ONE_PROCESS) && (rc = cb_boot_claim_instance(cfg->db_path, err, cap)) != CB_OK) return rc;
         rc = cb_store_open_named(store, prov->store, cfg->db_path, cfg->table, &ctx->store);
         char what[40];
         snprintf(what, sizeof what, "store %s", store);
@@ -149,6 +149,9 @@ int cb_boot(cb_ctx *ctx, char *err, size_t cap) {
     // Accounts live in the store: a storeless app has none (and declares no auth routes: above).
     if (!storeless && (rc = soft("auth", cb_auth_new(ctx, &ctx->auth), err, cap)) != CB_OK) return rc;
     if (ctx->auth && (prov->flags & CB_PROV_ONE_PROCESS)) cb_auth_hold_sessions(ctx->auth);
+    // Sign-up's invites, its cap and recovery codes (config.h): the cap goes to the store, and a setting that is on
+    // over a store that cannot keep it refuses the start.
+    if (!storeless && (rc = cb_auth_features_check(ctx, err, cap)) != CB_OK) return rc;
     if ((rc = soft("realtime", prov->rt_open ? prov->rt_open(ctx, &ctx->rt) : CB_OK, err, cap)) != CB_OK) return rc;
     ctx->job_start = prov->job_start;
     ctx->job_start_after = prov->job_start_after;
@@ -180,5 +183,5 @@ void cb_unboot(cb_ctx *ctx) {
     cb_store_close(ctx->store);
     ctx->store = NULL;
     cb_media_close();
-    release_instance();
+    cb_boot_release_instance();
 }

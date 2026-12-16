@@ -60,6 +60,8 @@ enum {
     ST_OAG_SWEEP, ST_OAG_PUT, ST_OAG_GET,
     ST_PKC_SWEEP, ST_PKC_PUT, ST_PKC_GET, ST_PKC_DELETE,
     ST_PK_PUT, ST_PK_GET, ST_PK_USE, ST_PK_COUNT, ST_USER_DEL_PASSKEYS,
+    ST_USER_COUNT, ST_INV_SWEEP, ST_INV_PUT, ST_INV_TAKE, ST_INV_COUNT,
+    ST_RC_PUT, ST_RC_TAKE, ST_RC_COUNT, ST_USER_DEL_CODES, ST_RESET_PUT, ST_RESET_GET, ST_USER_DEL_RESET,
     ST_READY, ST_TABLES,
     ST_BEGIN, ST_COMMIT, ST_ROLLBACK, ST_SAVEPOINT, ST_RELEASE, ST_ROLLBACK_TO,   // transaction control, prepared once
     ST__COUNT
@@ -170,6 +172,18 @@ static const char *const SQL[ST__COUNT] = {
     [ST_PK_USE] = "UPDATE passkeys SET sign_count = ?3, backup_state = ?4, last_used_at = ?5 WHERE credential_id = ?1 AND sign_count = ?2",
     [ST_PK_COUNT] = "SELECT count(*) FROM passkeys WHERE user_id = ?1",
     [ST_USER_DEL_PASSKEYS] = "DELETE FROM passkeys WHERE user_id = ?1",
+    [ST_USER_COUNT] = "SELECT count(*) FROM users",
+    [ST_INV_SWEEP] = "DELETE FROM invites WHERE expires_at <= ?1",
+    [ST_INV_PUT] = "INSERT INTO invites (code_hash, created_at, expires_at) VALUES (?1, ?2, ?3)",
+    [ST_INV_TAKE] = "UPDATE invites SET used_at = ?2 WHERE code_hash = ?1 AND used_at = 0 AND expires_at > ?2",
+    [ST_INV_COUNT] = "SELECT count(*) FROM invites WHERE used_at = 0 AND expires_at > ?1",
+    [ST_RC_PUT] = "INSERT INTO recovery_codes (user_id, code_hash, created_at) VALUES (?1, ?2, ?3)",
+    [ST_RC_TAKE] = "DELETE FROM recovery_codes WHERE user_id = ?1 AND code_hash = ?2",
+    [ST_RC_COUNT] = "SELECT count(*) FROM recovery_codes WHERE user_id = ?1",
+    [ST_USER_DEL_CODES] = "DELETE FROM recovery_codes WHERE user_id = ?1",
+    [ST_RESET_PUT] = "INSERT OR REPLACE INTO password_resets (user_id, created_at) VALUES (?1, ?2)",
+    [ST_RESET_GET] = "SELECT 1 FROM password_resets WHERE user_id = ?1",
+    [ST_USER_DEL_RESET] = "DELETE FROM password_resets WHERE user_id = ?1",
     [ST_READY] = "SELECT 1 FROM users WHERE id = zeroblob(" XS(CB_UUID_BYTES) ")",
     [ST_TABLES] = "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
     [ST_BEGIN] = "BEGIN IMMEDIATE",
@@ -1217,9 +1231,10 @@ static int sq_user_by_email(cb_store *st, const char *email, cb_user_row *out) {
 }
 
 typedef struct {
-    cb_store          *s;
-    const cb_user_row *u;
-    bool               import;
+    cb_store              *s;
+    const cb_user_row     *u;
+    bool                   import;
+    const cb_signup_extra *x;   // user_create_with: the invite to take and the codes to keep; NULL: none
 } user_put;
 
 // THE ONE-ACCOUNT RULE (store.h user_create): a sign-up into a store that serves one person and holds
@@ -1235,16 +1250,64 @@ static int one_account_open(sq *q) {
     return rc;
 }
 
+// THE ACCOUNT CAP (store.h user_create, cb_store max_accounts): CB_E_FULL when the store holds `max`
+// accounts or more. Counted in the insert's write transaction, as one_account_open reads, so creations
+// racing at the cap cannot pass it together.
+static int account_cap_open(sq *q, int64_t max) {
+    sqlite3_stmt *s = stmt(q, ST_USER_COUNT);
+    if (!s) return CB_E_DB;
+    int st = sqlite3_step(s);
+    int rc = st == SQLITE_ROW ? (sqlite3_column_int64(s, 0) >= max ? CB_E_FULL : CB_OK) : fail(q, "user count", st);
+    done(s);
+    return rc;
+}
+
+// The invite of this hash marked used at `now`: CB_E_FORBIDDEN when none is unused and unexpired. The
+// update reads and marks in one statement of the account's transaction, so of creations racing on one
+// invite exactly one takes it, and a creation that fails after it (a taken name) rolls the mark back.
+static int invite_take(sq *q, const uint8_t hash[CB_SECRET_HASH], int64_t now) {
+    sqlite3_stmt *s = stmt(q, ST_INV_TAKE);
+    if (!s) return CB_E_DB;
+    cb_sql_bind_bytes(s, 1, hash, CB_SECRET_HASH);
+    b_i64(s, 2, now);
+    int rc = run(q, s, "invite take");
+    return rc == CB_OK && sqlite3_changes(q->db) != 1 ? CB_E_FORBIDDEN : rc;
+}
+
+// The account's recovery codes: n rows of hashes, after the old ones are deleted.
+static int codes_put(sq *q, const char *user_id, const uint8_t (*h)[CB_SECRET_HASH], int n, int64_t now) {
+    sqlite3_stmt *s = stmt(q, ST_USER_DEL_CODES);
+    if (s) cb_sql_bind_uuid(s, 1, user_id);
+    int rc = run(q, s, "recovery codes clear");
+    for (int i = 0; rc == CB_OK && i < n; i++) {
+        if (!(s = stmt(q, ST_RC_PUT))) return CB_E_DB;
+        cb_sql_bind_uuid(s, 1, user_id);
+        cb_sql_bind_bytes(s, 2, h[i], CB_SECRET_HASH);
+        b_i64(s, 3, now);
+        rc = run(q, s, "recovery code put");
+    }
+    return rc;
+}
+
 static int user_put_step(sq *q, void *ud) {
     user_put *p = ud;
     if (!p->import && p->s->one_account) {
         int rc = one_account_open(q);
         if (rc != CB_OK) return rc;
     }
+    if (!p->import && p->x && p->x->invite) {
+        int rc = invite_take(q, p->x->invite, p->x->now);
+        if (rc != CB_OK) return rc;
+    }
+    if (!p->import && p->s->max_accounts > 0) {
+        int rc = account_cap_open(q, p->s->max_accounts);
+        if (rc != CB_OK) return rc;
+    }
     sqlite3_stmt *s = stmt(q, p->import ? ST_USER_IMPORT : ST_USER_INSERT);
     if (!s) return CB_E_DB;
     user_bind(s, p->u);
     int rc = run(q, s, "user put");
+    if (rc == CB_OK && p->x && p->x->n_codes > 0) rc = codes_put(q, p->u->id, p->x->codes, p->x->n_codes, p->u->created_at);
     if (rc == CB_OK && !p->import && p->s->app && p->s->app->sql_signup) rc = p->s->app->sql_signup(q, p->u);
     return rc;
 }
@@ -1254,14 +1317,14 @@ static int user_put_step(sq *q, void *ud) {
 static int sq_user_create(cb_store *st, const cb_user_row *u) {
     unsigned char b[CB_UUID_BYTES];
     if (!cb_uuid_pack(u->id, b)) return CB_E_INVALID;
-    user_put p = { st, u, false };
+    user_put p = { st, u, false, NULL };
     return cb_sql_write(st, user_put_step, &p);
 }
 
 static int sq_user_import(cb_store *st, const cb_user_row *u) {
     unsigned char b[CB_UUID_BYTES];
     if (!cb_uuid_pack(u->id, b)) return CB_E_INVALID;
-    user_put p = { st, u, true };
+    user_put p = { st, u, true, NULL };
     int rc = cb_sql_write(st, user_put_step, &p);
     return rc == CB_E_CONFLICT ? CB_E_DB : rc;   // the email is another account's
 }
@@ -1307,7 +1370,8 @@ typedef struct {
 
 static int user_del_step(sq *q, void *ud) {
     user_del *d = ud;
-    static const int IDS[] = { ST_USER_DEL_REFRESH, ST_USER_DEL_SESSIONS, ST_USER_DEL_IDENT, ST_USER_DEL_PASSKEYS };
+    static const int IDS[] = { ST_USER_DEL_REFRESH, ST_USER_DEL_SESSIONS, ST_USER_DEL_IDENT, ST_USER_DEL_PASSKEYS,
+                               ST_USER_DEL_CODES, ST_USER_DEL_RESET };
     int rc = CB_OK;
     for (int i = 0; rc == CB_OK && i < (int)(sizeof IDS / sizeof IDS[0]); i++) {
         sqlite3_stmt *s = stmt(q, IDS[i]);
@@ -1324,7 +1388,8 @@ static int user_del_step(sq *q, void *ud) {
     return rc;
 }
 
-// The cascade auth.admin.deleteUser had: the account, its sessions, refresh tokens, identities and passkeys, and every row of
+// The cascade auth.admin.deleteUser had: the account, its sessions, refresh tokens, identities, passkeys, recovery codes
+// and reset mark, and every row of
 // the product's that hangs off it (cb_store_app sql_delete), in ONE transaction.
 static int sq_user_delete(cb_store *st, const char *id) {
     user_del d = { st, id };
@@ -1396,6 +1461,7 @@ typedef struct {
     bool                   fresh;
     cb_store              *s;
     const cb_user_row     *u;   // user_create_identity: the account first
+    const cb_signup_extra *x;   // user_create_with: what the account's creation takes and keeps
 } ident_write;
 
 static int ident_put_step(sq *q, void *ud) {
@@ -1408,22 +1474,32 @@ static int ident_put_step(sq *q, void *ud) {
 
 static int sq_identity_put(cb_store *st, const cb_identity_row *r, bool fresh) {
     if (!ident_ok(r)) return CB_E_INVALID;
-    ident_write w = { r, fresh, st, NULL };
+    ident_write w = { r, fresh, st, NULL, NULL };
     return cb_sql_write(st, ident_put_step, &w);
 }
 
 // The account, its product rows and the identity, in the one transaction cb_sql_write opens.
 static int user_ident_step(sq *q, void *ud) {
     ident_write *w = ud;
-    user_put p = { w->s, w->u, false };
+    user_put p = { w->s, w->u, false, w->x };
     int rc = user_put_step(q, &p);
-    return rc == CB_OK ? ident_put_step(q, w) : rc;
+    return rc == CB_OK && w->r ? ident_put_step(q, w) : rc;
 }
 
 static int sq_user_create_identity(cb_store *st, const cb_user_row *u, const cb_identity_row *r) {
     unsigned char b[CB_UUID_BYTES];
     if (!cb_uuid_pack(u->id, b) || !ident_ok(r) || strcmp(r->user_id, u->id) != 0) return CB_E_INVALID;
-    ident_write w = { r, true, st, u };
+    ident_write w = { r, true, st, u, NULL };
+    return cb_sql_write(st, user_ident_step, &w);
+}
+
+// user_create or user_create_identity with the invite taken and the recovery codes kept (store.h
+// user_create_with), in the one transaction.
+static int sq_user_create_with(cb_store *st, const cb_user_row *u, const cb_identity_row *r, const cb_signup_extra *x) {
+    unsigned char b[CB_UUID_BYTES];
+    if (!cb_uuid_pack(u->id, b) || (r && (!ident_ok(r) || strcmp(r->user_id, u->id) != 0))) return CB_E_INVALID;
+    if (x && (x->n_codes < 0 || (x->n_codes > 0 && !x->codes))) return CB_E_INVALID;
+    ident_write w = { r, true, st, u, x };
     return cb_sql_write(st, user_ident_step, &w);
 }
 
@@ -1943,6 +2019,171 @@ static int sq_passkey_count(cb_store *st, const char *user_id, int64_t *out) {
     if (!user_id || !cb_uuid_pack(user_id, b)) return CB_E_INVALID;
     pk_op o = { .user = user_id, .count = out };
     return cb_sql_read(st, pk_count_step, &o);
+}
+
+// ---- invites, recovery codes, the operator's reset (store.h, schema 14) ----------------------------------
+
+typedef struct {
+    int                  id;            // the statement of a one-statement op
+    const uint8_t       *hash;          // an invite's or a code's
+    const char          *user;
+    int64_t              a, b;          // times: created and expires, or now
+    const uint8_t      (*hashes)[CB_SECRET_HASH];
+    int                  n;
+    const char          *password;      // the new hash
+    int64_t             *count;
+} gate_op;
+
+static int invite_put_step(sq *q, void *ud) {
+    gate_op *o = ud;
+    sqlite3_stmt *s = stmt(q, ST_INV_SWEEP);
+    if (s) b_i64(s, 1, o->a);
+    int rc = run(q, s, "invite sweep");
+    if (rc != CB_OK) return rc;
+    if (!(s = stmt(q, ST_INV_PUT))) return CB_E_DB;
+    cb_sql_bind_bytes(s, 1, o->hash, CB_SECRET_HASH);
+    b_i64(s, 2, o->a);
+    b_i64(s, 3, o->b);
+    return run(q, s, "invite put");
+}
+
+static int sq_invite_put(cb_store *st, const uint8_t hash[CB_SECRET_HASH], int64_t created_at, int64_t expires_at) {
+    if (!hash || created_at <= 0 || expires_at <= created_at) return CB_E_INVALID;
+    gate_op o = { .hash = hash, .a = created_at, .b = expires_at };
+    return cb_sql_write(st, invite_put_step, &o);
+}
+
+// One count(*) of statement o->id, its ?1 a time (o->a) or an account (o->user).
+static int count_step(sq *q, void *ud) {
+    gate_op *o = ud;
+    sqlite3_stmt *s = stmt(q, o->id);
+    if (!s) return CB_E_DB;
+    if (o->user) cb_sql_bind_uuid(s, 1, o->user);
+    else b_i64(s, 1, o->a);
+    int st = sqlite3_step(s), rc;
+    if (st == SQLITE_ROW) {
+        *o->count = sqlite3_column_int64(s, 0);
+        rc = CB_OK;
+    } else rc = fail(q, SQL[o->id], st);
+    done(s);
+    return rc;
+}
+
+static int sq_invites_count(cb_store *st, int64_t now_ms, int64_t *out) {
+    *out = 0;
+    gate_op o = { .id = ST_INV_COUNT, .a = now_ms, .count = out };
+    return cb_sql_read(st, count_step, &o);
+}
+
+static int sq_recovery_codes_count(cb_store *st, const char *user_id, int64_t *out) {
+    *out = 0;
+    unsigned char b[CB_UUID_BYTES];
+    if (!user_id || !cb_uuid_pack(user_id, b)) return CB_E_INVALID;
+    gate_op o = { .id = ST_RC_COUNT, .user = user_id, .count = out };
+    return cb_sql_read(st, count_step, &o);
+}
+
+// CB_OK when the account is there, CB_E_NOT_FOUND when not.
+static int user_there(sq *q, const char *user_id) {
+    sqlite3_stmt *s = stmt(q, ST_USER_GET);
+    if (!s) return CB_E_DB;
+    cb_sql_bind_uuid(s, 1, user_id);
+    int st = sqlite3_step(s);
+    int rc = st == SQLITE_ROW ? CB_OK : st == SQLITE_DONE ? CB_E_NOT_FOUND : fail(q, "user get", st);
+    done(s);
+    return rc;
+}
+
+static int codes_set_step(sq *q, void *ud) {
+    gate_op *o = ud;
+    int rc = user_there(q, o->user);
+    return rc == CB_OK ? codes_put(q, o->user, o->hashes, o->n, o->a) : rc;
+}
+
+static int sq_recovery_codes_set(cb_store *st, const char *user_id, const uint8_t (*hashes)[CB_SECRET_HASH], int n, int64_t now_ms) {
+    unsigned char b[CB_UUID_BYTES];
+    if (!user_id || !cb_uuid_pack(user_id, b) || n < 0 || (n > 0 && !hashes)) return CB_E_INVALID;
+    gate_op o = { .user = user_id, .hashes = hashes, .n = n, .a = now_ms };
+    return cb_sql_write(st, codes_set_step, &o);
+}
+
+// Statement `id` with the account alone as ?1, run.
+static int user_run(sq *q, int id, const char *user_id) {
+    sqlite3_stmt *s = stmt(q, id);
+    if (s) cb_sql_bind_uuid(s, 1, user_id);
+    return run(q, s, SQL[id]);
+}
+
+// The new hash, every session over (none kept): the password half of a recovery and of a reset.
+static int password_all_out(sq *q, const char *user_id, const char *hash) {
+    sqlite3_stmt *s = stmt(q, ST_USER_PASSWORD);
+    if (!s) return CB_E_DB;
+    cb_sql_bind_uuid(s, 1, user_id);
+    b_text(s, 2, hash);
+    sqlite3_bind_null(s, 3);
+    int rc = run(q, s, "user password");
+    return rc == CB_OK && sqlite3_changes(q->db) == 0 ? CB_E_NOT_FOUND : rc;
+}
+
+static int recover_step(sq *q, void *ud) {
+    gate_op *o = ud;
+    int rc;
+    if (o->hash) {
+        sqlite3_stmt *s = stmt(q, ST_RC_TAKE);
+        if (!s) return CB_E_DB;
+        cb_sql_bind_uuid(s, 1, o->user);
+        cb_sql_bind_bytes(s, 2, o->hash, CB_SECRET_HASH);
+        rc = run(q, s, "recovery code take");
+        if (rc == CB_OK && sqlite3_changes(q->db) != 1) rc = CB_E_NOT_FOUND;
+        if (rc != CB_OK) return rc;
+    }
+    if ((rc = password_all_out(q, o->user, o->password)) != CB_OK) return rc;
+    return user_run(q, ST_USER_DEL_RESET, o->user);
+}
+
+static int sq_user_recover(cb_store *st, const char *user_id, const uint8_t code[CB_SECRET_HASH], const char *password_hash) {
+    unsigned char b[CB_UUID_BYTES];
+    if (!user_id || !cb_uuid_pack(user_id, b) || !password_hash || !password_hash[0]) return CB_E_INVALID;
+    gate_op o = { .user = user_id, .hash = code, .password = password_hash };
+    return cb_sql_write(st, recover_step, &o);
+}
+
+static int reset_step(sq *q, void *ud) {
+    gate_op *o = ud;
+    int rc = password_all_out(q, o->user, o->password);
+    if (rc == CB_OK) rc = user_run(q, ST_USER_DEL_PASSKEYS, o->user);
+    if (rc == CB_OK) rc = user_run(q, ST_USER_DEL_CODES, o->user);
+    if (rc != CB_OK) return rc;
+    sqlite3_stmt *s = stmt(q, ST_RESET_PUT);
+    if (!s) return CB_E_DB;
+    cb_sql_bind_uuid(s, 1, o->user);
+    b_i64(s, 2, o->a);
+    return run(q, s, "reset mark");
+}
+
+static int sq_user_reset(cb_store *st, const char *user_id, const char *password_hash, int64_t now_ms) {
+    unsigned char b[CB_UUID_BYTES];
+    if (!user_id || !cb_uuid_pack(user_id, b) || !password_hash || !password_hash[0]) return CB_E_INVALID;
+    gate_op o = { .user = user_id, .password = password_hash, .a = now_ms };
+    return cb_sql_write(st, reset_step, &o);
+}
+
+static int must_reset_step(sq *q, void *ud) {
+    gate_op *o = ud;
+    sqlite3_stmt *s = stmt(q, ST_RESET_GET);
+    if (!s) return CB_E_DB;
+    cb_sql_bind_uuid(s, 1, o->user);
+    int st = sqlite3_step(s);
+    int rc = st == SQLITE_ROW ? 1 : st == SQLITE_DONE ? 0 : fail(q, "reset mark", st);
+    done(s);
+    return rc;
+}
+
+static int sq_user_must_reset(cb_store *st, const char *user_id) {
+    unsigned char b[CB_UUID_BYTES];
+    if (!user_id || !cb_uuid_pack(user_id, b)) return 0;
+    gate_op o = { .user = user_id };
+    return cb_sql_read(st, must_reset_step, &o);
 }
 
 typedef struct {
@@ -2562,6 +2803,14 @@ static const cb_store_ops SQLITE_OPS = {
     .passkey_get = sq_passkey_get,
     .passkey_use = sq_passkey_use,
     .passkey_count = sq_passkey_count,
+    .user_create_with = sq_user_create_with,
+    .invite_put = sq_invite_put,
+    .invites_count = sq_invites_count,
+    .recovery_codes_set = sq_recovery_codes_set,
+    .recovery_codes_count = sq_recovery_codes_count,
+    .user_recover = sq_user_recover,
+    .user_reset = sq_user_reset,
+    .user_must_reset = sq_user_must_reset,
 };
 
 static int sqlite_backend_open(const char *db_path, const char *table, cb_store **out) { return cb_store_open_sqlite(db_path, out); }

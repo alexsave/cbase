@@ -469,6 +469,72 @@ static void the_startup_line_names_the_port(void) {
     }
 }
 
+// `cbase invite` and `cbase reset-user` (signup_cli.h): run as an operator runs them, to their exit. `out` gets
+// stdout (whole), and the exit is `status` having said `says` on stderr (NULL: nothing waited for).
+static bool runs(char *const argv[], char *const env[], int status, const char *says, char *out, size_t cap) {
+    tp_child c;
+    if (spawn(&c, argv, env, true) != 0) return false;
+    char line[512] = "";
+    int found = says ? tp_wait_line(&c, says, 15000, line, sizeof line) : 0;
+    size_t n = 0;
+    out[0] = 0;
+    struct pollfd p = { c.out_fd, POLLIN, 0 };
+    while (n + 1 < cap && poll(&p, 1, 5000) == 1) {
+        ssize_t r = read(c.out_fd, out + n, cap - 1 - n);
+        if (r <= 0) break;
+        n += (size_t)r;
+        out[n] = 0;
+    }
+    close(c.out_fd);
+    int st = tp_stop(&c, 0, 15000);
+    if (found != 0 || st != status) fprintf(stderr, "     %s %s: exit %d (want %d), \"%s\" %s\n", argv[1], argv[2] ? argv[2] : "", st, status,
+                                            says ? says : "", found ? "never said" : "said");
+    return found == 0 && st == status;
+}
+
+static void the_signup_subcommands(void) {
+    char dir[256], db[400], out[2048];
+    T_EQ_INT(tp_tempdir(dir, sizeof dir), 0);
+    snprintf(db, sizeof db, "CBASE_DB=%s/cbase.sqlite", dir);
+    char *env[] = { "CBASE_LISTEN=127.0.0.1:0", "CBASE_STORE=sqlite", db, "CBASE_DEV=1", NULL };
+    char *inv[] = { (char *)g_cbase, "invite", NULL, NULL };
+    if (g_storeless) {
+        char *bare[] = { "CBASE_DEV=1", NULL };
+        T_CHECK(runs(inv, bare, 1, "keeps no platform store", out, sizeof out));
+        return;
+    }
+    // One by default; n of them, one a line, each 23 characters; nothing else on stdout.
+    T_CHECK(runs(inv, env, 0, NULL, out, sizeof out));
+    T_EQ_INT(strlen(out), 24);
+    inv[2] = "3";
+    T_CHECK(runs(inv, env, 0, NULL, out, sizeof out));
+    T_EQ_INT(strlen(out), 3 * 24);
+    T_CHECK(out[5] == '-' && out[23] == '\n' && out[47] == '\n' && out[71] == '\n');
+    const char *bad[] = { "0", "101", "x", "-1" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        inv[2] = (char *)bad[i];
+        T_CHECK(runs(inv, env, 2, "usage: cbase invite", out, sizeof out));
+        T_EQ_STR(out, "");
+    }
+    char *reset[] = { (char *)g_cbase, "reset-user", NULL, NULL };
+    T_CHECK(runs(reset, env, 2, "usage: cbase invite", out, sizeof out));
+    reset[2] = "nobody";
+    T_CHECK(runs(reset, env, 1, "no account is named nobody", out, sizeof out));
+    T_EQ_STR(out, "");
+    // Beside a running serve on the same database: refused, with what to do instead.
+    char *argv[] = { (char *)g_cbase, "serve", NULL };
+    tp_child c;
+    T_EQ_INT(spawn(&c, argv, env, true), 0);
+    char line[256];
+    T_CHECK(read_out_line(c.out_fd, line, sizeof line, 15000) > 0 && strstr(line, "cbase: listening") != NULL);
+    T_CHECK(runs(reset, env, 1, "stop it first, or reset through it", out, sizeof out));
+    inv[2] = "2";
+    T_CHECK(runs(inv, env, 0, NULL, out, sizeof out));   // an invite is safe beside it
+    T_EQ_INT(strlen(out), 2 * 24);
+    T_EQ_INT(tp_stop(&c, SIGTERM, 15000), 0);
+    close(c.out_fd);
+}
+
 // One request to the fake Runtime API, recorded, answered 202.
 typedef struct { int fd; char req[4096]; } one_req;
 static void *take_one(void *ud) {
@@ -560,6 +626,7 @@ int main(int argc, char **argv) {
     if (g_cbase) T_RUN(the_cpu_knob_boots_or_refuses);
     if (g_cbase) T_RUN(the_default_start_is_quiet);
     if (g_cbase) T_RUN(the_startup_line_names_the_port);
+    if (g_cbase) T_RUN(the_signup_subcommands);
     if (g_bootstrap) T_RUN(bootstrap_refuses);
     return T_DONE();
 }
