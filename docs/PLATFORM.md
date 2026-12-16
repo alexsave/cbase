@@ -163,6 +163,12 @@ The store learns the switch at open from the linked app, as it learns the app's 
 Each path answers the refusal its own way: `POST /v1/auth/signup` is `403` with `CBW_ACCOUNT_E_CLOSED`, the OAuth login page says "Sign-up is closed" and stops offering sign-up, and Sign in with Apple refuses an identity no account has with `CBW_ACCOUNT_E_CLOSED` while the linked one still signs in.
 The account's delete opens the store to one new account again.
 
+A server that lets strangers make accounts has four more switches, each off by default and kept by the same owner (docs/OAUTH.md section 4.4): `signup_invites` (every new account takes a single-use invite the operator made), `max_accounts` (a cap on the number of accounts, counted in the insert's own transaction, "Sign-up is full" past it), `recovery_codes` (ten one-time codes made with each account, shown once) and the operator's reset, which needs no switch.
+Each switch is a field of `cb_app` that is the app's default and a `CBASE_*` variable that wins over it (`CBASE_SIGNUP_INVITES`, `CBASE_MAX_ACCOUNTS`, `CBASE_RECOVERY_CODES`; 2.10).
+The SQL store keeps them (schema 14); a server on the DynamoDB store with any of them on refuses to start with a sentence naming the setting.
+The console makes invites (`POST /admin/api/invites`, `{"n": 1..100}`) and resets an account (`POST /admin/api/users/reset`, `{"id"}`: a one-time password shown once, every session ended, every passkey and recovery code deleted); at the server's shell `cbase invite [n]` and `cbase reset-user <name or id>` do the same, the second only while no serve holds the database.
+A product's own admin call of either name is shadowed by the platform's.
+
 The admin console (`core/src/admin/`, served when the app sets `admin_routes` and `CBASE_ADMIN_TOKEN` is set) is one platform page with its JSON API at `/admin/api/*`: overview, collections, browse, query (SQL on SQLite, PartiQL on DynamoDB, writes only when confirmed), users, logs, config and backups.
 A product adds its own calls (`admin_calls`: a method, a name under `/admin/api/`, a handler), the panels the console draws from them (`admin_panels`: a title, the list call, its rows and its cursor), and the overview's one counter line (`admin_count`).
 A panel's handler answers through `core/src/admin/admin.h` (`cb_admin_send_json` over a document `core_json.c` wrote), so the JSON containment gate holds for products too.
@@ -175,7 +181,9 @@ Clients speak a binary wire to cbase, and the platform's part of it is `client/i
 |---|---|---|
 | 1-5, 7 | platform | SIGNUP, SIGNIN, REFRESH, SIGNOUT, PASSWORD; OIDC (Sign in with Apple) |
 | 6 | the first product | skipped by the platform, so the first product's numbers stand |
+| 8, 9 | platform | RECOVER (a recovery code or the operator's one-time password, with a new password), NEW_CODES (a new set of recovery codes) |
 | 20 | platform | SESSION, the answer to signup, signin, refresh and oidc |
+| 21, 22 | platform | SESSION_CODES (a sign-up's session with its recovery codes), CODES (a new set) |
 | anything else | the product | declared in its own wire header, which static-asserts its numbers against this one |
 
 Every body starts with two bytes, `[CBW_V][kind]`; integers are little-endian, a str8 is a u8 length then bytes, a str16 a u16 length, a time u48 epoch ms.
@@ -272,6 +280,7 @@ Zero or NULL in the field leaves cbase's default, so an app that sets nothing is
   NULL is cbase's answer: `503` with the text body `server busy` and `Retry-After: 5`.
   A socket's REQ to a slow route is refused the same way (its status and body).
   amgi answers its own wire format's `notStarted` here.
+- `signup_invites`, `max_accounts` and `recovery_codes`: sign-up's invites, the account cap (0 is none, up to 1000000000) and recovery codes (2.5; `CBASE_SIGNUP_INVITES`, `CBASE_MAX_ACCOUNTS`, `CBASE_RECOVERY_CODES`). Unlike the fields above, a variable given as `0` turns the app's default off.
 - `log_level`: the least level the log keeps, `"debug"`, `"info"`, `"warn"` or `"error"` (cbase's default `"info"`; `CBASE_LOG_LEVEL`).
   amgi ships `"warn"`.
   The startup line on stdout, `cbase: listening <host>:<port> <url>`, is not the log's and is printed at every level, so a parent that waits for it works whatever the app ships.
