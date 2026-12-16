@@ -63,6 +63,9 @@ static int account_code(int rc) {
     case CB_AUTH_E_LINKED: return CBW_ACCOUNT_E_LINKED;
     case CB_AUTH_E_NO_PROVIDER: return CBW_ACCOUNT_E_NO_PROVIDER;
     case CB_AUTH_E_CLOSED: return CBW_ACCOUNT_E_CLOSED;
+    case CB_AUTH_E_INVITE: return CBW_ACCOUNT_E_INVITE;
+    case CB_AUTH_E_FULL: return CBW_ACCOUNT_E_FULL;
+    case CB_AUTH_E_MUST_RESET: return CBW_ACCOUNT_E_MUST_RESET;
     default: return 0;
     }
 }
@@ -77,7 +80,8 @@ static void auth_failed_at(cb_http_res *res, int rc, int retry_s, bool signin) {
     else if (code)
         cb_refuse(res,
                   code == CBW_ACCOUNT_E_EXISTS || code == CBW_ACCOUNT_E_LINKED ? 409
-                  : code == CBW_ACCOUNT_E_CLOSED                               ? 403
+                  : code == CBW_ACCOUNT_E_CLOSED || code == CBW_ACCOUNT_E_INVITE ||
+                    code == CBW_ACCOUNT_E_FULL || code == CBW_ACCOUNT_E_MUST_RESET   ? 403
                   : code == CBW_ACCOUNT_E_BAD_LOGIN && signin                  ? 401
                                                                                : 400,
                   CBW_WHY_ACCOUNT, code);
@@ -87,15 +91,26 @@ static void auth_failed_at(cb_http_res *res, int rc, int retry_s, bool signin) {
 
 static void auth_failed(cb_http_res *res, int rc) { auth_failed_at(res, rc, 0, false); }
 
-static void send_session(cb_http_res *res, const cb_session *s) {
-    uint8_t body[CB_AW_SESSION_MAX];
-    int n = cb_aw_session_encode(s->access_token, strlen(s->access_token), s->refresh_token, strlen(s->refresh_token),
-                                 s->expires_at > 0 ? (uint64_t)s->expires_at * 1000 : 0, s->user.id, strlen(s->user.id),
-                                 s->user.username, strlen(s->user.username), body, sizeof body);
+// The session answer; with `codes` (a sign-up's recovery codes, n > 0) the CBW_SESSION_CODES one.
+static void send_session_codes(cb_http_res *res, const cb_session *s, const cb_recovery_set *codes) {
+    uint8_t body[CB_AW_SESSION_MAX + CB_AW_CODES_MAX];
+    const char *list[CB_RECOVERY_CODES];
+    const int nc = codes ? codes->n : 0;
+    for (int i = 0; i < nc; i++) list[i] = codes->code[i];
+    const uint64_t exp = s->expires_at > 0 ? (uint64_t)s->expires_at * 1000 : 0;
+    int n = nc > 0 ? cb_aw_session_codes_encode(s->access_token, strlen(s->access_token), s->refresh_token, strlen(s->refresh_token),
+                                                exp, s->user.id, strlen(s->user.id), s->user.username, strlen(s->user.username),
+                                                list, nc, body, sizeof body)
+                   : cb_aw_session_encode(s->access_token, strlen(s->access_token), s->refresh_token, strlen(s->refresh_token),
+                                          exp, s->user.id, strlen(s->user.id), s->user.username, strlen(s->user.username), body,
+                                          sizeof body);
     if (n < 0) { cb_auth_http_failed(res, CB_E_NOMEM); return; }
     cb_res_header(res, "Cache-Control", "no-store");
-    cb_res_send(res, 200, "application/octet-stream", body, (size_t)n);
+    cb_res_send(res, 200, "application/octet-stream", body, (size_t)n);   // the response copies it
+    OPENSSL_cleanse(body, sizeof body);
 }
+
+static void send_session(cb_http_res *res, const cb_session *s) { send_session_codes(res, s, NULL); }
 
 // ---- checks -----------------------------------------------------------------------------
 
@@ -145,14 +160,19 @@ static const char *account_domain(const cb_ctx *ctx) { return ctx->app ? ctx->ap
 static void h_credentials(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res, uint8_t kind) {
     if (!ctx->auth || !account_domain(ctx)) { cb_refuse(res, 503, CBW_WHY_INTERNAL, 0); return; }
     cb_aw_request q;
-    if (!request_of(req, res, kind, &q)) return;
-    char name[CBW_NAME_MAX + 1], pw[CBW_PASSWORD_MAX + 1], email[CB_EMAIL_MAX + 1];
-    if (!cstr(q.name, q.name_len, name, sizeof name) || !cstr(q.password, q.password_len, pw, sizeof pw)) {
+    // With invites on, a sign-up's body may end in its invite; off, it is read exactly as before.
+    const bool invites = kind == CBW_SIGNUP && cb_auth_invites_on(ctx->auth);
+    if (!request_of(req, res, invites ? CB_AW_SIGNUP_INVITE : kind, &q)) return;
+    char name[CBW_NAME_MAX + 1], pw[CBW_PASSWORD_MAX + 1], email[CB_EMAIL_MAX + 1], invite[CBW_INVITE_MAX + 1];
+    if (!cstr(q.name, q.name_len, name, sizeof name) || !cstr(q.password, q.password_len, pw, sizeof pw) ||
+        !cstr(q.invite, q.invite_len, invite, sizeof invite)) {
         OPENSSL_cleanse(&q, sizeof q);
+        OPENSSL_cleanse(pw, sizeof pw);
         cb_refuse(res, 400, CBW_WHY_MALFORMED, 0);
         return;
     }
     OPENSSL_cleanse(q.password, sizeof q.password);
+    OPENSSL_cleanse(q.invite, sizeof q.invite);
     // The case step of the canonical name (auth/names.h) for both routes: the account is the one
     // the name's bytes derive, so "alice" is "ALICE" as every client has always sent it. Not
     // UTF-8: no account has that name.
@@ -175,16 +195,22 @@ static void h_credentials(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res,
     if (kind == CBW_SIGNUP ? !within(res, CB_LIMIT_SIGNUP_IP, ip) || !within(res, CB_LIMIT_SIGNUP_ALL, "*")
                            : !within(res, CB_LIMIT_SIGNIN_IP, ip) || !within(res, CB_LIMIT_SIGNIN_NAME, email)) {
         OPENSSL_cleanse(pw, sizeof pw);
+        OPENSSL_cleanse(invite, sizeof invite);
         return;
     }
     cb_session s;
+    cb_recovery_set codes = { 0 };
     int retry_s = 0;
-    int rc = kind == CBW_SIGNUP ? cb_auth_signup(ctx->auth, email, pw, canon, &s)
+    // A sign-up's invite and recovery codes (auth.h cb_auth_signup_with): with both off, cb_auth_signup's own path.
+    const cb_signup_opts o = { .invite = invite, .codes = &codes };
+    int rc = kind == CBW_SIGNUP ? cb_auth_signup_with(ctx->auth, email, pw, canon, &o, &s)
                                 : cb_auth_signin_r(ctx->auth, email, pw, &s, &retry_s);
     OPENSSL_cleanse(pw, sizeof pw);
+    OPENSSL_cleanse(invite, sizeof invite);
     if (rc != CB_OK) auth_failed_at(res, rc, retry_s, kind == CBW_SIGNIN);
-    else send_session(res, &s);
+    else send_session_codes(res, &s, &codes);
     OPENSSL_cleanse(&s, sizeof s);
+    OPENSSL_cleanse(&codes, sizeof codes);
 }
 
 static void h_signup(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) { h_credentials(ctx, req, res, CBW_SIGNUP); }
@@ -247,6 +273,81 @@ static void h_password(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
     else cb_res_status(res, 204);
 }
 
+// POST /v1/auth/recover (auth_http.h): a recovery code, or the operator's one-time password, and the new password:
+// a session, every other one of the account ended. The address's bucket first, then (for the one-time password,
+// which is a password) the name's, as a sign-in's.
+static void h_recover(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
+    if (!ctx->auth || !account_domain(ctx)) { cb_refuse(res, 503, CBW_WHY_INTERNAL, 0); return; }
+    cb_aw_request q;
+    if (!request_of(req, res, CBW_RECOVER, &q)) return;
+    if (q.how == CBW_RECOVER_CODE && !cb_auth_recovery_on(ctx->auth)) {   // no codes on this server
+        OPENSSL_cleanse(&q, sizeof q);
+        cb_refuse(res, 404, CBW_WHY_NOT_FOUND, 0);
+        return;
+    }
+    char secret[CBW_PASSWORD_MAX + 1], pw[CBW_PASSWORD_MAX + 1], email[CB_EMAIL_MAX + 1] = "";
+    char canon[CBW_NAME_MAX * 2 + 8];
+    const int how = q.how == CBW_RECOVER_CODE ? CB_RECOVER_CODE : CB_RECOVER_RESET;
+    const bool ok = cstr(q.secret, q.secret_len, secret, sizeof secret) && cstr(q.new_password, q.new_password_len, pw, sizeof pw);
+    const int cn = ok ? cb_name_case(q.name, q.name_len, canon, sizeof canon) : -1;
+    OPENSSL_cleanse(&q, sizeof q);
+    if (!ok) {
+        OPENSSL_cleanse(secret, sizeof secret);
+        cb_refuse(res, 400, CBW_WHY_MALFORMED, 0);
+        return;
+    }
+    // A name that is no name gets a wrong name's answer, after the address's bucket as every other.
+    const bool named = cn > 0 && cn <= CBW_NAME_MAX;
+    if (named && cb_auth_name_email(account_domain(ctx), canon, (size_t)cn, email) < 0) {
+        OPENSSL_cleanse(secret, sizeof secret);
+        OPENSSL_cleanse(pw, sizeof pw);
+        cb_auth_http_failed(res, CB_E_STATE);
+        return;
+    }
+    char ip[96];
+    cb_viewer_key(ctx, req, ip, sizeof ip);
+    if (within(res, CB_LIMIT_RECOVER_IP, ip) && (how != CB_RECOVER_RESET || !named || within(res, CB_LIMIT_SIGNIN_NAME, email))) {
+        cb_session s;
+        int retry_s = 0;
+        int rc = named ? cb_auth_recover(ctx->auth, how, email, canon, secret, pw, NULL, &s, &retry_s) : CB_AUTH_E_BAD_LOGIN;
+        if (rc == CB_OK) send_session(res, &s);
+        else auth_failed_at(res, rc, retry_s, true);
+        OPENSSL_cleanse(&s, sizeof s);
+    }
+    OPENSSL_cleanse(secret, sizeof secret);
+    OPENSSL_cleanse(pw, sizeof pw);
+}
+
+// POST /v1/auth/codes (auth_http.h): a signed-in person's new set of recovery codes, after their current password.
+static void h_codes(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
+    cb_user u;
+    if (!caller(ctx, req, res, &u)) return;
+    cb_aw_request q;
+    if (!request_of(req, res, CBW_NEW_CODES, &q)) return;
+    if (!within(res, CB_LIMIT_PASSWORD_USER, u.id)) { OPENSSL_cleanse(&q, sizeof q); return; }
+    char cur[CBW_PASSWORD_MAX + 1];
+    bool ok = cstr(q.password, q.password_len, cur, sizeof cur);
+    OPENSSL_cleanse(&q, sizeof q);
+    if (!ok) { cb_refuse(res, 400, CBW_WHY_MALFORMED, 0); return; }
+    cb_recovery_set codes;
+    int retry_s = 0;
+    int rc = cb_auth_new_codes(ctx->auth, &u, cur, &codes, &retry_s);
+    OPENSSL_cleanse(cur, sizeof cur);
+    if (rc != CB_OK) {
+        auth_failed_at(res, rc, retry_s, false);
+        return;
+    }
+    const char *list[CB_RECOVERY_CODES];
+    for (int i = 0; i < codes.n; i++) list[i] = codes.code[i];
+    uint8_t body[CB_AW_CODES_MAX];
+    int n = cb_aw_codes_encode(list, codes.n, body, sizeof body);
+    OPENSSL_cleanse(&codes, sizeof codes);
+    if (n < 0) { cb_auth_http_failed(res, CB_E_NOMEM); return; }
+    cb_res_header(res, "Cache-Control", "no-store");
+    cb_res_send(res, 200, "application/octet-stream", body, (size_t)n);
+    OPENSSL_cleanse(body, sizeof body);
+}
+
 // POST /v1/auth/oidc (auth_http.h): a provider's identity signed in, made into an account, or
 // linked to the bearer's.
 static void h_oidc(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
@@ -303,8 +404,19 @@ static const cb_route AUTH_ROUTES[] = {
     { "POST", "/v1/auth/refresh", CB_ROUTE_POOL, h_refresh, 0, 0 },
     { "POST", "/v1/auth/signout", CB_ROUTE_POOL, h_signout, 0, 0 },
     { "POST", "/v1/auth/password", CB_ROUTE_POOL, h_password, 0, 0 },
+    // The new password after the operator's reset, whichever settings are on (the reset is the console's), and
+    // the recovery codes' sign-in when they are on.
+    { "POST", "/v1/auth/recover", CB_ROUTE_POOL, h_recover, 0, 0 },
+};
+
+// Served only with recovery codes on (config.h CBASE_RECOVERY_CODES).
+static const cb_route CODES_ROUTES[] = {
+    { "POST", "/v1/auth/codes", CB_ROUTE_POOL, h_codes, 0, 0 },
 };
 
 int cb_auth_routes(cb_ctx *ctx) {
-    return cb_router_add_all(ctx->router, AUTH_ROUTES, (int)(sizeof AUTH_ROUTES / sizeof AUTH_ROUTES[0]));
+    int rc = cb_router_add_all(ctx->router, AUTH_ROUTES, (int)(sizeof AUTH_ROUTES / sizeof AUTH_ROUTES[0]));
+    if (rc == CB_OK && ctx->cfg && ctx->cfg->recovery_codes)
+        rc = cb_router_add_all(ctx->router, CODES_ROUTES, (int)(sizeof CODES_ROUTES / sizeof CODES_ROUTES[0]));
+    return rc;
 }
