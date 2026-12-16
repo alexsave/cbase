@@ -122,6 +122,18 @@ typedef struct cb_config {
     int  oauth_code_ttl_s;
     int  oauth_register_burst;
     bool oauth_passkeys;
+    // SIGN-UP AND RECOVERY (docs/OAUTH.md "Invites, the account cap, recovery codes and the operator's reset").
+    // Each is off by default, and each may be set by the app (cbase/app.h signup_invites, max_accounts,
+    // recovery_codes), the variable winning when it is given. On a store without the entries (store.h, the
+    // item layout) a setting that is on refuses the start, with a sentence (auth.c cb_auth_features_check).
+    //   CBASE_SIGNUP_INVITES 0 or 1: a new account needs an invite the operator made (POST /admin/api/invites,
+    //                        `cbase invite`), on the login page and on POST /v1/auth/signup; Sign in with
+    //                        Apple makes no new account
+    //   CBASE_MAX_ACCOUNTS   0 (no cap) to 1000000000: no account is made past this many
+    //   CBASE_RECOVERY_CODES 0 or 1: a new account is given CB_RECOVERY_CODES one-time recovery codes, shown once
+    bool    signup_invites;
+    int64_t max_accounts;
+    bool    recovery_codes;
     // Tunables, each CBASE_<NAME> with these defaults:
     int  req_workers;     // CBASE_REQ_WORKERS 1, or the app's (cbase/app.h req_workers): serve's request pool (config.c THE THREADS)
     int  job_workers;     // CBASE_JOB_WORKERS 1: serve's job pool (an app's jobs, cbase/app.h cb_job)

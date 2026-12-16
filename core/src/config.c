@@ -215,6 +215,12 @@ static int proxies_and_oauth_from_env(cb_config *c, char *err, size_t cap) {
     c->oauth_register_burst = (int)v;
     if (!num("CBASE_OAUTH_PASSKEYS", 0, 0, 1, &v, err, cap)) return CB_E_INVALID;
     c->oauth_passkeys = v == 1;
+    if (!num("CBASE_SIGNUP_INVITES", 0, 0, 1, &v, err, cap)) return CB_E_INVALID;
+    c->signup_invites = v == 1;
+    if (!num("CBASE_MAX_ACCOUNTS", 0, 0, 1000000000L, &v, err, cap)) return CB_E_INVALID;
+    c->max_accounts = v;
+    if (!num("CBASE_RECOVERY_CODES", 0, 0, 1, &v, err, cap)) return CB_E_INVALID;
+    c->recovery_codes = v == 1;
     return CB_OK;
 }
 
@@ -412,6 +418,10 @@ void cb_config_each(const cb_config *c, cb_config_fn fn, void *ud) {
     snprintf(b, sizeof b, "%d", c->oauth_register_burst);
     fn("CBASE_OAUTH_REGISTER_BURST", b, false, ud);
     fn("CBASE_OAUTH_PASSKEYS", c->oauth_passkeys ? "1" : "0", false, ud);
+    fn("CBASE_SIGNUP_INVITES", c->signup_invites ? "1" : "0", false, ud);
+    snprintf(b, sizeof b, "%lld", (long long)c->max_accounts);
+    fn("CBASE_MAX_ACCOUNTS", c->max_accounts ? b : "0 (no cap)", false, ud);
+    fn("CBASE_RECOVERY_CODES", c->recovery_codes ? "1" : "0", false, ud);
     for (int i = 0; i < CB_CONFIG_LIMITS; i++) {
         if (c->limit_burst[i]) snprintf(b, sizeof b, "%d", c->limit_burst[i]);
         else snprintf(b, sizeof b, "(default)");
@@ -628,6 +638,14 @@ static int app_defaults(cb_config *c, const cb_app *app, char *err, size_t cap) 
         return CB_E_INVALID;
     }
     if (app->slow_queue && !given("CBASE_SLOW_QUEUE")) c->slow_queue = app->slow_queue;
+    // Sign-up and recovery (config.h): the app's choice, unless the variable is given.
+    if (app->max_accounts < 0 || app->max_accounts > 1000000000) {
+        snprintf(err, cap, "the app's max_accounts %d is not in 0..1000000000 (0: no cap)", app->max_accounts);
+        return CB_E_INVALID;
+    }
+    if (app->signup_invites && !given("CBASE_SIGNUP_INVITES")) c->signup_invites = true;
+    if (app->max_accounts && !given("CBASE_MAX_ACCOUNTS")) c->max_accounts = app->max_accounts;
+    if (app->recovery_codes && !given("CBASE_RECOVERY_CODES")) c->recovery_codes = true;
     if (app->log_level) {
         int lvl = cb_log_level_parse(app->log_level);
         if (lvl < 0) {
