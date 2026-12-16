@@ -351,8 +351,8 @@ static void the_raise_is_not_lost(void) {
     char *env[] = { DEV_ENV, "KNOBS_NOFILE_SOFT=200", "CBASE_MAX_CONNS=100000", NULL };
     tp_child c;
     int port = 0;
-    char line[512] = "";
 #ifdef __APPLE__
+    char line[512] = "";
     T_EQ_INT(serve_after(&c, "serve-fd", env, &port, "fd limit", line, sizeof line), 0);
     const char *at = strstr(line, "above the fd limit ");
     T_CHECK(at != NULL);
