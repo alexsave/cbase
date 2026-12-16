@@ -64,8 +64,14 @@ static const struct {
     F(CB_OP_DECISION, "decision", decision),
     F(CB_OP_NONCE_TOKEN, "nonce_token", nonce_token),
     F(CB_OP_USER, "user", user),
+    F(CB_OP_INVITE, "invite", invite),
+    F(CB_OP_RECOVERY_CODE, "recovery_code", recovery_code),
+    F(CB_OP_NEW_PASSWORD, "new_password", new_password),
+    F(CB_OP_NEW_PASSWORD2, "new_password2", new_password2),
 #undef F
 };
+
+_Static_assert(CB_OP_COUNT <= 32, "cb_oauth_params present: one bit per key");
 
 static int take_param(const char *key, const char *val, size_t vlen, void *ud) {
     cb_oauth_params *p = ud;

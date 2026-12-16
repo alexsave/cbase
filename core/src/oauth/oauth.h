@@ -130,9 +130,13 @@ bool cb_oauth_client_id_valid(const char *id);
 typedef enum {
     CB_OAUTH_FORM_LOGIN = 1,     // the login (and sign-up) form; valid CB_OAUTH_FORM_LOGIN_S
     CB_OAUTH_FORM_CONSENT = 2,   // the consent form, after a password check; valid CB_OAUTH_FORM_CONSENT_S
+    CB_OAUTH_FORM_CODES = 3,     // "I saved these codes", after a sign-up that made recovery codes; CB_OAUTH_FORM_CODES_S
+    CB_OAUTH_FORM_RESET = 4,     // the new password after the operator's reset, after the one-time password; CB_OAUTH_FORM_RESET_S
 } cb_oauth_form_kind;
 #define CB_OAUTH_FORM_LOGIN_S   (15 * 60)
 #define CB_OAUTH_FORM_CONSENT_S (5 * 60)
+#define CB_OAUTH_FORM_CODES_S   (30 * 60)   // time to write ten codes down
+#define CB_OAUTH_FORM_RESET_S   (15 * 60)
 #define CB_OAUTH_FORM_TOKEN_MAX 64   // the characters of a token (55), with the NUL and room
 
 // The binding of an authorization request: SHA-256 of "client_id\nredirect_uri\nchallenge\nresource\nscope\nstate"

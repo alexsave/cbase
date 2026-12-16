@@ -514,7 +514,16 @@ static void form_tokens_verify_only_for_what_they_were_made_for(void) {
     // An unknown kind and a buffer too small make no token.
     strcpy(g_cfg.jwt_secret, "form-token-secret-of-enough-bytes");
     T_CHECK(!cb_oauth_form_token(&g_ctx, (cb_oauth_form_kind)0, b, "", 1000, none, sizeof none));
-    T_CHECK(!cb_oauth_form_token(&g_ctx, (cb_oauth_form_kind)3, b, "", 1000, none, sizeof none));
+    T_CHECK(!cb_oauth_form_token(&g_ctx, (cb_oauth_form_kind)5, b, "", 1000, none, sizeof none));
+    // The codes and reset kinds make tokens of their own: one is no other.
+    char codes[CB_OAUTH_FORM_TOKEN_MAX];
+    T_CHECK(cb_oauth_form_token(&g_ctx, CB_OAUTH_FORM_CODES, b, "u1", 1000, codes, sizeof codes));
+    T_CHECK(cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_CODES, codes, b, "u1", 500));
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_RESET, codes, b, "u1", 500));
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_CONSENT, codes, b, "u1", 500));
+    T_CHECK(cb_oauth_form_token(&g_ctx, CB_OAUTH_FORM_RESET, b, "u1", 1000, codes, sizeof codes));
+    T_CHECK(cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_RESET, codes, b, "u1", 500));
+    T_CHECK(!cb_oauth_form_verify(&g_ctx, CB_OAUTH_FORM_RESET, codes, b, "u2", 500));
     T_CHECK(!cb_oauth_form_token(&g_ctx, CB_OAUTH_FORM_LOGIN, b, "", 1000, none, 55));
     T_CHECK(cb_oauth_form_token(&g_ctx, CB_OAUTH_FORM_LOGIN, b, "", 1000, none, 56));
 }

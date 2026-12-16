@@ -41,6 +41,7 @@ typedef enum {
     CB_OP_STATE, CB_OP_SCOPE, CB_OP_RESOURCE, CB_OP_GRANT_TYPE, CB_OP_CODE, CB_OP_CODE_VERIFIER,
     CB_OP_REFRESH_TOKEN, CB_OP_CLIENT_SECRET, CB_OP_TOKEN, CB_OP_TOKEN_TYPE_HINT, CB_OP_USERNAME,
     CB_OP_PASSWORD, CB_OP_CSRF, CB_OP_STEP, CB_OP_DECISION, CB_OP_NONCE_TOKEN, CB_OP_USER,
+    CB_OP_INVITE, CB_OP_RECOVERY_CODE, CB_OP_NEW_PASSWORD, CB_OP_NEW_PASSWORD2,
     CB_OP_COUNT
 } cb_oauth_param;
 
@@ -70,6 +71,12 @@ typedef struct {
     char decision[16];
     char nonce_token[512];
     char user[48];      // the consent form's account id (a UUID: 36 characters)
+    // The login page's sign-up and recovery forms (docs/OAUTH.md "Invites, the account cap, recovery codes and the
+    // operator's reset"): the invite and the recovery code as typed, and a new password twice.
+    char invite[72];
+    char recovery_code[72];
+    char new_password[512];
+    char new_password2[512];
     uint32_t present;   // bit (1 << CB_OP_x) set for each key that appeared, even with an empty value
 } cb_oauth_params;
 
