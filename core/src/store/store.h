@@ -224,6 +224,15 @@ typedef bool (*cb_admin_row_fn)(int n, const char *const *names, const char *con
 typedef struct cb_store cb_store;
 struct cb_sql;
 
+// What a sign-up writes beside its account (cb_store_ops user_create_with). The hashes are auth/codes.h's.
+#define CB_SECRET_HASH 32
+typedef struct {
+    const uint8_t *invite;                       // the invite to take, or NULL: none
+    int64_t        now;                          // ms: an invite whose expires_at is at or before it is not taken
+    const uint8_t (*codes)[CB_SECRET_HASH];      // recovery codes kept for the account
+    int            n_codes;
+} cb_signup_extra;
+
 typedef struct cb_store_ops {
     const char *name;   // "sqlite", "dynamo"
     void (*close)(cb_store *s);
@@ -239,6 +248,8 @@ typedef struct cb_store_ops {
     // the store holds an account already, decided in the insert's own transaction, so of creations
     // racing on an empty store exactly one makes its account. It holds for user_create_identity alike;
     // user_import, an operator's restore, is not a sign-up and is not refused.
+    // THE ACCOUNT CAP's one owner (cb_store max_accounts): CB_E_FULL, with nothing written, when the
+    // store holds that many accounts, decided the same way in the same transaction, after the one-account read.
     int (*user_create)(cb_store *s, const cb_user_row *u);
     // The new hash, and in the same write session_gen one up (every session
     // so far over) but keep_session (store.h cb_user_row).
@@ -356,6 +367,38 @@ typedef struct cb_store_ops {
     int (*passkey_use)(cb_store *s, const uint8_t *cred_id, size_t len, int64_t old_count, int64_t new_count, bool backup_state,
                        int64_t now_ms);
     int (*passkey_count)(cb_store *s, const char *user_id, int64_t *out);
+
+    // SIGN-UP GATES AND ACCOUNT RECOVERY (schema 14; docs/OAUTH.md "Invites, the account cap, recovery codes and
+    // the operator's reset"). A backend that keeps them sets all eight; the item layout leaves them NULL
+    // (CB_E_NOTIMPL), and boot refuses CBASE_SIGNUP_INVITES, CBASE_MAX_ACCOUNTS and CBASE_RECOVERY_CODES on a
+    // store without them (auth.c cb_auth_features_check), judged by the entries, never by the store's name.
+    // Every secret is kept as its hash (CB_SECRET_HASH bytes, auth/codes.h), never as itself.
+    //
+    // user_create_with: user_create (u, r NULL) or user_create_identity (u, r), and in the same transaction what
+    // x asks: the invite x->invite taken (CB_E_FORBIDDEN, nothing written, when no invite of that hash is unused
+    // and unexpired at x->now), and x->n_codes recovery codes kept for the account. The order is the rule: the
+    // one-account read, then the invite, then the cap (cb_store max_accounts), then the insert, so a wrong
+    // invite is refused before the name is looked at and never says whether the name is taken, and a taken name
+    // (CB_E_CONFLICT) rolls the invite back, unspent.
+    int (*user_create_with)(cb_store *s, const cb_user_row *u, const cb_identity_row *r, const cb_signup_extra *x);
+    // invite_put: a fresh invite (CB_E_CONFLICT when the hash is stored); it first removes every invite past its
+    // expires_at by created_at. invites_count: the invites still unused and unexpired at now_ms.
+    int (*invite_put)(cb_store *s, const uint8_t hash[CB_SECRET_HASH], int64_t created_at, int64_t expires_at);
+    int (*invites_count)(cb_store *s, int64_t now_ms, int64_t *out);
+    // recovery_codes_set: the account's codes replaced by these n (0: none left), in one write; CB_E_NOT_FOUND
+    // when the account is gone. recovery_codes_count: how many the account has unused.
+    int (*recovery_codes_set)(cb_store *s, const char *user_id, const uint8_t (*hashes)[CB_SECRET_HASH], int n, int64_t now_ms);
+    int (*recovery_codes_count)(cb_store *s, const char *user_id, int64_t *out);
+    // user_recover: in ONE write, the code `code` taken (NULL: none asked; CB_E_NOT_FOUND, nothing written, when
+    // the account holds no such unused code), the new password hash set, every session ended (session_gen one
+    // up, none kept) and the operator's reset mark cleared. CB_E_NOT_FOUND when the account is gone.
+    int (*user_recover)(cb_store *s, const char *user_id, const uint8_t code[CB_SECRET_HASH], const char *password_hash);
+    // user_reset (the operator's reset): in ONE write, the password hash set, every session ended, every passkey
+    // and recovery code deleted, and the account marked so that its next password sign-in must choose a new
+    // password first (user_must_reset). CB_E_NOT_FOUND when the account is gone.
+    int (*user_reset)(cb_store *s, const char *user_id, const char *password_hash, int64_t now_ms);
+    // 1 when the account carries the operator's reset mark, 0 when not (or gone), < 0 the store's failure.
+    int (*user_must_reset)(cb_store *s, const char *user_id);
 
     // migration (a product's importer): the user as given, insert
     // or replace, with no side effects: unlike user_create, no product items.
@@ -505,6 +548,10 @@ struct cb_store {
     // `app` is): the account creations refuse a second account (cb_store_ops user_create). The store
     // holds it because the store decides it; a test sets it on the store it opened.
     bool one_account;
+    // THE ACCOUNT CAP (config.h max_accounts, set by boot from CBASE_MAX_ACCOUNTS): > 0, the account creations
+    // refuse an account past this many with CB_E_FULL, counted in the insert's own transaction as one_account
+    // is read, so creations racing at the cap make no more than it; 0: no cap. user_import is not refused.
+    int64_t max_accounts;
     // A product layer that holds acknowledged writes in front of the store (a product's
     // move journal under `cbase serve`): its state, and how to make every write it
     // acknowledged readable from the store's own file (cb_store_settle). NULL: none.
@@ -641,7 +688,8 @@ void cb_store_throttle_note(bool gave_up);
 // 11: the OAuth server's tables (oauth_clients, oauth_codes, oauth_grants).
 // 12: cb_app_schema, the version of the product's own numbered migrations (cb_store_app sql_migrations).
 // 13: the OAuth login page's passkeys (passkeys, passkey_challenges).
-#define CB_SCHEMA_VERSION 13
+// 14: sign-up invites, recovery codes and the operator's reset mark (invites, recovery_codes, password_resets).
+#define CB_SCHEMA_VERSION 14
 extern const char cbase_schema_sql[];
 extern const unsigned long cbase_schema_sql_len;
 
