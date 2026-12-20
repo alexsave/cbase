@@ -1335,6 +1335,8 @@ typedef struct {
     int64_t     at;
 } profile_up;
 
+static int user_run(sq *q, int id, const char *user_id);
+
 static int profile_step(sq *q, void *ud) {
     profile_up *p = ud;
     sqlite3_stmt *s = stmt(q, p->id);
@@ -1347,7 +1349,10 @@ static int profile_step(sq *q, void *ud) {
         b_i64(s, 2, p->at);
     }
     int rc = run(q, s, SQL[p->id]);
-    return rc == CB_OK && sqlite3_changes(q->db) == 0 ? CB_E_NOT_FOUND : rc;
+    if (rc == CB_OK && sqlite3_changes(q->db) == 0) return CB_E_NOT_FOUND;
+    // A password the person chose clears the operator's reset mark (store.h user_set_password), in the same write.
+    if (rc == CB_OK && p->id == ST_USER_PASSWORD) rc = user_run(q, ST_USER_DEL_RESET, p->user);
+    return rc;
 }
 
 static int sq_user_set_password(cb_store *st, const char *id, const char *hash, const char *keep) {

@@ -361,6 +361,12 @@ static void a_reset_removes_passkeys_and_codes_and_marks_the_account(void) {
     T_EQ_INT(CB_STORE_CALL(s, user_get, ALICE, &g), CB_OK);
     T_EQ_STR(g.password_hash, HASH1);
     T_EQ_INT((int)g.session_gen, (int)gen + 2);
+    // A password change (a session from a linked identity, and the one-time password as the current one) clears
+    // the mark too, so the next sign-in with the new password asks for no other.
+    T_EQ_INT(CB_STORE_CALL(s, user_reset, ALICE, HASH2, 550), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(s, user_must_reset, ALICE), 1);
+    T_EQ_INT(CB_STORE_CALL(s, user_set_password, ALICE, HASH1, NULL), CB_OK);
+    T_EQ_INT(CB_STORE_CALL(s, user_must_reset, ALICE), 0);
     // The mark goes with the account.
     T_EQ_INT(CB_STORE_CALL(s, user_reset, ALICE, HASH2, 600), CB_OK);
     T_EQ_INT(CB_STORE_CALL(s, user_delete, ALICE), CB_OK);

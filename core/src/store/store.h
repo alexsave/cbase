@@ -252,7 +252,8 @@ typedef struct cb_store_ops {
     // store holds that many accounts, decided the same way in the same transaction, after the one-account read.
     int (*user_create)(cb_store *s, const cb_user_row *u);
     // The new hash, and in the same write session_gen one up (every session
-    // so far over) but keep_session (store.h cb_user_row).
+    // so far over) but keep_session (store.h cb_user_row), and the operator's reset
+    // mark cleared (user_must_reset): the person knew the one-time password and chose a new one.
     int (*user_set_password)(cb_store *s, const char *id, const char *password_hash, const char *keep_session);
     // session_gen one up, none kept (a global sign-out).
     int (*user_end_sessions)(cb_store *s, const char *id);
