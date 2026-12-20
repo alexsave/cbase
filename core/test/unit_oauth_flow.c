@@ -1815,6 +1815,13 @@ static void recovery_codes_through_the_pages(void) {
     take_page(&fl);
     T_EQ_INT(recover_post(&fl, "carol", "AAAAA-AAAAA-AAAAA-AAAAA", "a-new-long-password", "a-new-long-password"), 401);
     T_CHECK(body_has("Wrong username or recovery code") && body_has("<details open>"));
+    // The cursor waits at the code: one autofocus on the page, and it is the code's.
+    T_CHECK(body_has("name=\"recovery_code\" type=\"text\" autocomplete=\"off\" autocapitalize=\"characters\" "
+                     "autocorrect=\"off\" spellcheck=\"false\" required autofocus>"));
+    {
+        const char *first = strstr(g_a.body, "autofocus");
+        T_CHECK(first && !strstr(first + 1, "autofocus") && first > strstr(g_a.body, "name=\"recovery_code\""));
+    }
     static char wrong[sizeof g_a.body], want[sizeof g_a.body];
     cb_strlcpy(wrong, g_a.body, sizeof wrong);
     T_EQ_INT(recover_post(&fl, "nobody", codes[0], "a-new-long-password", "a-new-long-password"), 401);
