@@ -493,6 +493,9 @@ The operator's reset.
 In the same write it ends every session and refresh token, deletes every passkey and every recovery code of the account, and marks it.
 The next sign-in with that password does not sign in: the login page asks for a new password at once ("Choose a new password", `step=reset`, a form token bound to the account for 15 minutes), and `POST /v1/auth/signin` answers 403 `CBW_ACCOUNT_E_MUST_RESET`, after which the client sends `POST /v1/auth/recover` (`CBW_RECOVER_RESET`) with the one-time password and the new one.
 Guessing the one-time password is counted as guessing a password is.
+A password change with the one-time password as the current one (`POST /v1/auth/password`, from a session that a linked Apple identity began) clears the mark in the same write.
+The reset keeps the account's linked identities: a person who signs in with Apple still does.
+If an identity that the person does not know is linked to the account, the operator deletes the account; the reset does not remove that access.
 `cbase reset-user` refuses while a `cbase serve` holds the database, since serve keeps live sessions in its memory that another process's write would not end: stop serve, or use the admin call on the running one.
 `cbase invite` is safe beside a running serve.
 
