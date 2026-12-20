@@ -81,6 +81,12 @@ void          cb_js_admin_users_add(cb_js_stream *s, const cb_user_row *u);
 int           cb_js_admin_users_end(cb_js_stream *s, int64_t offset, int64_t next_offset);
 // POST users/delete's body {"id"}: false when id is missing or does not fit.
 bool cb_js_admin_id_body(const char *body, size_t n, char *id, size_t cap);
+// POST invites' body {"n"} (1 when the body is empty or has no n): false when n is there and is no integer.
+bool cb_js_admin_invites_body(const char *body, size_t n, int64_t *count);
+// POST invites: {"invites":[code..],"expires_at"} (ms), the codes shown this once.
+int  cb_js_admin_invites(cb_buf *out, const char *const *codes, int n, int64_t expires_at);
+// POST users/reset: {"id","one_time_password"}, the password shown this once.
+int  cb_js_admin_reset(cb_buf *out, const char *id, const char *one_time);
 // {"deleted": id} and {"written": path}.
 int  cb_js_admin_deleted(cb_buf *out, const char *id);
 int  cb_js_admin_written(cb_buf *out, const char *path);

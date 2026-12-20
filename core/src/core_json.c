@@ -218,6 +218,40 @@ static int adm_one(cb_buf *out, const char *key, const char *value) {
     return adm_done(&w);
 }
 
+bool cb_js_admin_invites_body(const char *body, size_t n, int64_t *count) {
+    *count = 1;
+    size_t i = 0;
+    while (body && i < n && (body[i] == ' ' || body[i] == '\t' || body[i] == '\r' || body[i] == '\n')) i++;
+    if (!body || i == n) return true;   // no body: one
+    if (!cb_json_valid(body, n)) return false;
+    // "n" absent is one; "n" present must be an integer.
+    if (cb_json_find(body, n, "n", NULL) == CB_JSON_MISSING) return true;
+    return cb_json_get_i64(body, n, "n", count);
+}
+
+int cb_js_admin_invites(cb_buf *out, const char *const *codes, int n, int64_t expires_at) {
+    cb_jw w;
+    cb_jw_init(&w, out);
+    cb_jw_obj(&w);
+    cb_jw_key(&w, "invites");
+    cb_jw_arr(&w);
+    for (int i = 0; i < n; i++) cb_jw_str(&w, codes[i]);
+    cb_jw_end(&w);
+    cb_jw_kint(&w, "expires_at", expires_at);
+    cb_jw_end(&w);
+    return adm_done(&w);
+}
+
+int cb_js_admin_reset(cb_buf *out, const char *id, const char *one_time) {
+    cb_jw w;
+    cb_jw_init(&w, out);
+    cb_jw_obj(&w);
+    cb_jw_kstr(&w, "id", id);
+    cb_jw_kstr(&w, "one_time_password", one_time);
+    cb_jw_end(&w);
+    return adm_done(&w);
+}
+
 int cb_js_admin_deleted(cb_buf *out, const char *id) { return adm_one(out, "deleted", id); }
 int cb_js_admin_written(cb_buf *out, const char *path) { return adm_one(out, "written", path); }
 

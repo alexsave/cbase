@@ -33,6 +33,7 @@
 #include "util/clock.h"
 
 #include "edge.h"
+#include "auth/auth.h"
 #include "cbase/app.h"
 #include "cbase/provider.h"
 #include "handler.h"
@@ -454,6 +455,68 @@ static void api_user_delete(cb_ctx *ctx, const cb_http_req *req, cb_http_res *re
     cb_buf_free(&b);
 }
 
+// ---- sign-up invites and the operator's reset (docs/OAUTH.md "Invites, the account cap, recovery codes and the
+// operator's reset") ---------------------------------------------------------------------------------
+
+// POST /admin/api/invites  {"n": 1..100} (no body: one): n new invites, each good once for CB_INVITE_TTL_MS. The codes
+// are in this answer and nowhere else: the store keeps their hashes, and the log their count.
+static void api_invites(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
+    if (!cb_admin_need_store(ctx, res)) return;
+    int64_t n = 1;
+    if (!cb_js_admin_invites_body((const char *)req->body, req->body_len, &n) || n < 1 || n > CB_INVITES_MAX) {
+        cb_router_error(res, 400, "invites: n is a whole number from 1 to 100");
+        return;
+    }
+    char (*codes)[CB_CODE_TEXT] = calloc((size_t)n, sizeof *codes);
+    const char **list = calloc((size_t)n, sizeof *list);
+    if (!codes || !list) {
+        free(codes);
+        free(list);
+        cb_admin_no_memory(res);
+        return;
+    }
+    const int64_t now = cb_auth_now();
+    int rc = cb_auth_invites_make(ctx->store, (int)n, now, codes);
+    if (rc != CB_OK) {
+        cb_admin_store_error(ctx, res, "invites", rc);
+    } else {
+        CB_WARN("admin", "%d sign-up invites made", (int)n);
+        if (!cb_auth_invites_on(ctx->auth))
+            CB_WARN("admin", "invites were made while CBASE_SIGNUP_INVITES is off: sign-up takes none until it is on");
+        for (int64_t i = 0; i < n; i++) list[i] = codes[i];
+        cb_buf b;
+        cb_buf_init(&b);
+        cb_admin_send_json(res, 200, &b, cb_js_admin_invites(&b, list, (int)n, now + CB_INVITE_TTL_MS));
+        if (b.p) OPENSSL_cleanse(b.p, b.len);
+        cb_buf_free(&b);
+    }
+    OPENSSL_cleanse(codes, (size_t)n * sizeof *codes);
+    free(codes);
+    free(list);
+}
+
+// POST /admin/api/users/reset  {"id": "<uuid>"}: the operator's reset (auth.h cb_auth_operator_reset). The account's
+// password becomes a one-time password, in this answer only; every session ends, every passkey and recovery code
+// is deleted, and the next sign-in with that password must choose a new one.
+static void api_user_reset(cb_ctx *ctx, const cb_http_req *req, cb_http_res *res) {
+    if (!cb_admin_need_store(ctx, res)) return;
+    if (!ctx->auth) { cb_router_error(res, 503, "reset: accounts are not available"); return; }
+    char id[CB_UUID_LEN + 1];
+    if (!cb_js_admin_id_body((const char *)req->body, req->body_len, id, sizeof id) || !id[0]) {
+        cb_router_error(res, 400, "reset: a JSON body with \"id\" is required");
+        return;
+    }
+    char one[CB_CODE_TEXT];
+    int rc = cb_auth_operator_reset(ctx->auth, id, one);
+    if (rc != CB_OK) { cb_admin_store_error(ctx, res, "reset: user", rc); return; }
+    cb_buf b;
+    cb_buf_init(&b);
+    cb_admin_send_json(res, 200, &b, cb_js_admin_reset(&b, id, one));
+    OPENSSL_cleanse(one, sizeof one);
+    if (b.p) OPENSSL_cleanse(b.p, b.len);
+    cb_buf_free(&b);
+}
+
 // ---- logs -------------------------------------------------------------------------------
 
 // GET /admin/api/logs?after=<seq>&level=<debug|info|warn|error>
@@ -608,6 +671,8 @@ static const cb_admin_call API[] = {
     { "POST", "query", api_query },
     { "GET", "users", api_users },
     { "POST", "users/delete", api_user_delete },
+    { "POST", "users/reset", api_user_reset },
+    { "POST", "invites", api_invites },
     { "GET", "logs", api_logs },
     { "GET", "config", api_config },
     { "GET", "backups", api_backups },
