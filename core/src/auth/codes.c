@@ -7,7 +7,9 @@
 #include <openssl/sha.h>
 #include <string.h>
 
-static const char ALPHABET[32] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+// The 32 characters and a NUL (a 32-byte array with no room for the NUL is an error on newer clang).
+static const char ALPHABET[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+_Static_assert(sizeof ALPHABET == 33, "Crockford base32: 32 characters");
 
 void cb_code_new(char out[CB_CODE_TEXT]) {
     uint8_t raw[13];   // 104 bits; the first 100 are the code
@@ -29,7 +31,7 @@ static int value_of(unsigned char c) {
     if (c >= 'a' && c <= 'z') c = (unsigned char)(c - 'a' + 'A');
     if (c == 'O') c = '0';
     if (c == 'I' || c == 'L') c = '1';
-    const char *p = c ? memchr(ALPHABET, c, sizeof ALPHABET) : NULL;
+    const char *p = c ? memchr(ALPHABET, c, sizeof ALPHABET - 1) : NULL;
     return p ? (int)(p - ALPHABET) : -1;
 }
 
