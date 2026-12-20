@@ -414,6 +414,28 @@ static void render_consent(const cb_ctx *ctx, const azq *a, cb_http_res *res, co
     cb_buf_free(&b);
 }
 
+// What a bound page's form token names: the account's id and its session generation. Every end of the account's
+// sessions (the operator's reset, a recovery, a password change, a sign-out everywhere) moves the generation up, so
+// a token made before it is refused. Example: a second reset voids the new password page the first one gave.
+#define BOUND_USER_MAX (CB_UUID_LEN + 24)
+static void bound_user(const cb_user_row *u, char out[BOUND_USER_MAX]) {
+    snprintf(out, BOUND_USER_MAX, "%s.%lld", u->id, (long long)u->session_gen);
+}
+
+// The account a bound page's form names (p->user), when its token of `kind` is good for that account as it is now.
+// CB_OK and *u; CB_E_NOT_FOUND for no such account or a refused token; or the store's failure.
+static int bound_account(cb_ctx *ctx, const azq *a, cb_oauth_form_kind kind, cb_user_row *u) {
+    const cb_oauth_params *p = &a->p;
+    if (!p->user[0]) return CB_E_NOT_FOUND;
+    int rc = cb_auth_user_row(ctx->auth, p->user, u);
+    if (rc != CB_OK) return rc;
+    uint8_t bind[32];
+    char who[BOUND_USER_MAX];
+    bind_of(a, bind);
+    bound_user(u, who);
+    return cb_oauth_form_verify(ctx, kind, p->csrf, bind, who, now_s()) ? CB_OK : CB_E_NOT_FOUND;
+}
+
 // A page bound to one account by a form token of `kind` (the codes page, the new password page), drawn by `draw`.
 static void render_bound(const cb_ctx *ctx, const azq *a, cb_http_res *res, cb_oauth_form_kind kind, int64_t life_s,
                          const cb_user_row *u, int status, const char *error, const cb_recovery_set *codes,
@@ -425,7 +447,9 @@ static void render_bound(const cb_ctx *ctx, const azq *a, cb_http_res *res, cb_o
         cb_page_notice(ctx, res, 400, BAD_LINK_HEAD, BAD_LINK_TEXT);
         return;
     }
-    if (!cb_oauth_form_token(ctx, kind, bind, u->id, now_s() + life_s, csrf, sizeof csrf)) {
+    char who[BOUND_USER_MAX];
+    bound_user(u, who);
+    if (!cb_oauth_form_token(ctx, kind, bind, who, now_s() + life_s, csrf, sizeof csrf)) {
         send_server_page(ctx, res, CB_E_STATE);
         return;
     }
@@ -704,17 +728,13 @@ static void step_recover(cb_ctx *ctx, azq *a, cb_http_res *res, const char *ip) 
 
 // step=codes_saved: the person has written the codes down; the consent page, for the account the token names.
 static void step_codes_saved(cb_ctx *ctx, azq *a, cb_http_res *res) {
-    const cb_oauth_params *p = &a->p;
-    uint8_t bind[32];
-    bind_of(a, bind);
-    if (!p->user[0] || !cb_oauth_form_verify(ctx, CB_OAUTH_FORM_CODES, p->csrf, bind, p->user, now_s())) {
+    cb_user_row u;
+    int rc = bound_account(ctx, a, CB_OAUTH_FORM_CODES, &u);
+    if (rc == CB_E_NOT_FOUND || rc == CB_E_INVALID) {
         CB_INFO("oauth", "oauth codes: client %s: form token refused", a->client.client_id);
         expired_page(ctx, res);
         return;
     }
-    cb_user_row u;
-    int rc = cb_auth_user_row(ctx->auth, p->user, &u);
-    if (rc == CB_E_NOT_FOUND) { expired_page(ctx, res); return; }
     if (rc != CB_OK) { send_server_page(ctx, res, rc); return; }
     render_consent(ctx, a, res, &u, 200, NULL);
 }
@@ -723,16 +743,13 @@ static void step_codes_saved(cb_ctx *ctx, azq *a, cb_http_res *res) {
 // was made only after that password was checked). The answer is the consent page.
 static void step_reset(cb_ctx *ctx, azq *a, cb_http_res *res) {
     const cb_oauth_params *p = &a->p;
-    uint8_t bind[32];
-    bind_of(a, bind);
-    if (!p->user[0] || !cb_oauth_form_verify(ctx, CB_OAUTH_FORM_RESET, p->csrf, bind, p->user, now_s())) {
+    cb_user_row u;
+    int rc = bound_account(ctx, a, CB_OAUTH_FORM_RESET, &u);
+    if (rc == CB_E_NOT_FOUND || rc == CB_E_INVALID) {
         CB_INFO("oauth", "oauth reset: client %s: form token refused", a->client.client_id);
         expired_page(ctx, res);
         return;
     }
-    cb_user_row u;
-    int rc = cb_auth_user_row(ctx->auth, p->user, &u);
-    if (rc == CB_E_NOT_FOUND) { expired_page(ctx, res); return; }
     if (rc != CB_OK) { send_server_page(ctx, res, rc); return; }
     const char *msg = new_password_refusal(p);
     if (!msg) {

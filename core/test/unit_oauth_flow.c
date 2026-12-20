@@ -1928,8 +1928,23 @@ static void operator_reset_through_the_pages(void) {
     f_add(&f, "new_password2", "the-chosen-password");
     T_EQ_INT(post("/authorize", f_str(&f)), 403);
     f_free(&f);
-    const char *const secrets[] = { one, "the-chosen-password", PASSWORD };
-    log_keeps_none(seq, secrets, 3);
+    // A new password page from before the operator's next reset: refused, though the account carries a mark again.
+    // Example: the first one-time password leaked, so the operator reset the account a second time.
+    char one2[CB_CODE_TEXT];
+    T_EQ_INT(cb_auth_operator_reset(g_ctx.auth, user, one2), CB_OK);
+    login_body(&fl, NULL, NULL, "reset", &f);
+    f_add(&f, "user", fl.user);
+    f_add(&f, "new_password", "the-thief-password");
+    f_add(&f, "new_password2", "the-thief-password");
+    T_EQ_INT(post("/authorize", f_str(&f)), 403);
+    f_free(&f);
+    T_EQ_INT(authorize(&a), 200);
+    take_page(&fl);
+    T_EQ_INT(do_login(&fl, "dave", "the-thief-password"), 401);
+    T_EQ_INT(do_login(&fl, "dave", one2), 200);
+    T_CHECK(body_has("Choose a new password"));
+    const char *const secrets[] = { one, "the-chosen-password", PASSWORD, one2 };
+    log_keeps_none(seq, secrets, 4);
     teardown();
 }
 
