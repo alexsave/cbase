@@ -5,6 +5,8 @@
 // header and not against itself. The same routes under a real app and store are foolish's unit_v1.c,
 // and before/after a change, tools/auth_route_diff.sh.
 #include "t.h"
+#include "lib_proc.h"
+#include "lib_platform_store.h"
 #include "cbase/app.h"
 #include "cbase/provider.h"
 
@@ -538,6 +540,220 @@ static void wire_session(void) {
     T_EQ_INT(cb_aw_session_encode("", 0, "", 0, 0, "", 0, big, CBW_NAME_MAX + 1, out, sizeof out), -1);
 }
 
+// ---- invites, recovery codes and the operator's reset ------------------------------------------------
+
+// The routes over the real SQL store with these settings (as boot sets them).
+static void setup_gates(bool invites, bool codes, int64_t cap) {
+    setup_app(&APP);
+    cb_router_free(g_ctx.router);
+    cb_auth_free(g_ctx.auth);
+    auth_fakestore_free(g_ctx.store);
+    char dir[400], db[512];
+    T_EQ_INT(tp_tempdir(dir, sizeof dir), 0);
+    snprintf(db, sizeof db, "%s/auth-http.sqlite", dir);
+    T_EQ_INT(t_open_sqlite(db, &g_ctx.store), CB_OK);
+    g_cfg.signup_invites = invites;
+    g_cfg.recovery_codes = codes;
+    g_cfg.max_accounts = cap;
+    T_EQ_INT(cb_auth_new(&g_ctx, &g_ctx.auth), CB_OK);
+    char err[300];
+    T_EQ_INT(cb_auth_features_check(&g_ctx, err, sizeof err), CB_OK);
+    g_ctx.router = cb_router_new();
+    T_EQ_INT(cb_auth_routes(&g_ctx), CB_OK);
+}
+static void teardown_gates(void) {
+    cb_router_free(g_ctx.router);
+    cb_auth_free(g_ctx.auth);
+    cb_store_close(g_ctx.store);
+    memset(&g_ctx, 0, sizeof g_ctx);
+}
+
+#define RC "/v1/auth/recover"
+#define CD "/v1/auth/codes"
+
+static body signup_inv(const char *name, const char *pw, const char *invite) {
+    body b = creds(CBW_SIGNUP, name, pw);
+    if (invite) put_str8(&b, invite, strlen(invite));
+    return b;
+}
+static body recover(uint8_t how, const char *name, const char *secret, const char *pw) {
+    body b = { .n = 0 };
+    put8(&b, CBW_V);
+    put8(&b, CBW_RECOVER);
+    put8(&b, how);
+    put_str8(&b, name, strlen(name));
+    put_str8(&b, secret, strlen(secret));
+    put_str8(&b, pw, strlen(pw));
+    return b;
+}
+
+// The codes after a CBW_SESSION_CODES's session fields, or a CBW_CODES's head, into out. -1 when the body is not one.
+static int read_codes(size_t at, char out[][CBW_RECOVERY_MAX + 1], int cap) {
+    if (at >= g_a.len) return -1;
+    int n = g_a.body[at++];
+    if (n > cap) return -1;
+    for (int i = 0; i < n; i++) {
+        if (at >= g_a.len) return -1;
+        size_t k = g_a.body[at++];
+        if (k > CBW_RECOVERY_MAX || at + k > g_a.len) return -1;
+        memcpy(out[i], g_a.body + at, k);
+        out[i][k] = 0;
+        at += k;
+    }
+    return at == g_a.len ? n : -1;
+}
+// The length of a CBW_SESSION's fields at the start of the body.
+static size_t session_len(void) {
+    const uint8_t *p = g_a.body;
+    size_t at = 4 + le_get_u16(p + 2);
+    at += 1 + p[at];
+    at += 6;
+    at += 1 + p[at];
+    at += 1 + p[at];
+    return at;
+}
+
+static void wire_recovery(void) {
+    cb_aw_request q;
+    // A sign-up read with invites on: with or without its invite; read without them, the invite is a byte over.
+    body b = signup_inv("ANNA", "pw", "ABCDE");
+    T_EQ_INT(cb_aw_request_decode(b.b, b.n, CB_AW_SIGNUP_INVITE, &q), 0);
+    T_EQ_INT(q.kind, CBW_SIGNUP);
+    T_EQ_MEM(q.invite, q.invite_len, "ABCDE", 5);
+    T_EQ_INT(cb_aw_request_decode(b.b, b.n, CBW_SIGNUP, &q), -1);
+    b = creds(CBW_SIGNUP, "ANNA", "pw");
+    T_EQ_INT(cb_aw_request_decode(b.b, b.n, CB_AW_SIGNUP_INVITE, &q), 0);
+    T_EQ_INT(q.invite_len, 0);
+    b = signup_inv("ANNA", "pw", "ABCDE");
+    b.b[b.n++] = 0;   // a byte after the invite
+    T_EQ_INT(cb_aw_request_decode(b.b, b.n, CB_AW_SIGNUP_INVITE, &q), -1);
+    char big[CBW_INVITE_MAX + 2];
+    memset(big, 'A', sizeof big);
+    big[CBW_INVITE_MAX] = 0;
+    b = signup_inv("ANNA", "pw", big);
+    T_EQ_INT(cb_aw_request_decode(b.b, b.n, CB_AW_SIGNUP_INVITE, &q), 0);
+    big[CBW_INVITE_MAX + 1] = 0;
+    big[CBW_INVITE_MAX] = 'A';
+    b = signup_inv("ANNA", "pw", big);
+    T_EQ_INT(cb_aw_request_decode(b.b, b.n, CB_AW_SIGNUP_INVITE, &q), -1);
+    // CBW_RECOVER, its how held to the two.
+    b = recover(CBW_RECOVER_CODE, "ANNA", "CODE", "new-one");
+    T_EQ_INT(cb_aw_request_decode(b.b, b.n, CBW_RECOVER, &q), 0);
+    T_EQ_INT(q.how, CBW_RECOVER_CODE);
+    T_EQ_MEM(q.name, q.name_len, "ANNA", 4);
+    T_EQ_MEM(q.secret, q.secret_len, "CODE", 4);
+    T_EQ_MEM(q.new_password, q.new_password_len, "new-one", 7);
+    b = recover(3, "ANNA", "CODE", "new-one");
+    T_EQ_INT(cb_aw_request_decode(b.b, b.n, CBW_RECOVER, &q), -1);
+    b = recover(CBW_RECOVER_RESET, "ANNA", "CODE", "new-one");
+    T_EQ_INT(cb_aw_request_decode(b.b, b.n - 1, CBW_RECOVER, &q), -1);
+    b = one_str(CBW_NEW_CODES, "cur", 3);
+    T_EQ_INT(cb_aw_request_decode(b.b, b.n, CBW_NEW_CODES, &q), 0);
+    T_EQ_MEM(q.password, q.password_len, "cur", 3);
+    // The answers, byte by byte.
+    const char *codes[2] = { "AB", "C" };
+    uint8_t out[CB_AW_SESSION_MAX + CB_AW_CODES_MAX];
+    int n = cb_aw_codes_encode(codes, 2, out, sizeof out);
+    const uint8_t want[] = { CBW_V, CBW_CODES, 2, 2, 'A', 'B', 1, 'C' };
+    T_EQ_MEM(out, (size_t)n, want, sizeof want);
+    T_EQ_INT(cb_aw_codes_encode(codes, CBW_CODES_MAX + 1, out, sizeof out), -1);
+    n = cb_aw_session_codes_encode("AT", 2, "RT", 2, 0x010203040506ull, "id", 2, "NM", 2, codes, 1, out, sizeof out);
+    const uint8_t want2[] = { CBW_V, CBW_SESSION_CODES, 2, 0, 'A', 'T', 2, 'R', 'T', 6, 5, 4, 3, 2, 1, 2, 'i', 'd', 2, 'N', 'M', 1, 2, 'A', 'B' };
+    T_EQ_MEM(out, (size_t)n, want2, sizeof want2);
+    T_EQ_INT(cb_aw_session_codes_encode("AT", 2, "RT", 2, 1, "id", 2, "NM", 2, codes, 1, out, sizeof want2 - 1), -1);
+}
+
+static void routes_with_invites_and_codes(void) {
+    setup_gates(true, true, 0);
+    char inv[2][CB_CODE_TEXT];
+    T_EQ_INT(cb_auth_invites_make(g_ctx.store, 2, cb_auth_now(), inv), CB_OK);
+    // No invite, a wrong one: 403 with the invite's code.
+    T_EQ_INT(post(SU, NULL, creds(CBW_SIGNUP, "ANNA", "correct-horse-1")), 403);
+    T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_INVITE));
+    T_EQ_INT(post(SU, NULL, signup_inv("ANNA", "correct-horse-1", "00000-00000-00000-00000")), 403);
+    T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_INVITE));
+    // The right one: the session and the codes.
+    T_EQ_INT(post(SU, NULL, signup_inv("ANNA", "correct-horse-1", inv[0])), 200);
+    T_EQ_INT(g_a.body[1], CBW_SESSION_CODES);
+    T_CHECK(strstr(g_a.headers, "Cache-Control: no-store") != NULL);
+    char codes[CBW_CODES_MAX][CBW_RECOVERY_MAX + 1];
+    T_EQ_INT(read_codes(session_len(), codes, CBW_CODES_MAX), CB_RECOVERY_CODES);
+    // Used: the invite's answer at a taken name too.
+    T_EQ_INT(post(SU, NULL, signup_inv("ANNA", "correct-horse-1", inv[0])), 403);
+    T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_INVITE));
+    // A recovery code: a session; the old password is over.
+    T_EQ_INT(post(RC, NULL, recover(CBW_RECOVER_CODE, "anna", "00000-00000-00000-00000", "correct-horse-2")), 401);
+    T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_BAD_LOGIN));
+    T_EQ_INT(post(RC, NULL, recover(CBW_RECOVER_CODE, "nobody", codes[0], "correct-horse-2")), 401);
+    T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_BAD_LOGIN));
+    T_EQ_INT(post(RC, NULL, recover(CBW_RECOVER_CODE, "%bad", codes[0], "correct-horse-2")), 401);
+    T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_BAD_LOGIN));
+    T_EQ_INT(post(RC, NULL, recover(CBW_RECOVER_CODE, "anna", codes[0], "correct-horse-2")), 200);
+    session s;
+    T_CHECK(read_session(&s));
+    T_EQ_STR(s.name, "ANNA");
+    T_EQ_INT(post(SI, NULL, creds(CBW_SIGNIN, "ANNA", "correct-horse-1")), 401);
+    // A new set, after the current password.
+    T_EQ_INT(post(CD, NULL, one_str(CBW_NEW_CODES, "correct-horse-2", 15)), 401);
+    T_EQ_INT(post(CD, s.access, one_str(CBW_NEW_CODES, "wrong-horse-2", 13)), 400);
+    T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_BAD_LOGIN));
+    T_EQ_INT(post(CD, s.access, one_str(CBW_NEW_CODES, "correct-horse-2", 15)), 200);
+    T_EQ_INT(g_a.body[0], CBW_V);
+    T_EQ_INT(g_a.body[1], CBW_CODES);
+    char fresh[CBW_CODES_MAX][CBW_RECOVERY_MAX + 1];
+    T_EQ_INT(read_codes(2, fresh, CBW_CODES_MAX), CB_RECOVERY_CODES);
+    T_EQ_INT(post(RC, NULL, recover(CBW_RECOVER_CODE, "anna", codes[1], "correct-horse-3")), 401);   // the old set is void
+    // The operator's reset: the one-time password signs in nobody, then sets the new one.
+    cb_user u;
+    T_EQ_INT(cb_auth_verify_token(g_ctx.auth, s.access, &u), CB_OK);
+    char one[CB_CODE_TEXT];
+    T_EQ_INT(cb_auth_operator_reset(g_ctx.auth, u.id, one), CB_OK);
+    T_EQ_INT(cb_auth_verify_token(g_ctx.auth, s.access, &u), CB_E_AUTH);
+    T_EQ_INT(post(SI, NULL, creds(CBW_SIGNIN, "ANNA", one)), 403);
+    T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_MUST_RESET));
+    T_EQ_INT(post(RC, NULL, recover(CBW_RECOVER_RESET, "anna", one, "correct-horse-4")), 200);
+    T_CHECK(read_session(&s));
+    T_EQ_INT(post(SI, NULL, creds(CBW_SIGNIN, "ANNA", "correct-horse-4")), 200);
+    teardown_gates();
+}
+
+static void routes_with_the_cap_and_the_settings_off(void) {
+    setup_gates(false, false, 1);
+    T_EQ_INT(post(SU, NULL, creds(CBW_SIGNUP, "ANNA", "correct-horse-1")), 200);
+    T_EQ_INT(g_a.body[1], CBW_SESSION);   // no codes: the answer of before
+    T_EQ_INT(post(SU, NULL, creds(CBW_SIGNUP, "BERT", "correct-horse-1")), 403);
+    T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_FULL));
+    // Invites off: an invite after the fields is a byte over, as before.
+    T_EQ_INT(post(SU, NULL, signup_inv("CARA", "correct-horse-1", "X")), 400);
+    T_CHECK(refused(CBW_WHY_MALFORMED, 0));
+    // Codes off: no codes route, and a recovery code is no way in.
+    T_EQ_INT(post(CD, NULL, one_str(CBW_NEW_CODES, "x", 1)), 404);
+    T_EQ_INT(post(RC, NULL, recover(CBW_RECOVER_CODE, "anna", "00000-00000-00000-00000", "correct-horse-2")), 404);
+    // The operator's reset works with every setting off.
+    T_EQ_INT(post(SI, NULL, creds(CBW_SIGNIN, "ANNA", "correct-horse-1")), 200);
+    session s;
+    T_CHECK(read_session(&s));
+    char one[CB_CODE_TEXT];
+    T_EQ_INT(cb_auth_operator_reset(g_ctx.auth, s.user_id, one), CB_OK);
+    T_EQ_INT(post(RC, NULL, recover(CBW_RECOVER_RESET, "anna", "correct-horse-1", "correct-horse-2")), 401);
+    T_EQ_INT(post(RC, NULL, recover(CBW_RECOVER_RESET, "anna", one, "correct-horse-2")), 200);
+    // A password that was never reset: the reset way is refused as a wrong password.
+    T_EQ_INT(post(RC, NULL, recover(CBW_RECOVER_RESET, "anna", "correct-horse-2", "correct-horse-3")), 401);
+    T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_BAD_LOGIN));
+    teardown_gates();
+}
+
+// The recovery route's address bucket: five an hour, then 429.
+static void recover_is_rate_limited(void) {
+    setup_gates(false, true, 0);
+    g_peer = "198.51.100.7";
+    for (int i = 0; i < 5; i++) T_EQ_INT(post(RC, NULL, recover(CBW_RECOVER_CODE, "anna", "00000-00000-00000-00000", "correct-horse-2")), 401);
+    T_EQ_INT(post(RC, NULL, recover(CBW_RECOVER_CODE, "anna", "00000-00000-00000-00000", "correct-horse-2")), 429);
+    T_CHECK(strstr(g_a.headers, "Retry-After") != NULL);
+    g_peer = NULL;
+    teardown_gates();
+}
+
 int main(void) {
     cb_log_init(CB_LOG_ERROR, 0);
     T_RUN(sign_up_in_refresh_out);
@@ -551,5 +767,9 @@ int main(void) {
     T_RUN(refusal_bytes);
     T_RUN(wire_decode);
     T_RUN(wire_session);
+    T_RUN(wire_recovery);
+    T_RUN(routes_with_invites_and_codes);
+    T_RUN(routes_with_the_cap_and_the_settings_off);
+    T_RUN(recover_is_rate_limited);
     return T_DONE();
 }
