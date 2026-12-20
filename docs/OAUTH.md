@@ -278,6 +278,9 @@ The settings:
 | `CBASE_OAUTH_CODE_TTL_S` | `60` | An authorization code's life in seconds, 10 to 600 |
 | `CBASE_OAUTH_REGISTER_BURST` | `20` | Client registrations an hour from one address, 1 to 10000 |
 | `CBASE_OAUTH_PASSKEYS` | `0` | `1` makes the login page offer "Sign in with a passkey" beside the password, and the consent page offer "Add a passkey for next time" to an account that has none (section 4.2). It needs a store that keeps passkeys (the SQLite store does; the DynamoDB store does not, and the server refuses to start with a log line naming this setting). `0` leaves the pages, the routes and the steps exactly as they were |
+| `CBASE_SIGNUP_INVITES` | `0` | `1` makes every new account take an invite: the login page's "Create account" and `POST /v1/auth/signup` (section 4.4) |
+| `CBASE_MAX_ACCOUNTS` | `0` (no cap) | The most accounts the server holds, 1 to 1000000000; past it sign-up is "Sign-up is full" (section 4.4) |
+| `CBASE_RECOVERY_CODES` | `0` | `1` gives every new account ten recovery codes, and the login page "Use a recovery code" (section 4.4) |
 | `CBASE_TRUSTED_PROXIES` | empty | A comma list of IPv4 and IPv6 addresses and CIDRs (at most 16), the reverse proxies in front of `cbase serve` that the operator runs. A request whose socket peer is in the list has its `Forwarded` (`for=`) or `X-Forwarded-For` header read for the client's address, taking the right-most entry that is not itself in the list; any other peer's header is ignored. Empty means no forwarded header is ever believed. A bad entry refuses the start with a sentence naming it |
 
 ### 4.1 Behind a path prefix
@@ -451,6 +454,51 @@ Boot checks the whole struct (`cb_oauth_look_check`) and refuses to serve with a
 It is what the error pages use, and a product can call it for a page of its own, such as the end of a sign-in with another service.
 Both texts are escaped; keep a token, a code or a state out of them.
 
+### 4.4 Invites, the account cap, recovery codes and the operator's reset
+
+Four things for a server that lets strangers make accounts, each off by default.
+With all of them off the pages, the routes and their bytes are what they were before them.
+Each is a setting and a field of the app's `cb_app` that is its default (`signup_invites`, `max_accounts`, `recovery_codes` in `core/include/cbase/app.h`); a variable that is given, `0` included, wins over the field.
+They live in the SQL store (schema 14: the tables `invites`, `recovery_codes` and `password_resets`).
+The DynamoDB store keeps none of them, and a server on it with any of the three settings on refuses to start, with a sentence naming the setting.
+The operator's reset is the one part that needs no setting; on DynamoDB it answers that the store does not implement it.
+
+Invites (`CBASE_SIGNUP_INVITES=1`).
+Every new account takes an invite: the login page shows an "Invite code" field beside "Create account", and `POST /v1/auth/signup` reads one more `str8` after the name and the password (`client/include/cbase/auth_wire.h`).
+The operator makes them with `POST /admin/api/invites` (`{"n": 1..100}`, no body for one), which answers `{"invites": [...], "expires_at": ms}`, or with `cbase invite [n]` at the server's shell, which prints one a line.
+An invite is 20 characters of Crockford's base32 (100 random bits) in groups of five, read back in any case, with or without its dashes, `O` as `0` and `I` or `L` as `1`.
+It is good once, for 14 days.
+The store keeps only its SHA-256 (with a domain string of its own), and it is used in the same transaction that inserts the account, so a sign-up that fails for any other reason (a taken name, the cap) spends none, and two sign-ups racing for one invite make one account.
+The store reads the invite before the name, so a wrong, used or expired invite is one answer, "That invite code does not work" (403, `CBW_ACCOUNT_E_INVITE` on the wire), whether or not the name is taken.
+A sign-in with Apple carries no invite, so with invites on an Apple identity that no account has makes no account (`CBW_ACCOUNT_E_INVITE`); one that has an account signs in as before.
+
+The account cap (`CBASE_MAX_ACCOUNTS=N`).
+The store counts the accounts inside the insert's own transaction and refuses the one past `N`: "Sign-up is full" on the page (403), `CBW_ACCOUNT_E_FULL` on the wire.
+Every way of making an account is held to it (a password sign-up, an Apple identity), but an import is not.
+A deleted account frees its place.
+The per-address and per-process sign-up limits (`CB_LIMIT_SIGNUP_IP`, `CB_LIMIT_SIGNUP_ALL`) stand beside the cap.
+
+Recovery codes (`CBASE_RECOVERY_CODES=1`).
+A new account gets ten codes, made in the same transaction as the account, each 100 random bits in the invite's format; the store keeps each one's SHA-256 under a domain string and the account's id.
+The login page shows them once, on a page of their own after "Create account" ("Save your recovery codes", with "I saved these codes" to go on), and says that an account with no password, no passkey and no code left can be opened again only by the server's operator.
+`POST /v1/auth/signup` gives them once in its answer (`CBW_SESSION_CODES`: the session's fields, then the codes).
+A code signs in once, and only together with a new password: the login page's "Use a recovery code" (a form behind a `<details>`, `step=recover`) and `POST /v1/auth/recover` (`CBW_RECOVER_CODE`) take the name, the code and the new password, and in one write use the code, set the password and end every session and refresh token of the account; the page then goes on to consent.
+Every wrong answer (a wrong code, a used one, a name with no account) is "Wrong username or recovery code" (401), and every attempt hashes the new password first, so the time says nothing either.
+Five wrong codes at one name in an hour stop that name's codes for an hour, the right one too; a name with no account is counted the same way.
+An address may try five times an hour (`CB_LIMIT_RECOVER_IP`).
+A signed-in person makes a new set with `POST /v1/auth/codes` (bearer, their current password, counted as a password change is), and the new set voids the old one in the same write.
+
+The operator's reset.
+`POST /admin/api/users/reset` (`{"id": "<uuid>"}`) or `cbase reset-user <name or id>` gives the account a one-time password, shown once (in the answer, or on stdout).
+In the same write it ends every session and refresh token, deletes every passkey and every recovery code of the account, and marks it.
+The next sign-in with that password does not sign in: the login page asks for a new password at once ("Choose a new password", `step=reset`, a form token bound to the account for 15 minutes), and `POST /v1/auth/signin` answers 403 `CBW_ACCOUNT_E_MUST_RESET`, after which the client sends `POST /v1/auth/recover` (`CBW_RECOVER_RESET`) with the one-time password and the new one.
+Guessing the one-time password is counted as guessing a password is.
+`cbase reset-user` refuses while a `cbase serve` holds the database, since serve keeps live sessions in its memory that another process's write would not end: stop serve, or use the admin call on the running one.
+`cbase invite` is safe beside a running serve.
+
+A password change by any path ends every other session and refresh token: `POST /v1/auth/password` keeps only the caller's own session, and a recovery code, the reset's new password and the reset itself keep none.
+No code, invite or password is written to the log: the log says how many invites were made and which account was reset or recovered.
+
 ## 5. Storage
 
 Three row families, on both stores, each read by its key alone:
@@ -520,7 +568,7 @@ Foolish's, amgi's and every first-party client's tokens are version 1 and are ve
 | Spoofed forwarded headers | No forwarded header is read unless `CBASE_TRUSTED_PROXIES` lists the socket's peer, and then the right-most entry that is not itself a trusted proxy is the client | `viewer_key_behind_a_proxy`, `viewer_key_with_no_proxies` (`unit_trusted_proxy.c`), `fz_forwarded`, smoke (15) |
 | Passkey phishing and relay | A passkey's signature covers the client data, whose `origin` must be the issuer's origin byte for byte and whose RP ID hash must be the issuer's host; `crossOrigin` and `topOrigin` are refused | `client_data_refusals`, `assertion_refusals` (`unit_webauthn.c`), `sign_in_refusals` (`unit_oauth_passkey.c`) |
 | Apps under path prefixes of one host | Nothing separates them: every app under a path prefix of one host has the same RP ID and the same origin, so the passkey picker offers the credentials of all of them together, and a page of any app on that host can run `navigator.credentials.get` for them. A passkey proves the host, never the app, so one host is one trust domain; give an app its own host name where that matters | `relying_party_of_the_issuer` shows the shared RP ID and origin |
-| Passkey lifecycle | None yet: a password reset or an "end all sessions" leaves the account's passkeys in place, there is no way to list or remove one, and a phished password can add the attacker's passkey on the consent page of an account that has none (the offer is made to any account with none). A person who suspects either has the operator delete the account's passkeys or the account | not covered: section 9 |
+| Passkey lifecycle | A password change or an "end all sessions" leaves the account's passkeys in place, there is no way for the person to list or remove one, and a phished password can add the attacker's passkey on the consent page of an account that has none (the offer is made to any account with none). A person who suspects either has the operator reset the account, which deletes every passkey (section 4.4), or delete it | partly covered: section 9 |
 | Passkey challenge replay | A challenge is single use (taken atomically), lives 5 minutes, and is bound to its ceremony, its authorization request and (to register) its account; a used, expired, foreign or never-issued challenge is refused | `sign_in_refusals`, `add_refusals`, `challenges_are_taken_once_and_expire` (`unit_schema13.c`) |
 | A cloned authenticator | The signature counter must move forward when either count is in use; a refusal is a warning in the log; the counter moves by compare and set. With both counters 0 (a synced passkey) neither the rule nor the compare and set stops a replay of an assertion; the single-use challenge does | `assertion_refusals`, `sign_in_refusals`, `passkeys_register_once_count_and_move_by_cas` |
 | A passkey without a person | UP and UV are both required, every time | `registration_refusals`, `assertion_refusals`, `sign_in_refusals` |
@@ -589,7 +637,7 @@ Nothing in this section has been run against Claude's connector itself.
   An app that serves one person sets `one_account` (`core/include/cbase/app.h`): the store then refuses every account after the first, in the insert's own transaction, and the page stops offering sign-up once that account exists (RUNBOOK.md "One account, enforced by the server").
 - **Managing passkeys.**
   A person can add a passkey on the consent page and sign in with it; listing, naming and removing passkeys is for an account page the platform does not have yet.
-  An account's passkeys are removed with the account, and by nothing else: a password reset and "end all sessions" leave them, so a phished password that adds a passkey on the consent page of an account with none keeps access after the reset.
+  An account's passkeys are removed with the account and by the operator's reset (section 4.4), which deletes every passkey of the account; a password change and "end all sessions" leave them, so a phished password that adds a passkey on the consent page of an account with none keeps access until the operator resets the account.
   The threat model names this; revoking them, and listing and removing one, wait for the same account page.
 - **Attestation verification.**
   Section 7 says why: nothing here would act on the authenticator's make, so no format is verified and no trust anchor is kept.
