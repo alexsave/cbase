@@ -499,6 +499,62 @@ static void oauth_passkeys_setting(void) {
     clear_proxy_oauth();
 }
 
+// CBASE_SIGNUP_INVITES, CBASE_MAX_ACCOUNTS and CBASE_RECOVERY_CODES (config.h): off and no cap by default; each takes
+// its range and refuses the rest; the app's defaults (cbase/app.h signup_invites, max_accounts, recovery_codes) stand
+// unless the variable is given, and a variable given as 0 turns an app's default off.
+static const char *const SIGNUP_VARS[] = { "CBASE_SIGNUP_INVITES", "CBASE_MAX_ACCOUNTS", "CBASE_RECOVERY_CODES" };
+static void clear_signup(void) {
+    for (size_t i = 0; i < 3; i++) unsetenv(SIGNUP_VARS[i]);
+}
+static void signup_settings(void) {
+    cb_config c;
+    char err[300] = "";
+    clear_env();
+    clear_signup();
+    T_EQ_INT(cb_config_from_env(&c, err, sizeof err), CB_OK);
+    T_CHECK(!c.signup_invites && !c.recovery_codes);
+    T_EQ_INT(c.max_accounts, 0);
+    T_EQ_STR(shown(&c, "CBASE_SIGNUP_INVITES"), "0");
+    T_EQ_STR(shown(&c, "CBASE_MAX_ACCOUNTS"), "0 (no cap)");
+    T_EQ_STR(shown(&c, "CBASE_RECOVERY_CODES"), "0");
+    setenv("CBASE_SIGNUP_INVITES", "1", 1);
+    setenv("CBASE_MAX_ACCOUNTS", "250", 1);
+    setenv("CBASE_RECOVERY_CODES", "1", 1);
+    T_EQ_INT(cb_config_from_env(&c, err, sizeof err), CB_OK);
+    T_CHECK(c.signup_invites && c.recovery_codes);
+    T_EQ_INT(c.max_accounts, 250);
+    T_EQ_STR(shown(&c, "CBASE_MAX_ACCOUNTS"), "250");
+    T_EQ_STR(shown(&c, "CBASE_SIGNUP_INVITES"), "1");
+    clear_signup();
+    const struct { const char *name, *v; } bad[] = {
+        { "CBASE_SIGNUP_INVITES", "2" }, { "CBASE_SIGNUP_INVITES", "yes" }, { "CBASE_RECOVERY_CODES", "-1" },
+        { "CBASE_MAX_ACCOUNTS", "-1" }, { "CBASE_MAX_ACCOUNTS", "1000000001" }, { "CBASE_MAX_ACCOUNTS", "ten" },
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        setenv(bad[i].name, bad[i].v, 1);
+        T_EQ_INT(cb_config_from_env(&c, err, sizeof err), CB_E_INVALID);
+        T_CHECK(strstr(err, bad[i].name) != NULL);
+        unsetenv(bad[i].name);
+    }
+    // The app's defaults, under the environment.
+    static const cb_app ON = { .name = "on", .signup_invites = true, .recovery_codes = true, .max_accounts = 40 },
+                        CAP = { .name = "cap", .max_accounts = -1 };
+    T_EQ_INT(cb_config_load(&c, &ON, err, sizeof err), CB_OK);
+    T_CHECK(c.signup_invites && c.recovery_codes);
+    T_EQ_INT(c.max_accounts, 40);
+    setenv("CBASE_SIGNUP_INVITES", "0", 1);
+    setenv("CBASE_MAX_ACCOUNTS", "0", 1);
+    T_EQ_INT(cb_config_load(&c, &ON, err, sizeof err), CB_OK);
+    T_CHECK(!c.signup_invites && c.recovery_codes);
+    T_EQ_INT(c.max_accounts, 0);
+    setenv("CBASE_RECOVERY_CODES", "0", 1);
+    T_EQ_INT(cb_config_load(&c, &ON, err, sizeof err), CB_OK);
+    T_CHECK(!c.recovery_codes);
+    clear_signup();
+    T_EQ_INT(cb_config_load(&c, &CAP, err, sizeof err), CB_E_INVALID);
+    T_CHECK(strstr(err, "max_accounts -1") != NULL);
+}
+
 static void proxy_and_oauth_settings(void) {
     cb_config c;
     char err[300];
@@ -736,6 +792,7 @@ int main(void) {
     T_RUN(the_apps_log_level_under_the_environment);
     T_RUN(proxy_and_oauth_settings);
     T_RUN(oauth_passkeys_setting);
+    T_RUN(signup_settings);
     T_RUN(oauth_server_boot_rules);
     T_RUN(issuer_url_rule);
     T_RUN(oauth_server_boot_needs_https);

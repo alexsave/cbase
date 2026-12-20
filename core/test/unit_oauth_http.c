@@ -660,7 +660,12 @@ static void register_limit_defaults(void) {
     T_EQ_INT(cb_limit_rules[CB_LIMIT_AUTHORIZE_IP].window_ms, 5 * 60 * 1000LL);
     T_EQ_INT(cb_limit_rules[CB_LIMIT_TOKEN_IP].burst, 120);
     T_EQ_INT(cb_limit_rules[CB_LIMIT_TOKEN_IP].window_ms, 5 * 60 * 1000LL);
-    T_CHECK(CB_LIMIT_TOKEN_IP == CB_LIMIT_KINDS - 1 && CB_LIMIT_AUTHORIZE_IP == CB_LIMIT_KINDS - 2);
+    T_CHECK(CB_LIMIT_AUTHORIZE_IP == CB_LIMIT_REGISTER_IP + 1 && CB_LIMIT_TOKEN_IP == CB_LIMIT_REGISTER_IP + 2);
+    // Account recovery's (auth_http.h /v1/auth/recover, the login page's recovery form), after them: 5 an hour.
+    T_CHECK(CB_LIMIT_RECOVER_IP == CB_LIMIT_KINDS - 1);
+    T_EQ_INT(cb_limit_rules[CB_LIMIT_RECOVER_IP].burst, 5);
+    T_EQ_INT(cb_limit_rules[CB_LIMIT_RECOVER_IP].window_ms, 3600 * 1000LL);
+    T_CHECK(cb_limit_rules[CB_LIMIT_RECOVER_IP].name != NULL);
     T_CHECK(cb_limit_rules[CB_LIMIT_AUTHORIZE_IP].name && cb_limit_rules[CB_LIMIT_TOKEN_IP].name);
     // One address spends its own bucket only: 20 logins, the 21st refused; the token bucket is another key space.
     cb_limits_reset();

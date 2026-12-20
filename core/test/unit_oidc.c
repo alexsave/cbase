@@ -909,6 +909,34 @@ static void one_account_unset_makes_more(void) {
     teardown();
 }
 
+// Invites on: a provider's sign-in carries none, so an identity no account has makes none (403, the invite's code),
+// while an identity an account already has still signs in. The cap holds an identity's new account to it too.
+static void invites_and_the_cap_hold_for_apple(void) {
+    setup(true);
+    T_EQ_INT(oidc(NULL, CBW_IDP_APPLE, 0, tok_for("apple.kept"), NONCE, NULL, "KEPT"), 200);
+    cb_auth_free(g_ctx.auth);
+    g_cfg.signup_invites = true;
+    T_EQ_INT(cb_auth_new(&g_ctx, &g_ctx.auth), CB_OK);
+    T_EQ_INT(oidc(NULL, CBW_IDP_APPLE, 0, tok_for("apple.new"), NONCE, NULL, "NEWBIE"), 403);
+    T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_INVITE));
+    T_EQ_INT(oidc(NULL, CBW_IDP_APPLE, 0, tok_for("apple.new"), NONCE, NULL, NULL), 403);   // before the name is asked
+    T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_INVITE));
+    cb_identity_row r;
+    T_EQ_INT(identity_of("apple.new", &r), CB_E_NOT_FOUND);
+    T_EQ_INT(oidc(NULL, CBW_IDP_APPLE, 0, tok_for("apple.kept"), NONCE, NULL, NULL), 200);
+    cb_auth_free(g_ctx.auth);
+    g_cfg.signup_invites = false;
+    g_cfg.max_accounts = 1;
+    T_EQ_INT(cb_auth_new(&g_ctx, &g_ctx.auth), CB_OK);
+    char err[300];
+    T_EQ_INT(cb_auth_features_check(&g_ctx, err, sizeof err), CB_OK);
+    T_EQ_INT(oidc(NULL, CBW_IDP_APPLE, 0, tok_for("apple.new"), NONCE, NULL, "NEWBIE"), 403);
+    T_CHECK(refused(CBW_WHY_ACCOUNT, CBW_ACCOUNT_E_FULL));
+    T_EQ_INT(identity_of("apple.new", &r), CB_E_NOT_FOUND);
+    g_cfg.max_accounts = 0;
+    teardown();
+}
+
 // The races the store settles: an identity made between this request's read and its write.
 static int g_hide_gets;
 static const cb_store_ops *g_real;
@@ -1060,6 +1088,7 @@ int main(void) {
     T_RUN(link_rules);
     T_RUN(one_account_signup_and_apple);
     T_RUN(one_account_unset_makes_more);
+    T_RUN(invites_and_the_cap_hold_for_apple);
     T_RUN(races);
     T_RUN(delete_revokes_at_apple);
     T_RUN(route_refusals);
