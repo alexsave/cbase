@@ -108,11 +108,24 @@ typedef struct {
     const char *passkey_algs;        // the COSE algorithms accepted, space-separated ("-7 -8")
     const char *passkey_user_handle; // the consent page: base64url of the account's user handle
     bool        offer_passkey_add;   // the consent page: "Add a passkey for next time"
+    // Sign-up and recovery (docs/OAUTH.md "Invites, the account cap, recovery codes and the operator's reset"): false and
+    // NULL are none of them, and the page is the page without them, byte for byte.
+    bool        ask_invite;          // the login page: an invite field, for "Create account"
+    bool        offer_recovery;      // the login page: "Use a recovery code", a form of its own
+    bool        recovery_open;       // that form shown open (its refusal)
+    const char *const *codes;        // the codes page: the codes, shown this once
+    int         n_codes;
 } cb_page_view;
 
 // Each page, as HTML into out.
 void cb_page_login(cb_buf *out, const cb_page_view *v);
 void cb_page_consent(cb_buf *out, const cb_page_view *v);
+// After a sign-up that made recovery codes: the codes, what they are for, and "I saved these codes" (step=codes_saved, with
+// the account in a hidden field and a CB_OAUTH_FORM_CODES token), which goes on to the consent page.
+void cb_page_codes(cb_buf *out, const cb_page_view *v);
+// After the operator's one-time password: a new password, twice (step=reset, with the account in a hidden field and a
+// CB_OAUTH_FORM_RESET token), and the view's error line.
+void cb_page_new_password(cb_buf *out, const cb_page_view *v);
 // A page with one thing to say: a heading and one sentence, both escaped.
 void cb_page_message(cb_buf *out, const cb_page_face *f, const char *heading, const char *text);
 
