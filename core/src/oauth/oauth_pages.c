@@ -306,6 +306,8 @@ static void error_line(cb_buf *b, const cb_page_view *v) {
 // opened and needs no script: the name, the code and a new password twice. A recovery code signs in once and the new
 // password is set in the same step, so the person is never in with a password they do not know.
 static void recovery_form(cb_buf *b, const cb_page_view *v) {
+    // Its own rules, here so a page without the form keeps its bytes: the open form stands off its summary.
+    cb_buf_puts(b, "<style>summary{cursor:pointer}details[open]>summary{margin-bottom:12px}</style>\n");
     cb_buf_puts(b, v->recovery_open ? "<details open>" : "<details>");
     cb_buf_puts(b, "<summary>Use a recovery code</summary>\n");
     form_open(b, v);
@@ -320,8 +322,10 @@ static void recovery_form(cb_buf *b, const cb_page_view *v) {
     }
     cb_buf_puts(b, "></label>\n"
                    "<label>Recovery code<input name=\"recovery_code\" type=\"text\" autocomplete=\"off\" autocapitalize=\"characters\" "
-                   "autocorrect=\"off\" spellcheck=\"false\" required></label>\n"
-                   "<label>New password<input name=\"new_password\" type=\"password\" autocomplete=\"new-password\" required></label>\n"
+                   "autocorrect=\"off\" spellcheck=\"false\" required");
+    // The form came back with its refusal: the cursor waits at the code, not in the sign-in form above.
+    cb_buf_puts(b, v->recovery_open ? " autofocus></label>\n" : "></label>\n");
+    cb_buf_puts(b, "<label>New password<input name=\"new_password\" type=\"password\" autocomplete=\"new-password\" required></label>\n"
                    "<label>New password again<input name=\"new_password2\" type=\"password\" autocomplete=\"new-password\" required></label>\n");
     if (v->recovery_open) error_line(b, v);
     cb_buf_puts(b, "<button type=\"submit\" class=\"secondary\">Sign in with the code</button>\n</form>\n</details>\n");
@@ -354,9 +358,11 @@ void cb_page_login(cb_buf *out, const cb_page_view *v) {
         cb_page_escape(out, v->login_name);
         cb_buf_putc(out, '"');
     }
-    cb_buf_puts(out, typed ? "></label>\n" : " autofocus></label>\n");
+    // With the recovery form open (its refusal) the cursor is there instead (recovery_form).
+    const bool here = !v->recovery_open;
+    cb_buf_puts(out, typed || !here ? "></label>\n" : " autofocus></label>\n");
     cb_buf_puts(out, "<label>Password<input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" required");
-    cb_buf_puts(out, typed ? " autofocus></label>\n" : "></label>\n");
+    cb_buf_puts(out, typed && here ? " autofocus></label>\n" : "></label>\n");
     if (v->offer_signup && v->ask_invite)
         cb_buf_puts(out, "<label>Invite code <span class=\"muted\">Only to create an account</span>"
                          "<input id=\"invite\" name=\"invite\" type=\"text\" autocomplete=\"off\" autocapitalize=\"characters\" "
