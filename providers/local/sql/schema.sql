@@ -176,6 +176,32 @@ CREATE TABLE IF NOT EXISTS passkey_challenges (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS passkey_challenges_expiry ON passkey_challenges(expires_at);
 
+-- SIGN-UP INVITES (core/src/store/store.h invite_put, user_create_with; schema 14). An invite by the SHA-256 of
+-- its code (core/src/auth/codes.h), never the code: used once (used_at set in the transaction that makes the
+-- account) and good until expires_at. Rows past expires_at go at the next put past them.
+CREATE TABLE IF NOT EXISTS invites (
+    code_hash  BLOB PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used_at    INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+
+-- An account's recovery codes by their SHA-256 (keyed by the account too, codes.h), each deleted as it is
+-- used. A new set replaces the old one; deleted with the account (user_delete) and by the operator's reset.
+CREATE TABLE IF NOT EXISTS recovery_codes (
+    user_id    BLOB NOT NULL,
+    code_hash  BLOB NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, code_hash)
+) WITHOUT ROWID;
+
+-- The operator's reset (store.h user_reset): an account here signs in with the one-time password it was given
+-- and must choose a new one before anything else (user_recover clears the row). Deleted with the account.
+CREATE TABLE IF NOT EXISTS password_resets (
+    user_id    BLOB PRIMARY KEY,
+    created_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
 -- The version of the product's own numbered migrations (cb_store_app sql_migrations), one row once any ran.
 CREATE TABLE IF NOT EXISTS cb_app_schema (
     id      INTEGER PRIMARY KEY CHECK (id = 1),
