@@ -302,6 +302,31 @@ static void error_line(cb_buf *b, const cb_page_view *v) {
 
 // ---- the login page -------------------------------------------------------------------------
 
+// "Use a recovery code": a form of its own (step=recover) behind a <details>, so it costs the page nothing until it is
+// opened and needs no script: the name, the code and a new password twice. A recovery code signs in once and the new
+// password is set in the same step, so the person is never in with a password they do not know.
+static void recovery_form(cb_buf *b, const cb_page_view *v) {
+    cb_buf_puts(b, v->recovery_open ? "<details open>" : "<details>");
+    cb_buf_puts(b, "<summary>Use a recovery code</summary>\n");
+    form_open(b, v);
+    request_fields(b, v);
+    hidden(b, "step", "recover");
+    cb_buf_puts(b, "<label>Username<input name=\"username\" type=\"text\" autocomplete=\"username\" autocapitalize=\"none\" "
+                   "autocorrect=\"off\" spellcheck=\"false\" required");
+    if (v->recovery_open && v->login_name && v->login_name[0]) {
+        cb_buf_puts(b, " value=\"");
+        cb_page_escape(b, v->login_name);
+        cb_buf_putc(b, '"');
+    }
+    cb_buf_puts(b, "></label>\n"
+                   "<label>Recovery code<input name=\"recovery_code\" type=\"text\" autocomplete=\"off\" autocapitalize=\"characters\" "
+                   "autocorrect=\"off\" spellcheck=\"false\" required></label>\n"
+                   "<label>New password<input name=\"new_password\" type=\"password\" autocomplete=\"new-password\" required></label>\n"
+                   "<label>New password again<input name=\"new_password2\" type=\"password\" autocomplete=\"new-password\" required></label>\n");
+    if (v->recovery_open) error_line(b, v);
+    cb_buf_puts(b, "<button type=\"submit\" class=\"secondary\">Sign in with the code</button>\n</form>\n</details>\n");
+}
+
 void cb_page_login(cb_buf *out, const cb_page_view *v) {
     const cb_oauth_look *l = v->face.look;
     head(out, &v->face, "Sign in", "sign");
@@ -332,11 +357,16 @@ void cb_page_login(cb_buf *out, const cb_page_view *v) {
     cb_buf_puts(out, typed ? "></label>\n" : " autofocus></label>\n");
     cb_buf_puts(out, "<label>Password<input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" required");
     cb_buf_puts(out, typed ? " autofocus></label>\n" : "></label>\n");
-    error_line(out, v);
+    if (v->offer_signup && v->ask_invite)
+        cb_buf_puts(out, "<label>Invite code <span class=\"muted\">Only to create an account</span>"
+                         "<input id=\"invite\" name=\"invite\" type=\"text\" autocomplete=\"off\" autocapitalize=\"characters\" "
+                         "autocorrect=\"off\" spellcheck=\"false\"></label>\n");
+    if (!v->recovery_open) error_line(out, v);
     cb_buf_puts(out, "<button type=\"submit\" name=\"step\" value=\"login\">Sign in</button>\n");
     if (v->offer_signup)
         cb_buf_puts(out, "<button type=\"submit\" name=\"step\" value=\"signup\" class=\"secondary\">Create account</button>\n");
     cb_buf_puts(out, "</form>\n");
+    if (v->offer_recovery) recovery_form(out, v);
     if (v->passkeys) {
         // A form of its own (step=passkey), so the password form's required fields never stand in its way.
         passkey_form_open(out, v, "get");
@@ -436,6 +466,47 @@ void cb_page_consent(cb_buf *out, const cb_page_view *v) {
         return;
     }
     cb_buf_puts(out, "</div>\n");
+    tail(out);
+}
+
+// ---- sign-up and recovery ---------------------------------------------------------------------
+
+void cb_page_codes(cb_buf *out, const cb_page_view *v) {
+    head(out, &v->face, "Save your recovery codes", "sign");
+    cb_buf_puts(out, "<h1>Save your recovery codes</h1>\n"
+                     "<p>Each code signs you in once if you forget your password. This is the only time they are shown: write them "
+                     "down, or keep them in a password manager, away from this device.</p>\n<ol>\n");
+    for (int i = 0; i < v->n_codes; i++) {
+        cb_buf_puts(out, "<li><code>");
+        cb_page_escape(out, v->codes[i]);
+        cb_buf_puts(out, "</code></li>\n");
+    }
+    cb_buf_puts(out, "</ol>\n<p class=\"muted\">An account with no password, no passkey and no code left can be opened again only by "
+                     "the server's operator.</p>\n<div class=\"forms\">\n");
+    form_open(out, v);
+    request_fields(out, v);
+    hidden(out, "step", "codes_saved");
+    hidden(out, "user", v->user_id);
+    cb_buf_puts(out, "<button type=\"submit\">I saved these codes</button>\n</form>\n</div>\n");
+    tail(out);
+}
+
+void cb_page_new_password(cb_buf *out, const cb_page_view *v) {
+    head(out, &v->face, "Choose a new password", "sign");
+    cb_buf_puts(out, "<h1>Choose a new password</h1>\n<p>The password of ");
+    claim(out, v->username);
+    cb_buf_puts(out, " was reset. Choose a new one to go on. Every other sign-in to this account has ended.</p>\n"
+                     "<div class=\"forms\">\n");
+    form_open(out, v);
+    request_fields(out, v);
+    hidden(out, "step", "reset");
+    hidden(out, "user", v->user_id);
+    cb_buf_puts(out, "<label>New password<input name=\"new_password\" type=\"password\" autocomplete=\"new-password\" required "
+                     "autofocus></label>\n"
+                     "<label>New password again<input name=\"new_password2\" type=\"password\" autocomplete=\"new-password\" "
+                     "required></label>\n");
+    error_line(out, v);
+    cb_buf_puts(out, "<button type=\"submit\">Set the password</button>\n</form>\n</div>\n");
     tail(out);
 }
 

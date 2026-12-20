@@ -1633,6 +1633,333 @@ static void logs_hold_no_secrets(void) {
     teardown();
 }
 
+// ---- invites, the account cap, recovery codes and the operator's reset (docs/OAUTH.md) ----------------
+
+// The SQL store with sign-up on and the settings asked for (as boot sets them: cb_auth_new reads the first two,
+// cb_auth_features_check the cap).
+static void setup_gates(bool invites, bool codes, int64_t cap) {
+    setup_sql(false);
+    cb_auth_free(g_ctx.auth);
+    g_cfg.signup_invites = invites;
+    g_cfg.recovery_codes = codes;
+    g_cfg.max_accounts = cap;
+    T_EQ_INT(cb_auth_new(&g_ctx, &g_ctx.auth), CB_OK);
+    char err[256] = "";
+    T_EQ_INT(cb_auth_features_check(&g_ctx, err, sizeof err), CB_OK);
+    T_EQ_INT(g_ctx.store->max_accounts, cap);
+}
+
+// No log line since seq holds any of the n secrets.
+static void log_keeps_none(uint64_t seq, const char *const *secrets, size_t n) {
+    static cb_log_entry e[512];
+    size_t got = cb_log_read(seq, CB_LOG_DEBUG, e, 512);
+    T_CHECK(got > 0);
+    for (size_t i = 0; i < got; i++)
+        for (size_t k = 0; k < n; k++)
+            if (secrets[k][0] && strstr(e[i].msg, secrets[k])) { fprintf(stderr, "LEAK in log: %s\n", e[i].msg); T_CHECK(0); }
+}
+
+static int64_t invites_left(void) {
+    int64_t n = -1;
+    T_EQ_INT(CB_STORE_CALL(g_ctx.store, invites_count, g_now, &n), CB_OK);
+    return n;
+}
+
+static int signup_with_invite(flow *fl, const char *name, const char *password, const char *invite) {
+    form f;
+    login_body(fl, name, password, "signup", &f);
+    if (invite) f_add(&f, "invite", invite);
+    int st = post("/authorize", f_str(&f));
+    f_free(&f);
+    return st;
+}
+
+// The codes of a codes page, in order, into out (as many as it shows).
+static int codes_on_page(char out[][CB_CODE_TEXT], int cap) {
+    int n = 0;
+    for (const char *p = strstr(g_a.body, "<li><code>"); p && n < cap; p = strstr(p, "<li><code>")) {
+        p += strlen("<li><code>");
+        const char *e = strstr(p, "</code>");
+        if (!e || (size_t)(e - p) >= CB_CODE_TEXT) break;
+        memcpy(out[n], p, (size_t)(e - p));
+        out[n][e - p] = 0;
+        n++;
+    }
+    return n;
+}
+
+static int recover_post(flow *fl, const char *name, const char *code, const char *pw1, const char *pw2) {
+    form f;
+    login_body(fl, name, NULL, "recover", &f);
+    f_add(&f, "recovery_code", code);
+    f_add(&f, "new_password", pw1);
+    f_add(&f, "new_password2", pw2);
+    int st = post("/authorize", f_str(&f));
+    f_free(&f);
+    return st;
+}
+
+// Invites on: the login page asks for one beside "Create account", and a sign-up without one, with a wrong one,
+// or with a used one is one line (403) whether or not the name is taken; a right one makes the account and is spent.
+static void signup_takes_an_invite(void) {
+    setup_gates(true, false, 0);
+    uint64_t seq = cb_log_last_seq();
+    flow fl;
+    memset(&fl, 0, sizeof fl);
+    make_client("none", REDIRECT, fl.client_id, fl.secret);
+    authz_args a = args_for(fl.client_id);
+    T_EQ_INT(authorize(&a), 200);
+    T_CHECK(body_has("name=\"invite\"") && body_has("Create account"));
+    T_CHECK(!body_has("Use a recovery code"));   // recovery codes off
+    take_page(&fl);
+    char inv[2][CB_CODE_TEXT];
+    T_EQ_INT(cb_auth_invites_make(g_ctx.store, 2, g_now, inv), CB_OK);
+    T_EQ_INT(invites_left(), 2);
+    // None, a wrong one: refused with the invite's line, nothing made, nothing spent.
+    T_EQ_INT(signup_with_invite(&fl, "first", "a-long-enough-password", NULL), 403);
+    T_CHECK(body_has("That invite code does not work"));
+    T_CHECK(body_has("value=\"first\""));   // the name as typed comes back
+    T_EQ_INT(signup_with_invite(&fl, "first", "a-long-enough-password", "AAAAA-AAAAA-AAAAA-AAAAA"), 403);
+    T_EQ_INT(users(), 0);
+    T_EQ_INT(invites_left(), 2);
+    // The right one, typed in lower case without its dashes: the account, then the consent page.
+    char loose[CB_CODE_TEXT];
+    size_t k = 0;
+    for (const char *c = inv[0]; *c; c++)
+        if (*c != '-') loose[k++] = (char)(*c >= 'A' && *c <= 'Z' ? *c + 32 : *c);
+    loose[k] = 0;
+    T_EQ_INT(signup_with_invite(&fl, "first", "a-long-enough-password", loose), 200);
+    T_CHECK(body_has("Allow access?") && body_has("<dd>FIRST</dd>"));
+    T_EQ_INT(users(), 1);
+    T_EQ_INT(invites_left(), 1);
+    // Used: the same line, for a new name and for the taken one alike (from another address: the sign-up bucket is 5).
+    g_peer = "203.0.113.20";
+    T_EQ_INT(authorize(&a), 200);
+    take_page(&fl);
+    T_EQ_INT(signup_with_invite(&fl, "second", "a-long-enough-password", inv[0]), 403);
+    T_CHECK(body_has("That invite code does not work"));
+    T_EQ_INT(signup_with_invite(&fl, "first", "a-long-enough-password", inv[0]), 403);
+    T_CHECK(body_has("That invite code does not work") && !body_has("taken"));
+    // A good invite at a taken name: the name's answer, and the invite is not spent.
+    T_EQ_INT(signup_with_invite(&fl, "first", "a-long-enough-password", inv[1]), 409);
+    T_EQ_INT(invites_left(), 1);
+    // Past its 14 days: refused.
+    g_now += CB_INVITE_TTL_MS + 1;
+    T_EQ_INT(authorize(&a), 200);
+    take_page(&fl);
+    T_EQ_INT(signup_with_invite(&fl, "third", "a-long-enough-password", inv[1]), 403);
+    T_CHECK(body_has("That invite code does not work"));
+    T_EQ_INT(users(), 1);
+    g_peer = "203.0.113.9";
+    const char *const secrets[] = { inv[0], inv[1], loose, "a-long-enough-password" };
+    log_keeps_none(seq, secrets, 4);
+    teardown();
+}
+
+// The cap: the account past CBASE_MAX_ACCOUNTS is "Sign-up is full" (403), with its invite unspent.
+static void signup_is_full_at_the_cap(void) {
+    setup_gates(true, false, 1);
+    flow fl;
+    memset(&fl, 0, sizeof fl);
+    make_client("none", REDIRECT, fl.client_id, fl.secret);
+    authz_args a = args_for(fl.client_id);
+    T_EQ_INT(authorize(&a), 200);
+    take_page(&fl);
+    char inv[2][CB_CODE_TEXT];
+    T_EQ_INT(cb_auth_invites_make(g_ctx.store, 2, g_now, inv), CB_OK);
+    T_EQ_INT(signup_with_invite(&fl, "first", "a-long-enough-password", inv[0]), 200);
+    T_EQ_INT(authorize(&a), 200);
+    take_page(&fl);
+    T_EQ_INT(signup_with_invite(&fl, "second", "a-long-enough-password", inv[1]), 403);
+    T_CHECK(body_has("Sign-up is full"));
+    T_EQ_INT(users(), 1);
+    T_EQ_INT(invites_left(), 1);
+    teardown();
+}
+
+// Recovery codes on: a sign-up shows ten codes once, and "I saved these codes" goes on to the consent page; a code
+// then signs in once with a new password, which ends the old one, and every refusal is one line.
+static void recovery_codes_through_the_pages(void) {
+    setup_gates(false, true, 0);
+    uint64_t seq = cb_log_last_seq();
+    flow fl;
+    memset(&fl, 0, sizeof fl);
+    make_client("none", REDIRECT, fl.client_id, fl.secret);
+    authz_args a = args_for(fl.client_id);
+    T_EQ_INT(authorize(&a), 200);
+    T_CHECK(body_has("<summary>Use a recovery code</summary>") && body_has("value=\"recover\""));
+    T_CHECK(!body_has("name=\"invite\""));   // invites off
+    take_page(&fl);
+    T_EQ_INT(signup_with_invite(&fl, "carol", PASSWORD, NULL), 200);
+    T_CHECK(body_has("Save your recovery codes") && body_has("I saved these codes") && body_has("only by the server's operator"));
+    check_page();
+    char codes[CB_RECOVERY_CODES + 1][CB_CODE_TEXT];
+    T_EQ_INT(codes_on_page(codes, CB_RECOVERY_CODES + 1), CB_RECOVERY_CODES);
+    T_EQ_INT(strlen(codes[0]), 23);
+    int64_t n = 0;
+    take_page(&fl);
+    char carol[64];
+    cb_strlcpy(carol, fl.user, sizeof carol);
+    T_EQ_INT(CB_STORE_CALL(g_ctx.store, recovery_codes_count, carol, &n), CB_OK);
+    T_EQ_INT(n, CB_RECOVERY_CODES);
+    // The codes page's token is its own kind: it is no consent token.
+    T_EQ_INT(do_consent(&fl, "allow"), 403);
+    form f;
+    login_body(&fl, NULL, NULL, "codes_saved", &f);
+    f_add(&f, "user", fl.user);
+    T_EQ_INT(post("/authorize", f_str(&f)), 200);
+    f_free(&f);
+    T_CHECK(body_has("Allow access?") && body_has("<dd>CAROL</dd>"));
+    // A wrong code, and a right code at a name with no account: one line, the form open, the name given back.
+    T_EQ_INT(authorize(&a), 200);
+    take_page(&fl);
+    T_EQ_INT(recover_post(&fl, "carol", "AAAAA-AAAAA-AAAAA-AAAAA", "a-new-long-password", "a-new-long-password"), 401);
+    T_CHECK(body_has("Wrong username or recovery code") && body_has("<details open>"));
+    static char wrong[sizeof g_a.body], want[sizeof g_a.body];
+    cb_strlcpy(wrong, g_a.body, sizeof wrong);
+    T_EQ_INT(recover_post(&fl, "nobody", codes[0], "a-new-long-password", "a-new-long-password"), 401);
+    // Byte for byte the page of the wrong code, but for the name given back (in both forms).
+    size_t w = 0;
+    for (const char *p = wrong; *p && w < sizeof want - 16;) {
+        if (strncmp(p, "value=\"carol\"", 13) == 0) { w += (size_t)snprintf(want + w, sizeof want - w, "value=\"nobody\""); p += 13; }
+        else want[w++] = *p++;
+    }
+    want[w] = 0;
+    T_EQ_STR(g_a.body, want);
+    // The two new passwords differ: refused before anything is read, the code not spent.
+    T_EQ_INT(recover_post(&fl, "carol", codes[0], "a-new-long-password", "a-new-long-passwore"), 400);
+    T_CHECK(body_has("The two new passwords are not the same"));
+    // Right: the consent page; the code is spent and the old password is no more.
+    g_peer = "203.0.113.10";
+    T_EQ_INT(recover_post(&fl, "carol", codes[0], "a-new-long-password", "a-new-long-password"), 200);
+    T_CHECK(body_has("Allow access?") && body_has("<dd>CAROL</dd>"));
+    T_EQ_INT(CB_STORE_CALL(g_ctx.store, recovery_codes_count, carol, &n), CB_OK);
+    T_EQ_INT(n, CB_RECOVERY_CODES - 1);
+    T_EQ_INT(authorize(&a), 200);
+    take_page(&fl);
+    T_EQ_INT(recover_post(&fl, "carol", codes[0], "another-long-password", "another-long-password"), 401);
+    T_EQ_INT(do_login(&fl, "carol", PASSWORD), 401);
+    T_EQ_INT(do_login(&fl, "carol", "a-new-long-password"), 200);
+    // The address's recovery bucket: five tries an hour, then 429 with the form open.
+    g_peer = "203.0.113.11";
+    T_EQ_INT(authorize(&a), 200);
+    take_page(&fl);
+    for (int i = 0; i < 5; i++) T_EQ_INT(recover_post(&fl, "zed", "AAAAA-AAAAA-AAAAA-AAAAA", "a-new-long-password", "a-new-long-password"), 401);
+    T_EQ_INT(recover_post(&fl, "carol", codes[1], "a-new-long-password", "a-new-long-password"), 429);
+    T_CHECK(strstr(g_a.headers, "Retry-After") != NULL);
+    g_peer = "203.0.113.9";
+    const char *secrets[CB_RECOVERY_CODES + 2];
+    for (int i = 0; i < CB_RECOVERY_CODES; i++) secrets[i] = codes[i];
+    secrets[CB_RECOVERY_CODES] = "a-new-long-password";
+    secrets[CB_RECOVERY_CODES + 1] = PASSWORD;
+    log_keeps_none(seq, secrets, CB_RECOVERY_CODES + 2);
+    teardown();
+}
+
+// The operator's reset: the old password is gone, the one-time password leads to "Choose a new password" and
+// nowhere else, and the new password signs in from then on.
+static void operator_reset_through_the_pages(void) {
+    setup_gates(false, false, 0);
+    uint64_t seq = cb_log_last_seq();
+    flow fl;
+    memset(&fl, 0, sizeof fl);
+    make_client("none", REDIRECT, fl.client_id, fl.secret);
+    authz_args a = args_for(fl.client_id);
+    T_EQ_INT(authorize(&a), 200);
+    take_page(&fl);
+    T_EQ_INT(signup_with_invite(&fl, "dave", PASSWORD, NULL), 200);
+    take_page(&fl);
+    char user[64];
+    cb_strlcpy(user, fl.user, sizeof user);
+    char one[CB_CODE_TEXT];
+    T_EQ_INT(cb_auth_operator_reset(g_ctx.auth, user, one), CB_OK);
+    T_EQ_INT(authorize(&a), 200);
+    take_page(&fl);
+    T_EQ_INT(do_login(&fl, "dave", PASSWORD), 401);
+    T_EQ_INT(do_login(&fl, "dave", one), 200);
+    T_CHECK(body_has("Choose a new password") && !body_has("Allow access?"));
+    check_page();
+    take_page(&fl);
+    T_EQ_STR(fl.user, user);
+    // Its token is its own kind: no consent.
+    T_EQ_INT(do_consent(&fl, "allow"), 403);
+    form f;
+    login_body(&fl, NULL, NULL, "reset", &f);
+    f_add(&f, "user", fl.user);
+    f_add(&f, "new_password", "the-chosen-password");
+    f_add(&f, "new_password2", "the-chosen-passwordx");
+    T_EQ_INT(post("/authorize", f_str(&f)), 400);
+    f_free(&f);
+    T_CHECK(body_has("The two new passwords are not the same") && body_has("Choose a new password"));
+    take_page(&fl);
+    login_body(&fl, NULL, NULL, "reset", &f);
+    f_add(&f, "user", fl.user);
+    f_add(&f, "new_password", "short");
+    f_add(&f, "new_password2", "short");
+    T_EQ_INT(post("/authorize", f_str(&f)), 400);
+    f_free(&f);
+    T_CHECK(body_has("Choose a stronger password"));
+    take_page(&fl);
+    char csrf[128];
+    cb_strlcpy(csrf, fl.csrf, sizeof csrf);
+    login_body(&fl, NULL, NULL, "reset", &f);
+    f_add(&f, "user", fl.user);
+    f_add(&f, "new_password", "the-chosen-password");
+    f_add(&f, "new_password2", "the-chosen-password");
+    T_EQ_INT(post("/authorize", f_str(&f)), 200);
+    T_CHECK(body_has("Allow access?") && body_has("<dd>DAVE</dd>"));
+    // The same form again: the mark is gone, so it sets nothing.
+    T_EQ_INT(post("/authorize", f_str(&f)), 403);
+    f_free(&f);
+    T_EQ_INT(authorize(&a), 200);
+    take_page(&fl);
+    T_EQ_INT(do_login(&fl, "dave", one), 401);
+    T_EQ_INT(do_login(&fl, "dave", "the-chosen-password"), 200);
+    T_CHECK(body_has("Allow access?"));
+    // A reset token for another account than its own field: refused.
+    T_EQ_INT(cb_auth_operator_reset(g_ctx.auth, user, one), CB_OK);
+    T_EQ_INT(authorize(&a), 200);
+    take_page(&fl);
+    T_EQ_INT(do_login(&fl, "dave", one), 200);
+    take_page(&fl);
+    login_body(&fl, NULL, NULL, "reset", &f);
+    f_add(&f, "user", "00000000-0000-4000-8000-000000000000");
+    f_add(&f, "new_password", "the-chosen-password");
+    f_add(&f, "new_password2", "the-chosen-password");
+    T_EQ_INT(post("/authorize", f_str(&f)), 403);
+    f_free(&f);
+    const char *const secrets[] = { one, "the-chosen-password", PASSWORD };
+    log_keeps_none(seq, secrets, 3);
+    teardown();
+}
+
+// With the settings off the new steps are what they were: unknown (400), and a reset form with no token of its kind
+// is refused (403); the login page has neither field (its bytes: unit_oauth_passkey.c's golden pages).
+static void the_new_steps_are_off_by_default(void) {
+    setup_with(true);
+    flow fl;
+    memset(&fl, 0, sizeof fl);
+    make_client("none", REDIRECT, fl.client_id, fl.secret);
+    authz_args a = args_for(fl.client_id);
+    T_EQ_INT(authorize(&a), 200);
+    T_CHECK(!body_has("name=\"invite\"") && !body_has("recovery"));
+    take_page(&fl);
+    T_EQ_INT(recover_post(&fl, "x", "AAAAA-AAAAA-AAAAA-AAAAA", "a-new-long-password", "a-new-long-password"), 400);
+    form f;
+    login_body(&fl, NULL, NULL, "codes_saved", &f);
+    f_add(&f, "user", "00000000-0000-4000-8000-000000000000");
+    T_EQ_INT(post("/authorize", f_str(&f)), 400);
+    f_free(&f);
+    login_body(&fl, NULL, NULL, "reset", &f);
+    f_add(&f, "user", "00000000-0000-4000-8000-000000000000");
+    T_EQ_INT(post("/authorize", f_str(&f)), 403);
+    f_free(&f);
+    // A sign-up sent with an invite field anyway: made as before (the field is not read).
+    T_EQ_INT(signup_with_invite(&fl, "plain", "a-long-enough-password", "anything"), 200);
+    T_CHECK(body_has("Allow access?"));
+    teardown();
+}
+
 // Nothing but the authorization page is cached or framed: the JSON answers of every outcome are no-store.
 static void every_token_answer_is_no_store(void) {
     setup();
@@ -1679,5 +2006,10 @@ int main(void) {
     T_RUN(a_refused_sign_in_keeps_the_typed_name);
     T_RUN(logs_hold_no_secrets);
     T_RUN(every_token_answer_is_no_store);
+    T_RUN(signup_takes_an_invite);
+    T_RUN(signup_is_full_at_the_cap);
+    T_RUN(recovery_codes_through_the_pages);
+    T_RUN(operator_reset_through_the_pages);
+    T_RUN(the_new_steps_are_off_by_default);
     return T_DONE();
 }

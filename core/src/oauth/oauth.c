@@ -242,7 +242,8 @@ static bool form_mac(const cb_ctx *ctx, const uint8_t body[FORM_BODY], const uin
 bool cb_oauth_form_token(const cb_ctx *ctx, cb_oauth_form_kind kind, const uint8_t bind[32], const char *user_id,
                          int64_t expires_s, char *out, size_t cap) {
     if (cap) out[0] = 0;
-    if (kind != CB_OAUTH_FORM_LOGIN && kind != CB_OAUTH_FORM_CONSENT) return false;
+    if (kind != CB_OAUTH_FORM_LOGIN && kind != CB_OAUTH_FORM_CONSENT && kind != CB_OAUTH_FORM_CODES && kind != CB_OAUTH_FORM_RESET)
+        return false;
     uint8_t raw[FORM_RAW];
     raw[0] = (uint8_t)kind;
     for (int i = 0; i < 8; i++) raw[1 + i] = (uint8_t)((uint64_t)expires_s >> (56 - 8 * i));
