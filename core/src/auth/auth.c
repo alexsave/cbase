@@ -91,6 +91,8 @@ struct cb_auth {
     cb_oidc        *oidc;       // the identity providers (oidc.h); never NULL once made
     pthread_mutex_t unk_mu;     // guards unk
     unk_slot        unk[CB_AUTH_UNKNOWN_SLOTS];   // failed sign-ins at names with no account (auth.h)
+    bool            invites;    // config.h CBASE_SIGNUP_INVITES
+    bool            recovery;   // config.h CBASE_RECOVERY_CODES
 };
 
 int cb_auth_new(cb_ctx *ctx, cb_auth **out) {
@@ -103,6 +105,8 @@ int cb_auth_new(cb_ctx *ctx, cb_auth **out) {
     a->store = ctx->store;
     cb_strlcpy(a->secret, cfg->jwt_secret, sizeof a->secret);
     a->ttl_s = cfg->jwt_ttl_s > 0 ? cfg->jwt_ttl_s : 3600;
+    a->invites = cfg->signup_invites;
+    a->recovery = cfg->recovery_codes;
     pthread_mutex_init(&a->live_mu, NULL);
     pthread_mutex_init(&a->unk_mu, NULL);
     char err[256];
@@ -478,22 +482,98 @@ int cb_auth_oauth_begin(cb_auth *a, const cb_user_row *u, const char *client_id,
 }
 
 int cb_auth_signup(cb_auth *a, const char *email, const char *password, const char *username, cb_session *out) {
+    return cb_auth_signup_with(a, email, password, username, NULL, out);
+}
+
+// ---- sign-up and recovery (auth.h) --------------------------------------------------------------
+
+bool cb_auth_invites_on(const cb_auth *a) { return a && a->invites; }
+bool cb_auth_recovery_on(const cb_auth *a) { return a && a->recovery; }
+
+// Does the store keep invites, recovery codes and the reset mark (store.h, the eight entries)? Judged by its
+// entries, never by its name.
+static bool store_keeps_gates(const cb_store *s) {
+    const cb_store_ops *o = s ? s->ops : NULL;
+    return o && o->user_create_with && o->invite_put && o->invites_count && o->recovery_codes_set && o->recovery_codes_count &&
+           o->user_recover && o->user_reset && o->user_must_reset;
+}
+
+int cb_auth_features_check(cb_ctx *ctx, char *err, size_t cap) {
+    const cb_config *cfg = ctx->cfg;
+    cb_store *s = ctx->store;
+    if (!cfg || !s) return CB_OK;
+    const char *on = cfg->signup_invites ? "CBASE_SIGNUP_INVITES=1"
+                   : cfg->recovery_codes ? "CBASE_RECOVERY_CODES=1"
+                   : cfg->max_accounts > 0 ? "CBASE_MAX_ACCOUNTS" : NULL;
+    if (on && !store_keeps_gates(s)) {
+        snprintf(err, cap, "%s is set (or the app's default), but the store (%s) keeps no invites, account cap or recovery codes: "
+                 "turn it off, or use the SQL store (cbase serve)", on, s->ops && s->ops->name ? s->ops->name : "none");
+        return CB_E_INVALID;
+    }
+    s->max_accounts = cfg->max_accounts;
+    return CB_OK;
+}
+
+// The store's refusals of an account's creation, as auth's.
+static int creation_refused(int rc) {
+    return rc == CB_E_CONFLICT ? CB_AUTH_E_EXISTS
+         : rc == CB_E_CLOSED   ? CB_AUTH_E_CLOSED
+         : rc == CB_E_FULL     ? CB_AUTH_E_FULL
+         : rc == CB_E_FORBIDDEN ? CB_AUTH_E_INVITE
+                               : rc;
+}
+
+// A new set of codes as shown into set, and their hashes for the account `user_id` into h.
+static void codes_make(const char *user_id, cb_recovery_set *set, uint8_t h[CB_RECOVERY_CODES][CB_SECRET_HASH]) {
+    set->n = CB_RECOVERY_CODES;
+    for (int i = 0; i < CB_RECOVERY_CODES; i++) {
+        char norm[CB_CODE_CHARS + 1];
+        cb_code_new(set->code[i]);
+        (void)cb_code_norm(set->code[i], norm);   // a new code is always one
+        cb_code_hash(CB_CODE_RECOVERY, user_id, norm, h[i]);
+        OPENSSL_cleanse(norm, sizeof norm);
+    }
+}
+
+int cb_auth_signup_with(cb_auth *a, const char *email, const char *password, const char *username, const cb_signup_opts *o,
+                        cb_session *out) {
     if (!a->store) return CB_E_STATE;
+    if (o && o->codes) o->codes->n = 0;
     cb_user_row u;
     memset(&u, 0, sizeof u);
     int rc = normalize_email(email, u.email);
     if (rc == CB_OK) rc = check_username(username);
     if (rc == CB_OK) rc = check_password(password, username);
     if (rc != CB_OK) return rc;
+    // The invite's form before any cost; whether it is one is the store's, in the account's own write.
+    uint8_t invite[CB_SECRET_HASH];
+    const char *typed = o ? o->invite : NULL;
+    if (a->invites) {
+        char norm[CB_CODE_CHARS + 1];
+        if (!typed || cb_code_norm(typed, norm) != 0) return CB_AUTH_E_INVITE;
+        cb_code_hash(CB_CODE_INVITE, "", norm, invite);
+        OPENSSL_cleanse(norm, sizeof norm);
+    }
     cb_strlcpy(u.username, username, sizeof u.username);
     if ((rc = cb_bcrypt_hash(password, CB_BCRYPT_COST, u.password_hash)) != CB_OK) return rc;
     cb_uuid_v4(u.id);
     u.created_at = u.last_sign_in_at = cb_auth_now();   // confirmations are off: signed in at once
-    rc = CB_STORE_CALL(a->store, user_create, &u);
-    if (rc == CB_E_CONFLICT) return CB_AUTH_E_EXISTS;
-    if (rc == CB_E_CLOSED) return CB_AUTH_E_CLOSED;
-    if (rc != CB_OK) return rc;
-    return begin_session(a, &u, out);
+    const bool codes = a->recovery && o && o->codes;
+    if (!a->invites && !codes) {
+        rc = CB_STORE_CALL(a->store, user_create, &u);   // as before these settings
+    } else {
+        uint8_t h[CB_RECOVERY_CODES][CB_SECRET_HASH];
+        if (codes) codes_make(u.id, o->codes, h);
+        cb_signup_extra x = { .invite = a->invites ? invite : NULL, .now = u.created_at,
+                              .codes = (const uint8_t (*)[CB_SECRET_HASH])h, .n_codes = codes ? CB_RECOVERY_CODES : 0 };
+        rc = CB_STORE_CALL(a->store, user_create_with, &u, NULL, &x);
+        OPENSSL_cleanse(h, sizeof h);
+        if (rc != CB_OK && codes) OPENSSL_cleanse(o->codes, sizeof *o->codes);   // no account: no codes to show
+    }
+    OPENSSL_cleanse(invite, sizeof invite);
+    if (rc != CB_OK) return creation_refused(rc);
+    if (o && o->row) *o->row = u;
+    return out ? begin_session(a, &u, out) : CB_OK;
 }
 
 static bool any_user(const cb_user_row *r, void *ud) {
@@ -642,7 +722,11 @@ static int check_password_at(cb_auth *a, const char *email, const char *password
     if (rc != CB_OK) return rc;
     if ((rc = verify_counted(a, &u, password, now, retry_s)) != CB_OK) return rc;
     *out = u;
-    return CB_OK;
+    // The right password, and the operator's one-time one: a new password first (cb_auth_recover). Only now, so
+    // the mark says nothing to whoever does not hold the password.
+    rc = CB_STORE_CALL(a->store, user_must_reset, u.id);
+    if (rc == 1) return CB_AUTH_E_MUST_RESET;
+    return rc < 0 && rc != CB_E_NOTIMPL ? rc : CB_OK;   // a store with no reset marks has none
 }
 
 int cb_auth_check_password(cb_auth *a, const char *email, const char *password, cb_user_row *out) {
@@ -665,6 +749,194 @@ int cb_auth_signin_r(cb_auth *a, const char *email, const char *password, cb_ses
     if ((rc = CB_STORE_CALL(a->store, user_touch_sign_in, u.id, now)) != CB_OK) return rc;
     u.last_sign_in_at = now;
     return begin_session(a, &u, out);
+}
+
+// ---- recovery (auth.h cb_auth_recover) ------------------------------------------------------------
+
+// The count of wrong recovery codes at a name: the sign-in table's row, under a key of its own, so a name's
+// password and its codes are counted apart. For every name, one with no account too: the answer is the same.
+static void recover_key(const char *email, char out[CB_EMAIL_MAX + 16]) { snprintf(out, CB_EMAIL_MAX + 16, "recovery %s", email); }
+
+// One more wrong code at `key`: CB_AUTH_RECOVER_FAILS in the hour since the first locks the codes for
+// CB_AUTH_RECOVER_LOCK_MS.
+static void recover_count(cb_auth *a, const char *key, cb_signin_fails *f, int64_t now) {
+    if (f->n <= 0 || now - f->last_at > CB_AUTH_RECOVER_LOCK_MS) memset(f, 0, sizeof *f);
+    f->n++;
+    f->last_at = now;
+    if (f->n >= CB_AUTH_RECOVER_FAILS) f->locked_until = now + CB_AUTH_RECOVER_LOCK_MS;
+    int rc = CB_STORE_CALL(a->store, signin_fails_put, key, f, now);
+    if (rc != CB_OK) CB_WARN("auth", "a wrong recovery code was not counted: %s", cb_strerror(rc));
+}
+
+// The account is in again, by a new password: every session it had is over (the store wrote it), the held ones
+// and their sockets too, its counts are cleared, and a session begins when one is wanted.
+static int recovered(cb_auth *a, cb_user_row *u, const char *key, cb_user_row *row, cb_session *out) {
+    ended(a, u->id, NULL, NULL);
+    (void)CB_STORE_CALL(a->store, signin_fails_clear, u->email);
+    if (key) (void)CB_STORE_CALL(a->store, signin_fails_clear, key);
+    int64_t now = cb_auth_now();
+    int rc = CB_STORE_CALL(a->store, user_get, u->id, u);   // the new generation, for the session's
+    if (rc == CB_OK) rc = CB_STORE_CALL(a->store, user_touch_sign_in, u->id, now);
+    if (rc != CB_OK) return rc;
+    u->last_sign_in_at = now;
+    if (row) *row = *u;
+    return out ? begin_session(a, u, out) : CB_OK;
+}
+
+static int recover_code(cb_auth *a, const char *email, const char *secret, const char *new_password, cb_user_row *row,
+                        cb_session *out, int *retry_s) {
+    char key[CB_EMAIL_MAX + 16];
+    recover_key(email, key);
+    int64_t now = cb_auth_now();
+    cb_signin_fails f;
+    memset(&f, 0, sizeof f);
+    int rc = CB_STORE_CALL(a->store, signin_fails_get, key, now, &f);
+    if (rc != CB_OK && rc != CB_E_NOT_FOUND) return rc;
+    if (rc == CB_OK && f.n > 0 && f.locked_until > now) {   // no bcrypt, no write
+        if (retry_s) *retry_s = lock_retry_s(f.locked_until - now);
+        return CB_AUTH_E_TOO_MANY;
+    }
+    // The new password's hash before the code is looked at: it goes in the same write that uses the code, and
+    // every name and code costs the same bcrypt, so the time says nothing of either.
+    char hash[CB_BCRYPT_HASH_LEN + 1];
+    if ((rc = cb_bcrypt_hash(new_password, CB_BCRYPT_COST, hash)) != CB_OK) return rc;
+    cb_user_row u;
+    char norm[CB_CODE_CHARS + 1];
+    rc = CB_STORE_CALL(a->store, user_by_email, email, &u);
+    if (rc != CB_OK && rc != CB_E_NOT_FOUND) goto out;
+    if (rc == CB_OK && cb_code_norm(secret, norm) == 0) {
+        uint8_t h[CB_SECRET_HASH];
+        cb_code_hash(CB_CODE_RECOVERY, u.id, norm, h);
+        rc = CB_STORE_CALL(a->store, user_recover, u.id, h, hash);
+        OPENSSL_cleanse(h, sizeof h);
+        if (rc == CB_OK) {
+            CB_INFO("auth", "user %s: signed in with a recovery code; every session ended", u.id);
+            rc = recovered(a, &u, key, row, out);
+            goto out;
+        }
+        if (rc != CB_E_NOT_FOUND) goto out;
+    }
+    recover_count(a, key, &f, now);
+    rc = CB_AUTH_E_BAD_LOGIN;
+out:
+    OPENSSL_cleanse(norm, sizeof norm);
+    OPENSSL_cleanse(hash, sizeof hash);
+    return rc;
+}
+
+// The one-time password, checked as a sign-in's (counted, locked), and the new password in the write that clears
+// the mark. An account with no mark is refused as a wrong password is, after the same check.
+static int recover_reset(cb_auth *a, const char *email, const char *secret, const char *new_password, cb_user_row *row,
+                         cb_session *out, int *retry_s) {
+    cb_user_row u;
+    int rc = check_password_at(a, email, secret, cb_auth_now(), &u, retry_s);
+    if (rc == CB_OK) return CB_AUTH_E_BAD_LOGIN;   // right, but no reset: this is no way to change a password
+    if (rc != CB_AUTH_E_MUST_RESET) return rc;
+    if ((rc = check_password(new_password, u.username)) != CB_OK) return rc;
+    if (strcmp(secret, new_password) == 0) return CB_AUTH_E_SAME_PASSWORD;
+    char hash[CB_BCRYPT_HASH_LEN + 1];
+    if ((rc = cb_bcrypt_hash(new_password, CB_BCRYPT_COST, hash)) != CB_OK) return rc;
+    rc = CB_STORE_CALL(a->store, user_recover, u.id, NULL, hash);
+    if (rc == CB_OK) {
+        CB_INFO("auth", "user %s: a new password after the operator's reset; every session ended", u.id);
+        rc = recovered(a, &u, NULL, row, out);
+    }
+    OPENSSL_cleanse(hash, sizeof hash);
+    return rc;
+}
+
+int cb_auth_recover(cb_auth *a, int how, const char *email, const char *username, const char *secret, const char *new_password,
+                    cb_user_row *row, cb_session *out, int *retry_s) {
+    if (!a->store || (how == CB_RECOVER_CODE && !a->recovery)) return CB_E_STATE;
+    if (how != CB_RECOVER_CODE && how != CB_RECOVER_RESET) return CB_E_INVALID;
+    char em[CB_EMAIL_MAX + 1];
+    if (!secret || normalize_email(email, em) != CB_OK) return CB_AUTH_E_BAD_LOGIN;
+    // The new password's rules first: they read nothing, so they say nothing of the name.
+    int rc = check_password(new_password, username);
+    if (rc != CB_OK) return rc;
+    return how == CB_RECOVER_CODE ? recover_code(a, em, secret, new_password, row, out, retry_s)
+                                  : recover_reset(a, em, secret, new_password, row, out, retry_s);
+}
+
+int cb_auth_reset_finish(cb_auth *a, const char *user_id, const char *new_password, cb_user_row *row) {
+    if (!a->store) return CB_E_STATE;
+    cb_user_row u;
+    int rc = CB_STORE_CALL(a->store, user_get, user_id, &u);
+    if (rc != CB_OK) return rc == CB_E_NOT_FOUND ? CB_AUTH_E_BAD_LOGIN : rc;
+    rc = CB_STORE_CALL(a->store, user_must_reset, u.id);
+    if (rc < 0) return rc;
+    if (rc != 1) return CB_AUTH_E_BAD_LOGIN;   // reset finished already (a second tab), or never
+    if ((rc = check_password(new_password, u.username)) != CB_OK) return rc;
+    if (u.password_hash[0] && cb_bcrypt_verify(new_password, u.password_hash) == 1) return CB_AUTH_E_SAME_PASSWORD;
+    char hash[CB_BCRYPT_HASH_LEN + 1];
+    if ((rc = cb_bcrypt_hash(new_password, CB_BCRYPT_COST, hash)) != CB_OK) return rc;
+    rc = CB_STORE_CALL(a->store, user_recover, u.id, NULL, hash);
+    if (rc == CB_OK) {
+        CB_INFO("auth", "user %s: a new password after the operator's reset; every session ended", u.id);
+        rc = recovered(a, &u, NULL, row, NULL);
+    }
+    OPENSSL_cleanse(hash, sizeof hash);
+    return rc;
+}
+
+int cb_auth_new_codes(cb_auth *a, const cb_user *u, const char *current, cb_recovery_set *out, int *retry_s) {
+    out->n = 0;
+    if (!a->store || !a->recovery) return CB_E_STATE;
+    if (!current) return CB_AUTH_E_BAD_LOGIN;
+    cb_user_row row;
+    int rc = CB_STORE_CALL(a->store, user_get, u->id, &row);
+    if (rc != CB_OK) return rc;
+    int64_t now = cb_auth_now();
+    if ((rc = verify_counted(a, &row, current, now, retry_s)) != CB_OK) return rc;
+    uint8_t h[CB_RECOVERY_CODES][CB_SECRET_HASH];
+    codes_make(row.id, out, h);
+    rc = CB_STORE_CALL(a->store, recovery_codes_set, row.id, (const uint8_t (*)[CB_SECRET_HASH])h, CB_RECOVERY_CODES, now);
+    OPENSSL_cleanse(h, sizeof h);
+    if (rc != CB_OK) OPENSSL_cleanse(out, sizeof *out);
+    else CB_INFO("auth", "user %s: a new set of recovery codes; the old set is void", row.id);
+    return rc;
+}
+
+int cb_auth_store_reset(cb_store *s, const char *user_id, char one_time[CB_CODE_TEXT]) {
+    one_time[0] = 0;
+    char pw[CB_CODE_TEXT], hash[CB_BCRYPT_HASH_LEN + 1];
+    cb_code_new(pw);
+    int rc = cb_bcrypt_hash(pw, CB_BCRYPT_COST, hash);
+    if (rc == CB_OK) rc = CB_STORE_CALL(s, user_reset, user_id, hash, cb_auth_now());
+    if (rc == CB_OK) {
+        memcpy(one_time, pw, sizeof pw);
+        CB_INFO("auth", "user %s: reset by the operator: a one-time password, every session ended, passkeys and recovery codes deleted",
+                user_id);
+    }
+    OPENSSL_cleanse(pw, sizeof pw);
+    OPENSSL_cleanse(hash, sizeof hash);
+    return rc;
+}
+
+int cb_auth_operator_reset(cb_auth *a, const char *user_id, char one_time[CB_CODE_TEXT]) {
+    if (!a->store) return CB_E_STATE;
+    int rc = cb_auth_store_reset(a->store, user_id, one_time);
+    if (rc == CB_OK) ended(a, user_id, NULL, NULL);
+    return rc;
+}
+
+int cb_auth_invites_make(cb_store *s, int n, int64_t now_ms, char (*out)[CB_CODE_TEXT]) {
+    if (n < 1 || n > CB_INVITES_MAX) return CB_E_INVALID;
+    if (!s || !s->ops->invite_put) return CB_E_NOTIMPL;
+    for (int i = 0; i < n; i++) {
+        char norm[CB_CODE_CHARS + 1];
+        uint8_t h[CB_SECRET_HASH];
+        cb_code_new(out[i]);
+        (void)cb_code_norm(out[i], norm);
+        cb_code_hash(CB_CODE_INVITE, "", norm, h);
+        int rc = CB_STORE_CALL(s, invite_put, h, now_ms, now_ms + CB_INVITE_TTL_MS);
+        OPENSSL_cleanse(norm, sizeof norm);
+        if (rc != CB_OK) {
+            OPENSSL_cleanse(out, (size_t)n * sizeof *out);
+            return rc;
+        }
+    }
+    return CB_OK;
 }
 
 // Is the session over for u (auth.h): revoked, or begun at a generation the
@@ -1036,6 +1308,8 @@ int cb_auth_oidc(cb_auth *a, const cb_oidc_ask *q, cb_session *out) {
         return identity_session(a, &r, q, &id, out);
     }
     if (rc != CB_E_NOT_FOUND) return rc;
+    // With invites on, an identity no account has makes none: the provider's sign-in carries no invite.
+    if (a->invites) return CB_AUTH_E_INVITE;
     // A new account: its name first (spending nothing without one: the client asks and sends again).
     if (!q->name || !q->name[0]) return CB_AUTH_E_NEEDS_NAME;
     cb_user_row u;
@@ -1057,6 +1331,7 @@ int cb_auth_oidc(cb_auth *a, const cb_oidc_ask *q, cb_session *out) {
     oidc_grant(a, q, &id, r.grant);
     rc = CB_STORE_CALL(a->store, user_create_identity, &u, &r);
     if (rc == CB_E_CLOSED) return CB_AUTH_E_CLOSED;   // the product serves one person, who has their account
+    if (rc == CB_E_FULL) return CB_AUTH_E_FULL;       // the account cap
     if (rc == CB_E_CONFLICT) {
         // The name is taken, or the same identity was made a moment ago (a second tap): that account.
         cb_identity_row now;

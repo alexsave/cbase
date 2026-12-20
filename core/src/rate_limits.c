@@ -37,6 +37,7 @@ cb_limit_rule cb_limit_rules[CB_LIMIT_KINDS] = {
     [CB_LIMIT_REGISTER_IP]   = { "oauth client registration per address", 20, 60 * MIN_MS },
     [CB_LIMIT_AUTHORIZE_IP]  = { "oauth login per address", 20, 5 * MIN_MS },
     [CB_LIMIT_TOKEN_IP]      = { "oauth token per address", 120, 5 * MIN_MS },
+    [CB_LIMIT_RECOVER_IP]    = { "account recovery per address", 5, 60 * MIN_MS },
 };
 
 // An open-addressed table of buckets. A key's slot is found within PROBE

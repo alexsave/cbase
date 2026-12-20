@@ -42,6 +42,7 @@ typedef enum {
     CB_LIMIT_REGISTER_IP,    // OAuth client registrations from one address (oauth/oauth_http.h POST /register)
     CB_LIMIT_AUTHORIZE_IP,   // OAuth login attempts (POST /authorize) from one address
     CB_LIMIT_TOKEN_IP,       // OAuth token endpoint calls (POST /token, /revoke) from one address
+    CB_LIMIT_RECOVER_IP,     // recovery-code sign-ins and new passwords after an operator's reset, from one address
     CB_LIMIT_KINDS
 } cb_limit_kind;
 
