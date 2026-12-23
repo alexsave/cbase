@@ -1,0 +1,16 @@
+# A systemd user service for Claude Code on a Linux server (LINUX_CLAUDE.md).
+[Unit]
+Description=Claude Code with Remote Control, in tmux
+
+[Service]
+Type=forking
+# Optional: CLAUDE_SESSION=<session id>
+EnvironmentFile=-%h/.config/cbase/claude.env
+# Its own tmux socket, so it never collides with other tmux sessions.
+ExecStart=/usr/bin/tmux -L claude new-session -d -s claude %h/.local/bin/linux_claude.sh
+ExecStop=/usr/bin/tmux -L claude kill-server
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target
