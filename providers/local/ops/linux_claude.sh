@@ -9,6 +9,11 @@ pick=(--continue)
 if [ -n "${CLAUDE_SESSION:-}" ]; then
     pick=(--resume "$CLAUDE_SESSION")
 fi
+# Wait up to 5 minutes for the network, so Remote Control can connect at boot.
+for _ in {1..60}; do
+    curl -s -o /dev/null --max-time 5 https://api.anthropic.com && break
+    sleep 5
+done
 while :; do
     claude "${pick[@]}" --remote-control "$name" --permission-mode auto
     echo "claude exited ($?); starting again in 30 s"

@@ -18,6 +18,7 @@
 The service keeps one Claude Code session in `tmux`, with Remote Control.
 It is the Linux version of `mac_claude.plist` ([MAC_RUNBOOK.md](MAC_RUNBOOK.md)).
 It starts at boot, before you log in.
+At start, it waits up to 5 minutes for the network.
 It starts Claude again 30 seconds after Claude stops.
 The session uses auto permission mode.
 The method was tested on Ubuntu Server 26.04.
